@@ -39,6 +39,58 @@ function contentHash(body: string): string {
   return createHash('sha256').update(body.trim()).digest('hex');
 }
 
+/** Row shape needed to compose embed input. Fully decoupled from content_hash (D-003). */
+export type EmbedInputRow = { title: string; body: string; project: string | null; memory_type: string; decay_class: string };
+
+// Separate header/body budgets (D-008, D-011) — never collapse into one slice
+// over the composed string. A single slice would let a long project slug eat
+// into body budget, changing embedded content and destroying the eval's
+// ability to attribute a delta to the header alone.
+const HEADER_MAX_CHARS = 200; // longest realistic slug + labels is ~120
+const BODY_MAX_CHARS = 1200; // UNCHANGED from today (additive constants held per task-011's gate)
+
+// Plain .slice() truncates on UTF-16 code units, which can split a surrogate
+// pair (e.g. mid-emoji) and corrupt the string. If the slice ends on an
+// unpaired high surrogate (no low surrogate follows, because it was cut off),
+// drop that trailing code unit.
+function sliceAtCodePointBoundary(s: string, maxChars: number): string {
+  const sliced = s.slice(0, maxChars);
+  const last = sliced.charCodeAt(sliced.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) return sliced.slice(0, -1);
+  return sliced;
+}
+
+/**
+ * Single composition point for the text handed to the embedding model.
+ * Prepends contextHeader(row) (truncated to HEADER_MAX_CHARS) to the
+ * title+body doc (truncated to BODY_MAX_CHARS). Inverting embedInputHash's
+ * stability under project/type/decay changes is the intentional migration
+ * trigger for the corpus re-embed (D-018).
+ */
+export function buildEmbedInput(row: EmbedInputRow): string {
+  const header = sliceAtCodePointBoundary(contextHeader(row), HEADER_MAX_CHARS);
+  const doc = sliceAtCodePointBoundary(`${row.title}\n${row.body}`, BODY_MAX_CHARS);
+  return header ? `${header}\n\n${doc}` : doc;
+}
+
+/**
+ * Fixed header template (D-010): `project: <project> | type: <memory_type> | decay: <decay_class>`.
+ * Pure function, never persisted to memories.body. When row.project is NULL the
+ * entire `project: ...` segment plus its trailing " | " delimiter is omitted — never
+ * emit the literal string "null", which would inject a null token into every global
+ * memory's index. Migration 19's CTX_SQL must emit a byte-identical string (D-010).
+ * Wired into buildEmbedInput above, which prepends this header to the title+body doc.
+ */
+export function contextHeader(row: EmbedInputRow): string {
+  const projectSegment = row.project === null ? '' : `project: ${row.project} | `;
+  return `${projectSegment}type: ${row.memory_type} | decay: ${row.decay_class}`;
+}
+
+/** sha256 hex of buildEmbedInput(row) — over the composed string, never per-field. */
+export function embedInputHash(row: EmbedInputRow): string {
+  return createHash('sha256').update(buildEmbedInput(row)).digest('hex');
+}
+
 /**
  * Serialize a vector for a sqlite-vec BLOB column. better-sqlite3 will not bind
  * a Float32Array directly — it must be handed the raw bytes as a Buffer.
@@ -197,19 +249,22 @@ export async function embedMemory(
   id: string,
   embedFn: (text: string) => Promise<Float32Array | null> = generateEmbedding
 ): Promise<boolean> {
-  const row = db.prepare(`SELECT rowid, title, body FROM memories WHERE id = ?`).get(id) as
-    | { rowid: number; title: string; body: string }
+  const row = db.prepare(`SELECT rowid, title, body, project, memory_type, decay_class FROM memories WHERE id = ?`).get(id) as
+    | { rowid: number; title: string; body: string; project: string | null; memory_type: string; decay_class: string }
     | undefined;
   if (!row) return false;
 
-  const vec = await embedFn(`${row.title}\n${row.body}`);
-  if (!vec) return false;
+  const vec = await embedFn(buildEmbedInput(row));
+  if (!vec) return false; // no hash write — row stays stale, retries next pass
 
   try {
     // sqlite-vec rejects a bound parameter for the rowid primary key — it must
     // be a SQL literal. row.rowid is a SQLite integer, so interpolation is safe.
     db.prepare(`DELETE FROM memories_vec WHERE rowid = ?`).run(row.rowid);
     db.prepare(`INSERT INTO memories_vec(rowid, embedding) VALUES (${row.rowid}, ?)`).run(vecToBlob(normalize(vec)));
+    // Hash is written only after the vector INSERT succeeds — never mark a row
+    // hash-current without a vector behind it (D-003, D-008).
+    db.prepare(`UPDATE memories SET embed_input_hash = ? WHERE id = ?`).run(embedInputHash(row), id);
     return true;
   } catch {
     return false; // memories_vec absent (sqlite-vec not loaded)

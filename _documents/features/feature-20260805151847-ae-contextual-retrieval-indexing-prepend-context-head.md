@@ -1,9 +1,9 @@
 ---
 id: FEAT-20260805151847-ae
 title: Contextual retrieval indexing: prepend context header before embedding memory bodies
-status: planned
+status: implemented
 date: 2026-08-05
-links: ["../../LLM_Workflow_Optimization/_documents/proposals/retrieval-rag/PROP-20260803-210111-contextual-retrieval-indexing.md", "FEAT-009", "ADR-012"]
+links: ["../../LLM_Workflow_Optimization/_documents/proposals/retrieval-rag/PROP-20260803-210111-contextual-retrieval-indexing.md", "FEAT-009", "ADR-012", "ADR-20260824092651-1e", "DDR-20260824092725-9e"]
 tags: ["recall", "embeddings"]
 ---
 

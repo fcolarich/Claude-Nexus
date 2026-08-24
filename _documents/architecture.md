@@ -36,3 +36,4 @@
 | [ADR-029](decisions/adr-20260820230137-dc-claim-level-confirmation-gate-for-memory-dedupdist.md) | Claim-level confirmation gate for memory dedup/distill: consolidateMemories and distillMemories, calibrated live | 2026-08-20 | accepted |
 | [ADR-030](decisions/adr-20260821130040-ea-fuzzy-skeleton-match-fallback-for-cwd-project-slug.md) | Fuzzy skeleton-match fallback for cwd project-slug resolution | 2026-08-21 | accepted |
 | [ADR-031](decisions/adr-20260821130106-e9-claim-level-confirmation-gate-made-mandatory-not-o.md) | Claim-level confirmation gate made mandatory (not opt-in) on consolidateMemories and distillMemories | 2026-08-21 | accepted |
+| [ADR-032](decisions/adr-20260824092651-1e-migration-19-contentful-fts5-droprecreate-and-cli.md) | Migration 19 contentful FTS5 drop/recreate and CLI-only bulk re-embed entrypoint | 2026-08-24 | accepted |

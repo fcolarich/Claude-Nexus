@@ -177,7 +177,7 @@ npm run nexus -- <command> [options]
 ```
 
 | Command | Purpose |
-|---------|---------|
+| --- | --- |
 | `index` | Index all Claude data (agents, skills, plans, memories, sessions) |
 | `search <query>` | Hybrid (FTS5+vector) search across captured memories and knowledge atoms; flags: `-p project`, `-t type`, `-s scope`, `-l limit` |
 | `context <topics...>` | Smart fetch of multiple topics merged into one response (captured memories + knowledge atoms) |
@@ -189,6 +189,7 @@ npm run nexus -- <command> [options]
 | `backfill` | Extract memories from past sessions; flags: `--project`, `--min-messages`, `--limit`, `--since`, `--force`, `--dry-run` |
 | `prune-narration` | Remove handoff memories across all projects; flags: `--apply` (default dry-run) |
 | `migrate-projects` | Merge project buckets fragmented by pre-fix slug bugs or subdirectory-per-project sessions, via git-root resolution; flags: `--apply` (default dry-run) |
+| `reindex-memories` | Bulk re-embed existing memories against the current contextual header+body composition (`buildEmbedInput`); hash-skips rows whose composed embed input is unchanged, so a re-run only touches drifted rows. CLI-only — no MCP tool. Flags: `--force` (re-embed every row regardless of hash/vector state), `--limit <n>` (cap rows processed this run, resumable), `--no-snapshot` (skip the pre-embed VACUUM INTO snapshot — removes the only rollback path), `--dry-run` (no snapshot, no model calls — report counts only) |
 
 ---
 

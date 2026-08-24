@@ -46,6 +46,8 @@ const MIGRATIONS = [
     { version: 15, name: 'claims-table', up: migrateClaimsTable },
     { version: 16, name: 'claims-vec-dedup-only', up: migrateClaimsVec },
     { version: 17, name: 'claims-extraction-cursor', up: migrateClaimsExtractionCursor },
+    { version: 18, name: 'embed-input-hash', up: migrateEmbedInputHash },
+    { version: 19, name: 'memories-fts-context', up: migrateMemoriesFtsContext },
 ];
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
 function getSchemaVersion(db) {
@@ -668,6 +670,21 @@ function migrateClaimsExtractionCursor(db) {
     catch { }
     db.exec(`CREATE INDEX IF NOT EXISTS idx_memories_claims_extracted_at ON memories(claims_extracted_at)`);
 }
+// ── Migration 18: embed_input_hash ───────────────────────────────────
+// Hash of the exact text last passed to the embedding model for a memory
+// (`buildEmbedInput(row)` — see src/core/memories.ts). Fully decoupled from
+// content_hash (body-only, set once at INSERT, untouched here). NULL means
+// "never embedded" / "stale" — reindexMemories (src/core/memory-reindex.ts)
+// treats a NULL or mismatched hash as work to do. Kept alongside its index
+// even though the rollout is otherwise deferred to FEAT-ae — a prior
+// architecture pass proposed dropping the index and was overruled.
+function migrateEmbedInputHash(db) {
+    const cols = db.prepare(`PRAGMA table_info(memories)`).all();
+    if (!cols.some((c) => c.name === 'embed_input_hash')) {
+        db.exec(`ALTER TABLE memories ADD COLUMN embed_input_hash TEXT`);
+    }
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_memories_embed_hash ON memories(embed_input_hash)`);
+}
 function migrateClaimsVec(db) {
     try {
         db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS claims_vec USING vec0(embedding float[1024])`);
@@ -843,5 +860,49 @@ function migrateCorpusExpansion(db) {
     // Index on linked_at for efficient skip-guard queries
     db.exec(`CREATE INDEX IF NOT EXISTS idx_atoms_linked ON atoms(linked_at)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_memories_linked ON memories(linked_at)`);
+}
+// ── Migration 19: memories_fts as a contentful table with a context column ──
+// Ships with FEAT-ae, not with migration 18 (D-005). `memories_fts` becomes a
+// contentful (not external-content) FTS5 table so the indexed text can diverge
+// from `memories.body` — the `context` column carries a short header
+// (project/type/decay) that improves recall without polluting the reranker
+// input (D-006) or user-visible snippets (D-009: `context` stays last so
+// `snippet(memories_fts, 1, …)` keeps resolving to `body`).
+//
+// CTX_SQL is the single source of truth for the header expression — it must
+// stay byte-identical to `contextHeader()` in memories.ts (D-010).
+export const CTX_SQL = (t) => `trim(coalesce('project: ' || ${t}.project || ' | ', '') || 'type: ' || ${t}.memory_type || ' | ' || 'decay: ' || ${t}.decay_class)`;
+function migrateMemoriesFtsContext(db) {
+    // Triggers must drop before the table — dropping the table first leaves
+    // triggers pointing at nothing.
+    db.exec(`DROP TRIGGER IF EXISTS memories_ai`);
+    db.exec(`DROP TRIGGER IF EXISTS memories_ad`);
+    db.exec(`DROP TRIGGER IF EXISTS memories_au`);
+    db.exec(`DROP TABLE IF EXISTS memories_fts`);
+    db.exec(`
+    CREATE VIRTUAL TABLE memories_fts USING fts5(
+      title, body, tags, context,
+      tokenize='porter unicode61'
+    );
+
+    CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+      INSERT INTO memories_fts(rowid, title, body, tags, context)
+      VALUES (new.rowid, new.title, new.body, new.tags, ${CTX_SQL('new')});
+    END;
+
+    CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+      DELETE FROM memories_fts WHERE rowid = old.rowid;
+    END;
+
+    CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN
+      DELETE FROM memories_fts WHERE rowid = old.rowid;
+      INSERT INTO memories_fts(rowid, title, body, tags, context)
+      VALUES (new.rowid, new.title, new.body, new.tags, ${CTX_SQL('new')});
+    END;
+  `);
+    db.exec(`
+    INSERT INTO memories_fts(rowid, title, body, tags, context)
+    SELECT rowid, title, body, tags, ${CTX_SQL('memories')} FROM memories
+  `);
 }
 //# sourceMappingURL=database.js.map

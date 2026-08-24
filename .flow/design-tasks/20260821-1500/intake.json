@@ -1,0 +1,26 @@
+{
+  "session_id": "20260821-1500",
+  "goal": "Validate the claimed impact of two Retrieval & Recall features (FEAT-3d hash-based re-embed skip, FEAT-ae contextual retrieval context-header prepend) against Nexus's actual sources and stack, then produce a full implementation design covering migration, embedding pipeline changes, reindex/rollout sequencing respecting the FEAT-3d-before-FEAT-ae dependency, and a Nexus-specific evaluation plan for step 3 of FEAT-ae.",
+  "document_path": "_documents/features/retrieval-recall-implementation-design.md",
+  "required_sections": [
+    "Problem / Goal",
+    "Impact validation & caveats",
+    "Migration (content_hash column)",
+    "Embedding pipeline changes",
+    "Reindex / rollout sequencing",
+    "Evaluation plan (FEAT-ae step 3)",
+    "Open questions / TODOs"
+  ],
+  "sources": [
+    "_documents/features/feature-20260805151847-3d-hash-based-skip-of-unchanged-memories-on-re-embedd.md",
+    "_documents/features/feature-20260805151847-ae-contextual-retrieval-indexing-prepend-context-head.md",
+    "_documents/decisions/adr-003-corpus-expansion-v21-hybrid-bm25-dense-auto-linkin.md",
+    "_documents/decisions/adr-012-wire-local-reranker-cross-encoder-into-recallbyque.md",
+    "src/core/embeddings.ts",
+    "src/core/database.ts",
+    "https://www.anthropic.com/news/contextual-retrieval",
+    "nexus_search: contextual retrieval / content hash prior decisions",
+    "uber-db search: reindex-hash precedent, embedding pipeline spec",
+    "web search: contextual retrieval benchmark evidence beyond Anthropic's post"
+  ]
+}

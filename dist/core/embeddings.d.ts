@@ -3,6 +3,7 @@
  * Endpoint, model, dimensions and timeout come from extraction_models.yaml
  * via getNexusConfig() — see src/core/config.ts.
  */
+export declare const EMBED_INPUT_MAX_CHARS = 1402;
 /**
  * Ensure the embedding model is loaded before a bulk pass.
  * Ollama loads models on demand but takes 5–30s on a cold start. Sending one

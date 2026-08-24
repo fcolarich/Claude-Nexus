@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type DatabaseType from 'better-sqlite3';
-import { openDatabase, initializeSchema, LATEST_SCHEMA_VERSION } from './database.js';
+import { openDatabase, initializeSchema, LATEST_SCHEMA_VERSION, CTX_SQL } from './database.js';
+import { contextHeader } from './memories.js';
 
 function schemaVersion(db: DatabaseType.Database): number {
   const row = db.prepare(`SELECT MAX(version) AS v FROM schema_version`).get() as { v: number | null };
@@ -423,6 +424,61 @@ describe('schema migrations', () => {
     db.close();
   });
 
+  it('migration v18: embed_input_hash column exists after initializeSchema', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    expect(columnExists(db, 'memories', 'embed_input_hash')).toBe(true);
+    expect(schemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
+    db.close();
+  });
+
+  it('migration v18: idx_memories_embed_hash index exists', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    const idx = db.prepare(`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_memories_embed_hash'`).get();
+    expect(idx).toBeTruthy();
+    db.close();
+  });
+
+  it('migration v18: schema_version reaches at least 18', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    expect(schemaVersion(db)).toBeGreaterThanOrEqual(18);
+    db.close();
+  });
+
+  it('migration v18: running initializeSchema twice is idempotent (no throw, column queryable)', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    const afterFirst = (db.prepare(`SELECT COUNT(*) AS c FROM schema_version`).get() as { c: number }).c;
+    expect(() => initializeSchema(db)).not.toThrow();
+    const afterSecond = (db.prepare(`SELECT COUNT(*) AS c FROM schema_version`).get() as { c: number }).c;
+    expect(afterSecond).toBe(afterFirst);
+    expect(columnExists(db, 'memories', 'embed_input_hash')).toBe(true);
+    const row = db.prepare(`SELECT embed_input_hash FROM memories LIMIT 0`).all();
+    expect(row).toEqual([]);
+    db.close();
+  });
+
+  it('migration v18: does not touch existing content_hash values', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    db.prepare(`
+      INSERT INTO memories (id, title, body, memory_type, content_hash)
+      VALUES ('test-embed-hash', 'Test', 'body', 'insight', 'stable-content-hash')
+    `).run();
+
+    initializeSchema(db);
+
+    const row = db.prepare(`SELECT content_hash, embed_input_hash FROM memories WHERE id = 'test-embed-hash'`).get() as {
+      content_hash: string;
+      embed_input_hash: string | null;
+    };
+    expect(row.content_hash).toBe('stable-content-hash');
+    expect(row.embed_input_hash).toBeNull();
+    db.close();
+  });
+
   it('migration v13: does not touch existing tables/data (sessions row survives)', () => {
     const db = openDatabase(':memory:');
     initializeSchema(db);
@@ -435,6 +491,245 @@ describe('schema migrations', () => {
     initializeSchema(db);
     const after = (db.prepare(`SELECT COUNT(*) AS c FROM sessions`).get() as { c: number }).c;
     expect(after).toBe(before);
+    db.close();
+  });
+
+  it('migration v19: CTX_SQL is exported and produces the header expression used by the migration', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    db.prepare(`
+      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
+      VALUES ('test-v19-ctxsql', 'Title', 'Body', 'insight', 'hash-ctxsql', 'proj-z', 'api_contract')
+    `).run();
+    const row = db.prepare(`SELECT ${CTX_SQL('memories')} AS ctx FROM memories WHERE id = 'test-v19-ctxsql'`).get() as { ctx: string };
+    expect(row.ctx).toBe('project: proj-z | type: insight | decay: api_contract');
+    db.close();
+  });
+
+  it('migration v19: schema_version reaches 19 (latest)', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    expect(schemaVersion(db)).toBe(19);
+    expect(LATEST_SCHEMA_VERSION).toBe(19);
+    db.close();
+  });
+
+  it('migration v19: memories_fts has 4 columns with context last', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    const cols = db.prepare(`PRAGMA table_info(memories_fts)`).all() as { name: string }[];
+    expect(cols.map((c) => c.name)).toEqual(['title', 'body', 'tags', 'context']);
+    db.close();
+  });
+
+  it('migration v19: memories_fts DDL contains no content= (contentful, not external-content)', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    const row = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='memories_fts'`).get() as { sql: string };
+    expect(row.sql).not.toContain('content=');
+    db.close();
+  });
+
+  it('migration v19: all three memories_fts triggers exist', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    for (const name of ['memories_ai', 'memories_ad', 'memories_au']) {
+      const trig = db.prepare(`SELECT name FROM sqlite_master WHERE type='trigger' AND name=?`).get(name);
+      expect(trig).toBeTruthy();
+    }
+    db.close();
+  });
+
+  it('migration v19: FTS row count equals memories row count after migration', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    db.prepare(`
+      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
+      VALUES ('test-v19-a', 'Title A', 'Body A', 'insight', 'hash-a', 'proj-a', 'stable')
+    `).run();
+    db.prepare(`
+      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
+      VALUES ('test-v19-b', 'Title B', 'Body B', 'insight', 'hash-b', NULL, 'stable')
+    `).run();
+
+    const memCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories`).get() as { c: number }).c;
+    const ftsCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories_fts`).get() as { c: number }).c;
+    expect(ftsCount).toBe(memCount);
+    db.close();
+  });
+
+  it('migration v19: CTX_SQL and contextHeader() emit byte-identical strings for the same rows (D-010)', () => {
+    // Pins D-010's byte-identity claim — the one place a silent drift produces
+    // a corpus that looks correct but is indexed differently from what was
+    // embedded. CTX_SQL is imported (not re-typed) so this is a real pin, not
+    // a copy that could drift alongside the thing it's meant to catch.
+    //
+    // memory_type and decay_class are both CHECK-constrained enums with no
+    // unicode or `|` members, so those two fixture requirements are exercised
+    // via the `project` field instead — the only free-text field CTX_SQL reads.
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+
+    const fixtures: {
+      id: string;
+      project: string | null;
+      memory_type: string;
+      decay_class: string;
+    }[] = [
+      { id: 'test-v19-parity-populated', project: 'proj-alpha', memory_type: 'insight', decay_class: 'stable' },
+      { id: 'test-v19-parity-null-project', project: null, memory_type: 'convention', decay_class: 'architecture' },
+      { id: 'test-v19-parity-drive-colon', project: 'C--Fran-claude-nexus', memory_type: 'decision', decay_class: 'implementation' },
+      { id: 'test-v19-parity-empty-project', project: '', memory_type: 'preference', decay_class: 'api_contract' },
+      { id: 'test-v19-parity-unicode-project', project: 'café-π-项目', memory_type: 'reference', decay_class: 'stable' },
+      { id: 'test-v19-parity-pipe-project', project: 'proj|with|pipe', memory_type: 'tool_quirk', decay_class: 'implementation' },
+    ];
+
+    const insert = db.prepare(`
+      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
+      VALUES (@id, 'Title', 'Body', @memory_type, @content_hash, @project, @decay_class)
+    `);
+    for (const f of fixtures) {
+      insert.run({ ...f, content_hash: `hash-${f.id}` });
+    }
+
+    const rows = db
+      .prepare(`SELECT id, project, memory_type, decay_class, ${CTX_SQL('memories')} AS ctx FROM memories WHERE id LIKE 'test-v19-parity-%'`)
+      .all() as { id: string; project: string | null; memory_type: string; decay_class: string; ctx: string }[];
+
+    expect(rows.length).toBe(fixtures.length);
+    for (const row of rows) {
+      const expected = contextHeader({
+        title: 'Title',
+        body: 'Body',
+        project: row.project,
+        memory_type: row.memory_type,
+        decay_class: row.decay_class,
+      });
+      expect(row.ctx).toBe(expected);
+    }
+    db.close();
+  });
+
+  it('migration v19: backfill INSERT…SELECT repopulates memories_fts from pre-existing memories rows with correct rowid alignment and context', () => {
+    const db = openDatabase(':memory:');
+
+    // Bring the DB to v19, then roll back to the pre-migration-19 (v18) FTS
+    // shape so we can seed `memories` rows that exist BEFORE migration 19
+    // runs — this is what exercises the `INSERT … SELECT` backfill line,
+    // as opposed to rows created afterward which only ever flow through the
+    // freshly-created memories_ai trigger.
+    initializeSchema(db);
+    db.exec(`DELETE FROM schema_version WHERE version = 19`);
+    db.exec(`DROP TRIGGER IF EXISTS memories_ai`);
+    db.exec(`DROP TRIGGER IF EXISTS memories_ad`);
+    db.exec(`DROP TRIGGER IF EXISTS memories_au`);
+    db.exec(`DROP TABLE IF EXISTS memories_fts`);
+    db.exec(`
+      CREATE VIRTUAL TABLE memories_fts USING fts5(
+        title, body, tags,
+        content='memories',
+        content_rowid='rowid',
+        tokenize='porter unicode61'
+      );
+
+      CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+        INSERT INTO memories_fts(rowid, title, body, tags)
+        VALUES (new.rowid, new.title, new.body, new.tags);
+      END;
+
+      CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+        INSERT INTO memories_fts(memories_fts, rowid, title, body, tags)
+        VALUES ('delete', old.rowid, old.title, old.body, old.tags);
+      END;
+
+      CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN
+        INSERT INTO memories_fts(memories_fts, rowid, title, body, tags)
+        VALUES ('delete', old.rowid, old.title, old.body, old.tags);
+        INSERT INTO memories_fts(rowid, title, body, tags)
+        VALUES (new.rowid, new.title, new.body, new.tags);
+      END;
+    `);
+
+    // Seed memories BEFORE migration 19 runs (through the pre-v19 trigger).
+    db.prepare(`
+      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
+      VALUES ('pre-v19-a', 'Pre A', 'Body A', 'insight', 'hash-pre-a', 'proj-a', 'stable')
+    `).run();
+    db.prepare(`
+      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
+      VALUES ('pre-v19-b', 'Pre B', 'Body B', 'insight', 'hash-pre-b', NULL, 'architecture')
+    `).run();
+
+    expect(schemaVersion(db)).toBe(18);
+    const rowidA = (db.prepare(`SELECT rowid AS r FROM memories WHERE id = 'pre-v19-a'`).get() as { r: number }).r;
+    const rowidB = (db.prepare(`SELECT rowid AS r FROM memories WHERE id = 'pre-v19-b'`).get() as { r: number }).r;
+
+    // Run migration 19 against a memories table that already has data —
+    // this is what exercises the INSERT…SELECT backfill line.
+    initializeSchema(db);
+    expect(schemaVersion(db)).toBe(19);
+
+    const memCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories`).get() as { c: number }).c;
+    const ftsCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories_fts`).get() as { c: number }).c;
+    expect(ftsCount).toBe(memCount);
+
+    const rowA = db.prepare(`SELECT title, body, context FROM memories_fts WHERE rowid = ?`).get(rowidA) as {
+      title: string; body: string; context: string;
+    };
+    expect(rowA.title).toBe('Pre A');
+    expect(rowA.body).toBe('Body A');
+    expect(rowA.context).toBe('project: proj-a | type: insight | decay: stable');
+
+    const rowB = db.prepare(`SELECT title, body, context FROM memories_fts WHERE rowid = ?`).get(rowidB) as {
+      title: string; body: string; context: string;
+    };
+    expect(rowB.title).toBe('Pre B');
+    expect(rowB.context).toBe('type: insight | decay: architecture');
+    db.close();
+  });
+
+  it('migration v19: INSERT/UPDATE/DELETE through memories keep memories_fts in sync including context', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+
+    db.prepare(`
+      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
+      VALUES ('test-v19-sync', 'Sync Title', 'Sync Body', 'insight', 'hash-sync', 'proj-x', 'stable')
+    `).run();
+
+    const rowid = (db.prepare(`SELECT rowid AS r FROM memories WHERE id = 'test-v19-sync'`).get() as { r: number }).r;
+    let ftsRow = db.prepare(`SELECT title, body, tags, context FROM memories_fts WHERE rowid = ?`).get(rowid) as {
+      title: string; body: string; tags: string; context: string;
+    };
+    expect(ftsRow.title).toBe('Sync Title');
+    expect(ftsRow.context).toBe('project: proj-x | type: insight | decay: stable');
+
+    db.prepare(`UPDATE memories SET title = 'Updated Title', decay_class = 'architecture' WHERE id = 'test-v19-sync'`).run();
+    ftsRow = db.prepare(`SELECT title, body, tags, context FROM memories_fts WHERE rowid = ?`).get(rowid) as {
+      title: string; body: string; tags: string; context: string;
+    };
+    expect(ftsRow.title).toBe('Updated Title');
+    expect(ftsRow.context).toBe('project: proj-x | type: insight | decay: architecture');
+
+    db.prepare(`DELETE FROM memories WHERE id = 'test-v19-sync'`).run();
+    const afterDelete = db.prepare(`SELECT rowid FROM memories_fts WHERE rowid = ?`).get(rowid);
+    expect(afterDelete).toBeUndefined();
+    db.close();
+  });
+
+  it('migration v19: running migrations twice does not throw and counts still match', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    db.prepare(`
+      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
+      VALUES ('test-v19-twice', 'Title', 'Body', 'insight', 'hash-twice', 'proj-y', 'stable')
+    `).run();
+
+    expect(() => initializeSchema(db)).not.toThrow();
+
+    const memCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories`).get() as { c: number }).c;
+    const ftsCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories_fts`).get() as { c: number }).c;
+    expect(ftsCount).toBe(memCount);
     db.close();
   });
 });

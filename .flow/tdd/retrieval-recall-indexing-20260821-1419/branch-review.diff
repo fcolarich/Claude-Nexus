@@ -1,0 +1,2576 @@
+warning: in the working copy of 'scripts/draft-eval-corpus.mjs', LF will be replaced by CRLF the next time Git touches it
+diff --git a/README.md b/README.md
+index 52ce55b..2242f69 100644
+--- a/README.md
++++ b/README.md
+@@ -177,7 +177,7 @@ npm run nexus -- <command> [options]
+ ```
+ 
+ | Command | Purpose |
+-|---------|---------|
++| --- | --- |
+ | `index` | Index all Claude data (agents, skills, plans, memories, sessions) |
+ | `search <query>` | Hybrid (FTS5+vector) search across captured memories and knowledge atoms; flags: `-p project`, `-t type`, `-s scope`, `-l limit` |
+ | `context <topics...>` | Smart fetch of multiple topics merged into one response (captured memories + knowledge atoms) |
+@@ -189,6 +189,7 @@ npm run nexus -- <command> [options]
+ | `backfill` | Extract memories from past sessions; flags: `--project`, `--min-messages`, `--limit`, `--since`, `--force`, `--dry-run` |
+ | `prune-narration` | Remove handoff memories across all projects; flags: `--apply` (default dry-run) |
+ | `migrate-projects` | Merge project buckets fragmented by pre-fix slug bugs or subdirectory-per-project sessions, via git-root resolution; flags: `--apply` (default dry-run) |
++| `reindex-memories` | Bulk re-embed existing memories against the current contextual header+body composition (`buildEmbedInput`); hash-skips rows whose composed embed input is unchanged, so a re-run only touches drifted rows. CLI-only — no MCP tool. Flags: `--project`, `--limit`, `--dry-run` |
+ 
+ ---
+ 
+diff --git a/scripts/draft-eval-corpus.mjs b/scripts/draft-eval-corpus.mjs
+new file mode 100644
+index 0000000..9131ccb
+--- /dev/null
++++ b/scripts/draft-eval-corpus.mjs
+@@ -0,0 +1,212 @@
++#!/usr/bin/env node
++/**
++ * Draft eval corpus sampler (D-016, task-022).
++ *
++ * Opens the eval baseline snapshot READ-ONLY (never getDb(), never the live
++ * nexus.db) and samples memory clusters stratified across project / global /
++ * context-discriminating (memory_type or decay_class turns the answer).
++ * Emits 30 JSONL rows to stdout, first-pass `relevant` arrays only — a later
++ * human-audit task corrects them. Structural validation runs before any row
++ * is printed; a failed check aborts with no output.
++ *
++ * Usage: node scripts/draft-eval-corpus.mjs > scripts/recall-eval-corpus.jsonl
++ */
++
++import Database from 'better-sqlite3';
++
++// Path recorded in .flow/tdd/retrieval-recall-indexing-20260821-1419/eval-baseline-snapshot.md.
++// Every later eval task in this pipeline must read this exact snapshot, not the live DB.
++const SNAPSHOT_PATH = String.raw`C:\Users\Fran\.claude\memories\nexus-2026-08-21T15-41-52.196Z-eval-baseline.db`;
++
++const ROWS_PER_STRATUM = 10;
++
++function liveMemories(db) {
++	return db.prepare(`
++		SELECT id, title, project, memory_type, decay_class, scope
++		FROM memories
++		WHERE review_status = 'approved' AND superseded_by IS NULL
++		ORDER BY project, memory_type, decay_class, id
++	`).all();
++}
++
++// Drop leading "Fix:"/"TODO:"-style labels and trailing punctuation so a title
++// reads as a topic phrase rather than a memory-store sentence.
++function topicFromTitle(title) {
++	return title
++		.replace(/^[A-Za-z][A-Za-z0-9_ -]{0,20}:\s*/, '')
++		.replace(/[.!?]+$/, '')
++		.trim()
++		.toLowerCase();
++}
++
++function craftQuery(stratum, cluster) {
++	const rep = cluster.members[0];
++	const topic = topicFromTitle(rep.title) || rep.title.toLowerCase();
++	if (stratum === 'project') {
++		return `In this project, what's the guidance on ${topic}?`;
++	}
++	if (stratum === 'global') {
++		return `Across projects, what's our approach to ${topic}?`;
++	}
++	// context-discriminating: phrase leans on memory_type/decay_class explicitly,
++	// since that's the axis the context header is supposed to disambiguate.
++	return `What ${rep.memory_type} do we have about ${topic}, and is it ${rep.decay_class}?`;
++}
++
++// Group memories, then keep only groups with >= 2 members (row needs >= 2 relevant ids).
++function clusterBy(memories, keyFn) {
++	const map = new Map();
++	for (const m of memories) {
++		const key = keyFn(m);
++		if (key === null) continue;
++		if (!map.has(key)) map.set(key, []);
++		map.get(key).push(m);
++	}
++	return [...map.entries()]
++		.filter(([, members]) => members.length >= 2)
++		.map(([key, members]) => ({ key, members: members.slice(0, 4) }));
++}
++
++function buildRows(memories) {
++	const rows = [];
++	let seq = 1;
++	const nextId = () => `q${String(seq++).padStart(3, '0')}`;
++
++	// project stratum: cluster by project, one row per distinct project (cycle
++	// through sub-clusters by memory_type within a project if fewer than 10
++	// distinct qualifying projects).
++	const byProject = clusterBy(
++		memories.filter((m) => m.project),
++		(m) => m.project,
++	);
++	const byProjectAndType = clusterBy(
++		memories.filter((m) => m.project),
++		(m) => `${m.project}\u0000${m.memory_type}`,
++	);
++	const projectClusters = [...byProject, ...byProjectAndType]
++		.sort((a, b) => b.members.length - a.members.length)
++		.filter((c, i, arr) => arr.findIndex((o) => o.key === c.key) === i)
++		.slice(0, ROWS_PER_STRATUM);
++	for (const cluster of projectClusters) {
++		rows.push({
++			id: nextId(),
++			query: craftQuery('project', cluster),
++			project: cluster.members[0].project,
++			relevant: cluster.members.map((m) => m.id),
++			stratum: 'project',
++			notes: `draft: sampled from project cluster "${cluster.key}" (${cluster.members.length} candidates), needs human audit`,
++		});
++	}
++
++	// global stratum: cluster global/shared-scope memories by memory_type, so
++	// the query is genuinely cross-project.
++	const globalPool = memories.filter((m) => m.scope === 'global' || m.scope === 'shared');
++	const globalClusters = clusterBy(globalPool, (m) => `${m.memory_type}\u0000${m.decay_class}`)
++		.sort((a, b) => b.members.length - a.members.length)
++		.slice(0, ROWS_PER_STRATUM);
++	for (const cluster of globalClusters) {
++		rows.push({
++			id: nextId(),
++			query: craftQuery('global', cluster),
++			project: null,
++			relevant: cluster.members.map((m) => m.id),
++			stratum: 'global',
++			notes: `draft: sampled from global/shared cluster "${cluster.key}" (${cluster.members.length} candidates), needs human audit`,
++		});
++	}
++
++	// context-discriminating stratum: cluster by memory_type+decay_class across
++	// all scopes, favoring diversity of memory_type across the 10 rows.
++	const cdClusters = clusterBy(memories, (m) => `${m.memory_type}\u0000${m.decay_class}`)
++		.sort((a, b) => b.members.length - a.members.length);
++	const usedTypes = new Set();
++	const cdChosen = [];
++	for (const cluster of cdClusters) {
++		const type = cluster.members[0].memory_type;
++		if (usedTypes.has(type)) continue;
++		usedTypes.add(type);
++		cdChosen.push(cluster);
++		if (cdChosen.length >= ROWS_PER_STRATUM) break;
++	}
++	for (const cluster of cdClusters) {
++		if (cdChosen.length >= ROWS_PER_STRATUM) break;
++		if (cdChosen.includes(cluster)) continue;
++		cdChosen.push(cluster);
++	}
++	for (const cluster of cdChosen.slice(0, ROWS_PER_STRATUM)) {
++		rows.push({
++			id: nextId(),
++			query: craftQuery('context-discriminating', cluster),
++			project: cluster.members[0].project,
++			relevant: cluster.members.map((m) => m.id),
++			stratum: 'context-discriminating',
++			notes: `draft: sampled from memory_type/decay_class cluster "${cluster.key}" (${cluster.members.length} candidates), correct answer turns on that axis, needs human audit`,
++		});
++	}
++
++	return rows;
++}
++
++function validate(rows, liveIdSet) {
++	const errors = [];
++
++	if (rows.length !== 30) {
++		errors.push(`expected 30 rows, got ${rows.length}`);
++	}
++
++	const ids = rows.map((r) => r.id);
++	const uniqueIds = new Set(ids);
++	if (uniqueIds.size !== ids.length) {
++		errors.push(`row ids are not unique: ${ids.length} rows, ${uniqueIds.size} unique ids`);
++	}
++
++	const strataCounts = { project: 0, global: 0, 'context-discriminating': 0 };
++	for (const r of rows) {
++		if (r.stratum in strataCounts) strataCounts[r.stratum]++;
++	}
++	for (const [stratum, count] of Object.entries(strataCounts)) {
++		if (count !== ROWS_PER_STRATUM) {
++			errors.push(`stratum "${stratum}" has ${count} rows, expected ${ROWS_PER_STRATUM}`);
++		}
++	}
++
++	for (const r of rows) {
++		if (!Array.isArray(r.relevant) || r.relevant.length < 2) {
++			errors.push(`row ${r.id} has fewer than 2 relevant ids`);
++			continue;
++		}
++		fwarning: in the working copy of 'scripts/recall-eval-corpus.jsonl', LF will be replaced by CRLF the next time Git touches it
+or (const relId of r.relevant) {
++			if (!liveIdSet.has(relId)) {
++				errors.push(`row ${r.id} relevant id ${relId} does not resolve to a live memories.id`);
++			}
++		}
++	}
++
++	return errors;
++}
++
++function main() {
++	const db = new Database(SNAPSHOT_PATH, { readonly: true });
++	let memories;
++	try {
++		memories = liveMemories(db);
++	} finally {
++		db.close();
++	}
++
++	const liveIdSet = new Set(memories.map((m) => m.id));
++	const rows = buildRows(memories);
++
++	const errors = validate(rows, liveIdSet);
++	if (errors.length > 0) {
++		for (const e of errors) console.error(`VALIDATION FAILED: ${e}`);
++		process.exit(1);
++	}
++
++	for (const row of rows) {
++		process.stdout.write(JSON.stringify(row) + '\n');
++	}
++	console.error(`ok: 30 rows (10/10/10), all relevant ids resolve, sampled from ${memories.length} live memories`);
++}
++
++main();
+diff --git a/scripts/recall-eval-corpus.jsonl b/scripts/recall-eval-corpus.jsonl
+new file mode 100644
+index 0000000..289057d
+--- /dev/null
++++ b/scripts/recall-eval-corpus.jsonl
+@@ -0,0 +1,50 @@
++{"id":"q001","query":"In this project, what conventions should I follow for writing efficient mobile shaders (branchless code, batching, precision, variants)?","project":"C--Fran--Unity-RumbleShaders","relevant":["8de6d0c7ba57f921","98ae4c116a183451","5637f693f76650e7","c393dc7bddb0e29d"],"stratum":"project","notes":"Sampler's 4 candidates were 4 unrelated project memories (branchless HLSL, citation policy, slug-dedup formula, no-compile boundary) sharing only project membership. Kept the one genuine match (8de6d0c7, branchless patterns) and replaced the other 3 with genuinely on-topic shader-perf conventions found via FTS search scoped to the project (SRP Batcher custom properties 98ae4c11, half-precision CBUFFER 5637f693, feature-gated texture variants c393dc7b) — all four are mobile/URP shader-authoring performance conventions. Rewrote query from a title-verbatim probe to natural phrasing."}
++{"id":"q002","query":"In this project, how is knowledge documented and how are features tracked, given it deviates from the standard doc scaffold?","project":"C--Fran--Unity-RumbleUnityKnowledge","relevant":["43a623bc4e1914e7","16ece03d68f79606","ce353e3b6e58bf6d"],"stratum":"project","notes":"Original 4 candidates mixed the correct topic (43a623bc, knowledge mgmt & feature tracking) with 3 unrelated ones (extract-knowledge usage, BP citation elevation, dedup-workflow blocker). Verified content: 16ece03d (custom Knowledge/Recipes/Snippets doc structure) and ce353e3b (table-only features architecture) are near-duplicate restatements of facts already inside 43a623bc's body, so all three are genuinely responsive. Dropped 11025e55 (extract-knowledge usage), 6fcd6529 (BP elevation), e67c4b24 (dedup blocker) as off-topic. Only 3 relevant ids (no 4th genuine candidate found); minimum of 2 satisfied."}
++{"id":"q003","query":"In this project, how do Recipes differ from Best Practices, and where should recipe content live?","project":"C--Fran--Unity-unity-workflow-optimization","relevant":["3c18e45b05c5370e","6a29910f2cb4a4fa","84b1e1004862c1f8","c7b470d742470ecd"],"stratum":"project","notes":"All 4 sampler candidates verified genuinely on-topic (Recipes sourced from projects, Recipes as problem-phrased retrieval surface, Knowledge system file I/O for recipes, Recipe cross-links in BPs) — a coherent recipes/knowledge-system documentation cluster. Only issue was the query itself reading as a database probe (verbatim title match on the first id); rewrote to natural phrasing, relevant set unchanged."}
++{"id":"q004","query":"In this project, why do we avoid extra containers (Redis, separate DB) for self-hosted services?","project":"C--Fran--Utils-RSS-Read-Later-Stack","relevant":["a117a2786ba2a21d","598cf28a149b5523","ccf07a30993bbf11","6094d0ef7cb57b12"],"stratum":"project","notes":"Original candidates mixed the minimal-container preference with 3 unrelated project facts (git worktrees convention, FreshRSS Debian-vs-Alpine image choice, an IMAP UID-tracking bug). Kept a117a278 (project prefers minimal containers) and replaced the rest with the genuinely related Wallabag deployment facts that apply and explain the same 'no speculative abstractions' principle: 598cf28a (Wallabag SQLite + minimal containers, explicitly follows FreshRSS precedent), ccf07a30 (Wallabag default driver is SQLite), 6094d0ef (Wallabag Redis is optional, explicitly 'omit to minimize container count')."}
++{"id":"q005","query":"In this project, what are the formatting and extraction guidelines for encyclopedia entries?","project":"C--Fran-Automatic-Encyclopedias","relevant":["27ea9586a9d509b6","36441a16f26663c6","4817b44d50b12fa0","92e76ac596adc03d"],"stratum":"project","notes":"All 4 sampler candidates verified genuinely on-topic (extraction/formatting guidelines, source tracking convention, consolidated mental-models JSON convention, entry consolidation convention) — a coherent encyclopedia-authoring cluster; 4817b44d is scope=global but project-tagged and still topically on-point (JSON output convention for consolidated entries). Rewrote query away from the verbatim-title probe phrasing; relevant set unchanged."}
++{"id":"q006","query":"In this project, what conventions govern how CSV book fields map onto WooCommerce product fields during import?","project":"C--Fran-BookSelling-Wordpress","relevant":["870921d03f47a1a6","c45fc363467a546d","a7ea9513ce049f80","16a9a8550626402b"],"stratum":"project","notes":"Original candidates mixed the WooCommerce-attributes convention with 3 unrelated project facts (ADR doc structure, sold-book audit tagging, picture-match-requires-file rule). Kept 870921d0 (global attributes enable filtering) and replaced the rest with genuinely related CSV-to-product field-mapping conventions found in the same project: c45fc363 (category field as import filter), a7ea9513 (product name format), 16a9a855 (ignore Envuelto field) — all part of the same import-pipeline field-mapping convention set."}
++{"id":"q007","query":"In this project, how is documentation organized — where do architecture decisions, design decisions, references, and operational notes each live?","project":"C--Fran-Decentraland-Survivors","relevant":["469fbbc778cee3ed","02d1e0b4f616bed6","edaa5cdebda71269","ef651abd44ce1104"],"stratum":"project","notes":"Original candidates mixed the references.md convention with 3 unrelated project facts (game balance config location, billboard rotation math). Kept 469fbbc7 (references.md) and 02d1e0b4 (DDR in design.md, already on-topic) and added the two other members of the same 'four canonical docs' documentation-structure family found via full project listing: edaa5cde (notes.md for operational gotchas) and ef651abd (doc-sync workflow explicitly ties all four docs together) — a fully coherent doc-structure cluster."}
++{"id":"q008","query":"In this project, how does level scaling work for augments and module slots?","project":"C--Fran-IntoTheEndlessSea","relevant":["7079f597fea8c9ea","2e5cb75b32b29eb8","3e9ca1371f76249c"],"stratum":"project","notes":"Original candidates mixed the level-scaling fact with 3 unrelated ECS implementation details (projectile hitRadius, sprite-path storage, LocalTransform baked scale). Kept 7079f597 (AugmentInstance/SlotAssignment level scaling) and added 2 genuinely on-topic companions found via project FTS search: 2e5cb75b (module levels on SlotAssignment, same exponential-scaling formula — near-duplicate content) and 3e9ca137 (augment buffer schema explicitly includes the Level field used for this scaling)."}
++{"id":"q009","query":"In this project, how do I authenticate the Claude Agent SDK for subprocess/CLI use?","project":"C--Fran-LLM-Workflow-Optimization","relevant":["22144c412b6fd229","9bed1a06a65177bf","2d1b607a5a5cfa00","1aa557bf9bcf82c1"],"stratum":"project","notes":"Original candidates mixed the SDK-auth fact with 3 unrelated project facts (hook observability gap, Langfuse scoring, vertical URL-registry extraction). Kept 22144c41 (SDK auth: CLI login/package selection/subprocess auth) and replaced the rest with the genuinely on-topic near-duplicate memories found via FTS on 'authentication/login/OAuth': 9bed1a06, 2d1b607a, 1aa557bf — all restate the same 'claude login outside Claude Code populates ~/.claude/ for subprocess OAuth' fact."}
++{"id":"q010","query":"In this project, how does the source-harvesting pipeline avoid duplicate or corrupted records?","project":"C--Fran-LLM-Workflow-Optimization-Local-Marketplace-Subproject","relevant":["441ebd1867ad4bc4","7d2fc584d57e68e7","7d65795553289a4c","b29c30fe309a85e8"],"stratum":"project","notes":"Original candidates mixed the sources.db dedup fact with 3 unrelated project facts (wikilink title resolution, dual dispatch paths, domain-hub organization). Kept 441ebd18 (exact-URL dedup) and replaced the rest with genuinely related source/harvest data-integrity facts: 7d2fc584 (re-harvest DB/file divergence bug), 7d657955 (write-atomicity fix for that same re-harvest bug), b29c30fe (cache-hit dedup behavior for repeat URL fetches) — a coherent 'harvest pipeline data integrity' cluster."}
++{"id":"q011","query":"Across projects, how do we set up local tools/hooks so code changes get picked up automatically without reinstalling?","project":null,"relevant":["080c72c53fa2538c","f9e1eecab522888d","3ae3f41478dc9d9c"],"stratum":"global","notes":"Original candidates mixed the editable-install fact with 3 unrelated global facts (ToolSearch bootstrap pattern, Roslyn syntax annotations, snippet creation requirements). Kept 080c72c5 (Python MCP editable installs) and added genuinely related auto-update conventions found via FTS: f9e1eeca (hook dependencies must be pip -e installed for the same reason) and 3ae3f414 (local MCP plugin dist/ picked up on rebuild, no reinstall) — same underlying theme of avoiding manual reinstall steps for locally-developed tooling."}
++{"id":"q012","query":"Across projects, when should I use .editorconfig vs .sln.DotSettings for IDE settings?","project":null,"relevant":["0f6cb3053b8f04fb","c91b562d923d8d8e","156171044916b503","5368ca89ad0115c4"],"stratum":"global","notes":"Original candidates mixed the editorconfig/DotSettings fact with 3 unrelated global facts (env-var portability, unidirectional coupling, NativeStream for ECS fan-out). Kept 0f6cb305 and replaced the rest with genuine near-duplicate/companion facts found via FTS: c91b562d (DotSettings don't inherit from parent dirs), 156171044 (near-duplicate summary of the same scope/inheritance rule), 5368ca89 (editorconfig root=true halts parent search — a related gotcha on the .editorconfig side)."}
++{"id":"q013","query":"Across projects, when should summarized content be rendered as markdown lists instead of prose?","project":null,"relevant":["0d7930ab85f1afe0","6957bb900f87e5b0","7c4c13e6af92ebd5"],"stratum":"global","notes":"Original candidates mixed the list-formatting fact with 3 unrelated global facts (hook_dispatcher registration, UniTask cancellation, Nexus sync WAL/SHM exclusion). Kept 0d7930ab and replaced the rest with genuine near-duplicate restatements found via FTS: 6957bb90 and 7c4c13e6 both restate 'enumerable content should render as markdown lists, not prose' almost verbatim."}
++{"id":"q014","query":"Across projects, what quirks do WebGL builds have around HTTP-based I/O (CORS, StreamingAssets)?","project":null,"relevant":["01827ab3220e21ff","ff0d02356ea18b8b"],"stratum":"global","notes":"Original candidates mixed the WebGL/CORS fact with 3 unrelated global facts (encyclopedia domain framing, personal/professional boundary, format-check-before-writing convention). Kept 01827ab3 (WebGL XHR requires CORS) and added the one genuinely related WebGL-networking fact found via FTS: ff0d0235 (StreamingAssets is HTTP not filesystem on WebGL, same 'WebGL networking differs from desktop' theme). No third genuine match existed in this DB after search; widened query slightly to keep the relevant set coherent at n=2 (meets the >=2 floor)."}
++{"id":"q015","query":"Across projects, what's the correct MCP tool name for Claude Nexus retrieval, and how does Claude Code namespace MCP tools generally?","project":null,"relevant":["1dc57474fa16fcee","1629324bf9642d88","175d59561c0a3dfb"],"stratum":"global","notes":"Original candidates mixed the tool-name correction with 2 unrelated facts (fd-0-for-stdin shell hook fix, C# CancellationToken patterns) and one malformed placeholder memory (2247862f, title/body literally '...', excluded as invalid data). Kept 1dc57474 (nexus_search is the correct tool name) and added genuinely related MCP tool-naming facts: 1629324b (MCP namespacing is hardcoded, no builtin aliasing) and 175d5956 (nexus_remember/nexus_search referenced directly re: batch-input gap)."}
++{"id":"q016","query":"Across projects, is there evidence founders can keep scaling with their companies, or do they hit a hard managerial ceiling?","project":null,"relevant":["a0c4edb1bb855ef8","8be0ce7d86c2df23"],"stratum":"global","notes":"Original candidates mixed the founder-scaling fact with 3 unrelated global corrections (marketplace unsuitable for shared Python libs, /compact cold-read cost, Newport's Deep Work formula scope). Kept a0c4edb1 and added 8be0ce7d, a near-duplicate restatement of the same 'founders/leaders can grow past a ceiling' claim (Jobs 1.0->2.0, Eisenhower) captured from an encyclopedia-extraction project. Only 2 genuine matches exist for this fairly narrow business-history claim; rewrote the query away from the verbatim-title probe phrasing."}
++{"id":"q017","query":"Across projects, what's our guidance on fixing bugs at the source instead of adding guards that mask them?","project":null,"relevant":["052bc71b216a534e","228b7a7092e923c4","83affa4f5da36c75","f0510436947ca38e"],"stratum":"global","notes":"Original candidates mixed the client-ordering fact with 3 unrelated global corrections (sampling-during-extraction, Addressables/Newtonsoft dependency, Fisher's 0.05 threshold). Kept 052bc71b and replaced the rest with genuinely on-theme 'don't mask root causes with guards' facts found via FTS: 228b7a70 (workarounds signal unresolved root cause), 83affa4f (don't remove a recheck without fixing the upstream cause), f0510436 (silent guards suppress crash reports but mask functional bugs) — all restate the same debugging philosophy from different projects."}
++{"id":"q018","query":"Across projects, how do we recover when a git fetch or clone gets corrupted or interrupted?","project":null,"relevant":["7bd7fe2c82f041eb","8eb933009891e0a9","1bb705608925b040","985207462c65dca9"],"stratum":"global","notes":"Original candidates (file-format preference PCX/BMP, source-health validation, git --refetch, TransformUsageFlags) had zero topical coherence beyond sharing decay_class; searched for a genuine relative of the PCX/BMP fact and found none in the corpus, so replaced the query's topic entirely. git --refetch (7bd7fe2c) had 3 genuine companions in the DB (interrupted-fetch corruption recovery, failed-unshallow recovery, scoped-fetch resilience) forming a coherent 'git fetch recovery' cluster — used that instead. The original PCX/BMP fact is a genuinely isolated single-item memory in this snapshot; flagging for awareness rather than forcing a false pairing."}
++{"id":"q019","query":"Across projects, what do we know about building a genuinely ethical organizational culture?","project":null,"relevant":["02ccd8964e9590a0","24409bfa7cbee0ab","20cd766b49bf485c","daa2281d2f81dad5"],"stratum":"global","notes":"Original candidates mixed the org-ethics fact with 3 unrelated global decisions ('First Who' hiring principle, railway/monad error handling, centralized eviction guards). Kept 02ccd896 and replaced the rest with genuinely on-theme organizational-culture/ethics facts found via FTS: 24409bfa (quiet virtues define ethical management), 20cd766b (leader behavior signals values; culture is intentional), daa2281d (culture persists through people, not products) — a coherent leadership/culture knowledge-base cluster."}
++{"id":"q020","query":"Across projects, why is working within a genre a strength rather than a limitation for creative work?","project":null,"relevant":["02bc0348dfecec9a","db68190d2842ee0e","ab8b0f2b5e304526"],"stratum":"global","notes":"Original candidates mixed the genre fact with 3 unrelated global decisions (WebFetch SSRF guard, doubt-gate synthesis requirement, sticky-preview layout pattern). Kept 02bc0348 and replaced the rest with genuine near-duplicate/companion facts found via FTS: db681908 (genre provides constraint/accountability framework — near-duplicate) and ab8b0f2b (master genre before subverting it — same creative-practice source cluster)."}
++{"id":"q021","query":"What convention governs whether something gets classified as a Recipe, a Snippet, or a Best Practice, and is that guidance api_contract?","project":null,"relevant":["15b32d7a94637ae3","28ce4dd7e5aeb4dc","702e2a04ef5831e4","f05aa41d0a9956ee"],"stratum":"context-discriminating","notes":"Original candidates shared memory_type=convention/decay_class=api_contract with the seed (080c72c5, MCP editable installs) but were topically unrelated (Nexus Distill session dump, IMGUI exception isolation, Snippet Creation Requirements — the last one WAS on-topic but for a different query). Verified 080c72c5 has no convention/api_contract topical peers in this DB, so replaced the query with the Recipe/Snippet/BP-classification topic, which DOES have a rich, genuine convention/api_contract cluster (verified via typeclass listing): near-duplicate classification-criteria memories from two different projects. This directly tests the memory_type/decay_class axis since near-identical classification content also exists tagged as other types elsewhere in the DB."}
++{"id":"q022","query":"What correction do we have about SQLite schema evolution risking silent data corruption, and is it api_contract?","project":null,"relevant":["0f9288f993f21472","83ba035d4f386f39"],"stratum":"context-discriminating","notes":"Original candidates shared memory_type=correction/decay_class=api_contract but 3 of 4 were topically unrelated (Claude Nexus tool name, ClaudeAgent per-call model selection, /flow-initialize-project). Kept 0f9288f9 (genuine, exact topic match) and added 83ba035d (sqlite3 isolation: use conn.commit() not raw BEGIN/COMMIT), the one other correction/api_contract memory in the DB about SQLite transactional correctness — a coherent 'SQLite gotchas that corrupt data if ignored' pairing."}
++{"id":"q023","query":"What decision do we have about how ship health and death are computed (pixel-ratio vs HP), and is it api_contract?","project":null,"relevant":["72607ceaa58dfbb6","d9fc545b9a802464"],"stratum":"context-discriminating","notes":"Original candidates (file-format PCX/BMP, destructive-op authorization, source-health validation, client-work ethics) had zero topical coherence and no decision/api_contract peer existed for the PCX/BMP fact after searching the full 114-row decision/api_contract typeclass. Found a genuine near-duplicate pair instead — two independently-captured memories with the identical title 'Ship Health and Death: Pixel-Ratio Authority', both decision/api_contract, both citing the same DDR-021/ADR-036/ADR-037 — and rewrote the query to that topic."}
++{"id":"q024","query":"What failure have we seen with agents fabricating or trusting unverified claims in research output, and is it api_contract?","project":null,"relevant":["62b28afc5b394597","9877df61618cc3db","c1f0b147fca48e79"],"stratum":"context-discriminating","notes":"Original candidates shared memory_type=failure/decay_class=api_contract but 3 of 4 were topically unrelated (subprocess tests hiding failures, ML deployment validation lag) to the WorldSystemFilter-guard seed, and that seed itself had no genuine failure/api_contract topical peer after a full-typeclass search. Kept 62b28afc (agent source-guessing vs actual reading — was in original set, genuinely on a related 'verify agent output' theme) and added 9877df61 (agent hallucinated citations) and c1f0b147 (verify tool-specific architectural claims before trusting them) — a coherent 'don't trust unverified agent research output' cluster, and rewrote the query to match."}
++{"id":"q025","query":"What insight do we have about Unity APIs (or other serialization systems) that require metadata prepared before construction, and is it api_contract?","project":null,"relevant":["00bc5887d1924b5a","2518a16646e7d835","072a87c848816c3b"],"stratum":"context-discriminating","notes":"Original candidates shared memory_type=insight/decay_class=api_contract with the seed but were topically unrelated (contextual chunk embedding, Crashlytics processState field, ParticleSystem state management). Kept 00bc5887 (genuine, exact match) and added genuinely on-theme insight/api_contract serialization gotchas found via FTS: 2518a166 (AssemblyQualifiedName required for cross-assembly Type serialization) and 072a87c8 (asset paths must be stored as strings/GUIDs, not SO refs, for third-party serializers) — all variants of 'serialization requires extra prep beyond a default constructor'."}
++{"id":"q026","query":"What preference do we have about sequencing work when some backlog items are dependency-free and others aren't, and is it architecture?","project":null,"relevant":["062f7de9f680f521","080997564ab7d8ec"],"stratum":"context-discriminating","notes":"Original candidates shared memory_type=preference/decay_class=architecture but 3 of 4 were topically unrelated (unit-testing philosophy, don't-commit-other-sessions'-work, design-gate workflow). Kept 062f7de9 (genuine, exact topic match) and added the one companion found via typeclass-scoped FTS search: 080997564b (Nexus task workflows — create blocked_by relationships at creation time, same dependency-sequencing theme). Only 2 genuine matches exist for this fairly specific buffer-management preference; meets the >=2 floor."}
++{"id":"q027","query":"What reference do we have documenting known nexus_distill sweep/merge issues, and is it api_contract?","project":null,"relevant":["09d3a70ee3e4eb7a","704213103625d37b","d98d5399ac9a93b4","964713ffc1292008"],"stratum":"context-discriminating","notes":"Original candidates shared memory_type=reference/decay_class=api_contract but 3 of 4 were topically unrelated (Centralized Unity Version ID, Claude Agent SDK depth controls, Unity UI input handling). Kept 09d3a70e (genuine) and replaced the rest with several near-duplicate 'Nexus Distill Issues' session-memory captures found via typeclass-scoped FTS — the same distilled_at/identifier-loss/all-scope-hang facts recur verbatim across multiple auto-captured project memories, all reference/api_contract."}
++{"id":"q028","query":"What tool_quirk do we have about background shell commands and sub-agent transcripts not surviving session/agent boundaries, and is it api_contract?","project":null,"relevant":["00fb6f7a766f83df","16c73efbfc964d58","766621784effe35f"],"stratum":"context-discriminating","notes":"Original candidates shared memory_type=tool_quirk/decay_class=api_contract but 3 of 4 were topically unrelated (ScheduleWakeup keepalive restriction, Qwen non-thinking dual-config bug, Agent Chat UI vs LangGraph Studio). Kept 00fb6f7a (genuine, exact match on background-shell state loss) and added genuinely on-theme tool_quirk/api_contract facts about transcript/session boundaries found via FTS: 16c73efb (sub-agent transcripts stored separately, need deduping) and 76662178 (sub-agent agent_id equals transcript filename) — coherent 'transcript/session-boundary bookkeeping' cluster."}
++{"id":"q029","query":"What convention do we have about layering .editorconfig with .sln.DotSettings for IDE settings, and is it architecture?","project":null,"relevant":["0f6cb3053b8f04fb","50ef6e2a18379b9d"],"stratum":"context-discriminating","notes":"Original candidates shared memory_type=convention/decay_class=architecture but 2 of 4 were topically unrelated (global env-var portability, unidirectional coupling) and one (204cace0) was a malformed auto-memory session dump, excluded as invalid data. The q012 editorconfig companions (c91b562d, 156171044, 5368ca89) turned out NOT to be convention/architecture (insight/stable, convention/stable, tool_quirk/stable respectively) so they don't satisfy this row's type/decay-class axis. Found the correct-typeclass companion instead via a convention/architecture-scoped FTS search: 50ef6e2a (dual-layer .editorconfig + DotSettings strategy — same topic, correct type/decay_class)."}
++{"id":"q030","query":"What convention do we have about sanitizing markdown artifacts in generated notes before they enter the vault, and is it implementation?","project":null,"relevant":["63e2bf8463e2d4c9","37bbb3148f29a4a4"],"stratum":"context-discriminating","notes":"Original candidates shared memory_type=convention/decay_class=implementation but 3 of 4 (diagnostic logging gates, design/code review workflow, texture-channel-packing convention) were topically unrelated to the seed (0d7930ab, convert enumerated content to markdown lists). Searched the full convention/implementation typeclass for a genuine peer of the list-formatting fact and found none — its q013 companions (6957bb90, 7c4c13e6) are convention/stable, not convention/implementation, so they fail this row's type/decay-class axis. Replaced the query's topic with markdown-artifact-sanitization, which has a genuine near-duplicate pair correctly tagged convention/implementation."}
++{"id":"q031","query":"In this project, why does using Bash instead of PowerShell corrupt Windows paths?","project":"C--Fran-claude-nexus","relevant":["dc1cf2fe316224a5","cbaf593cbebee2e3","5d2b90841ff22c0b"],"stratum":"project","notes":"Task-030 growth pass (20 new rows, q031-q050), hand-audited against the eval baseline snapshot. Found via project-scoped title/body search on \"bash\"/\"Windows path\". dc1cf2fe and cbaf593c are near-duplicate captures of the same fact (bash strips backslashes from Windows paths, e.g. C:\\Voodoo\\Paper2 -> C:VoodooPaper2, breaking project-slug resolution); 5d2b9084 is the companion fix-guidance memory (use PowerShell for path-expansion-sensitive script calls in this project). All three genuinely responsive to the query."}
++{"id":"q032","query":"In this project, what is our git branching and commit workflow?","project":"C--Fran-Voodoo-Magic","relevant":["e1fbdceb21583b23","c524fea7876517e4","4d1e4cc616fd9868"],"stratum":"project","notes":"Verified genuinely on-topic via project-scoped convention listing: e1fbdceb (primary direct-to-main/TDD workflow), c524fea7 (rename a feature branch when its purpose shifts), 4d1e4cc6 (finish-branch skill merges completed branch work) — a coherent branch-lifecycle cluster for this project specifically (this project uses plain git branches, not worktrees, per e1fbdceb's body)."}
++{"id":"q033","query":"In this project, what determines whether an extracted finding becomes a snippet or a recipe?","project":"C--Fran-RumbleEditorTools","relevant":["97e68cef0cbd7313","a1a7381637142d15","0f87482278c22038","8f9954d703eb4503"],"stratum":"project","notes":"All 4 verified genuinely on-topic via project-scoped convention/decision/failure search: 97e68cef (snippets require an existing BP link, recipes do not), a1a73816 (recipe scope/acceptance criteria for scope-gate failures), 0f874822 (decision: scope-gate failure on BP linkage downgrades snippet candidate to recipe), 8f9954d7 (empirical failure-mode evidence: 5/6 extracted findings became recipes because they lacked a BP match) — a coherent snippet-vs-recipe classification cluster."}
++{"id":"q034","query":"In this project, how do we prevent dangling or stale vectors when chunk content changes or gets deleted?","project":"C--Fran-uber-db","relevant":["d8b1a1a726266cac","a6f401e7e2d86392","064db24f88c605b1","2412fb16a8271a92"],"stratum":"project","notes":"Verified genuinely on-topic via project-scoped correction/insight search on chunk/vector lifecycle: d8b1a1a7 (dedup can leave dangling chunks.vec_id references), a6f401e7 (stale-vector deletion on content-hash change forces re-embed), 064db24f (vector eviction backfill for incomplete embeds), 2412fb16 (crash-safe GC deletion counting via transaction result, in the same gcCanon... code path) — a coherent vector/chunk lifecycle-integrity cluster."}
++{"id":"q035","query":"In this project, what was the bug in zone orientation (CW/CCW) dispatch and how was it diagnosed?","project":"C--Voodoo-Paper2","relevant":["a26078160b8613d5","3d6dcbb7d2c8994e","52a181fac0ab6036","e9db55daa93a9e68"],"stratum":"project","notes":"Verified genuinely on-topic via project-scoped correction/failure search: a2607816 (both GetCreatedArea and GetZoneCreatedPointsSingle had inverted CW/CCW dispatch), 3d6dcbb7 (root-cause: opposite-arc pairing between ComputeZoneClockwiseSurface and GetCreatedAreaClockwise), 52a181fa (why area-magnitude was a bad oracle for diagnosing which branch is correct), e9db55da (the specific CW/CCW swap that broke scoring-to-build parity) — a coherent bug-diagnosis cluster on the same zone-orientation defect."}
++{"id":"q036","query":"In this project, what causes Clipper2 Union operations to silently fail or lose area on zone geometry?","project":"C--Voodoo-Paper2-clean-diagnostics","relevant":["b1eef763ac25b30e","acbbb65e3be0e2b5"],"stratum":"project","notes":"Both correction/implementation, verified genuinely on-topic via project-scoped correction search: b1eef763 (CONVERSION_MULTIPLIER fixed-point quantization causes sub-pixel loss and silent Union snapping/failure on thin geometry) and acbbb65e (Quantum zone piece-selection/Union-clipping failure modes requiring porting fixes from the classic system) — a coherent Clipper2/Union-failure-diagnosis cluster distinct from q035's Paper2 CW/CCW dispatch cluster (different project, different root cause)."}
++{"id":"q037","query":"In this project, how are fog carves and the fog mask designed (CommandBuffer scope, refill strategy, persistence)?","project":"C--HH-lands-of-old-new","relevant":["95078f746b82db04","98f3ef0fda4c0c85","f1ab09c2bb359d88","684b3fbbe01dc38c"],"stratum":"project","notes":"Verified genuinely on-topic via project-scoped decision/architecture search: 95078f74 (carves tagged Building-only, not Road), 98f3ef0f (roads deliberately excluded from CommandBuffer for now, different placement workflow), f1ab09c2 (full-refill over edge-strip for the fog mask, correctness reason), 684b3fbb (CPU-authoritative store for scrolling carve persistence) — a coherent fog/carve-system architecture-decision cluster."}
++{"id":"q038","query":"Across projects, what are the Claude API prompt-cache TTL rules and how do auth mode and account type affect them?","project":null,"relevant":["b8552f081cd10776","c24995a2a87de2dc","47cbeef861b639dc","9b3e1446da2c94fc"],"stratum":"global","notes":"Verified genuinely on-topic via cross-project \"cache TTL\" search: b8552f08 (5-min TTL, cost multipliers, chapter-caching workaround), c24995a2 (1hr subscription vs 5min API-key TTL defaults, ENABLE_PROMPT_CACHING_1H override), 47cbeef8 (auth-mode precedence and the same override), 9b3e1446 (SDK caches system-prompt but not user-message content across invocations) — a coherent prompt-caching-mechanics cluster restated independently across several projects."}
++{"id":"q039","query":"Across projects, why does bash/WSL corrupt Windows paths, and what should I use instead?","project":null,"relevant":["9da461bb72ee9aab","645136e6c19cf3cb","fb3b2a6b50047bfe"],"stratum":"global","notes":"Verified genuinely on-topic: 9da461bb and 645136e6 are near-duplicate captures of the same fact (bash/WSL silently strips backslashes, e.g. C:\\Voodoo\\Paper2 -> C:VoodooPaper2, breaking downstream tool/MCP calls); fb3b2a6b is the companion practical fix (WSL bash needs /mnt/c/ forward-slash paths, backslash paths cause parse errors). This is the global/cross-project restatement of the same underlying quirk that q031 captures at project scope for claude-nexus specifically — a deliberate cross-scope pairing, not an accidental overlap (different memory ids, different scope tag)."}
++{"id":"q040","query":"Across projects, what SQLite behaviors surprise people (foreign keys, WAL mode, virtual tables in transactions)?","project":null,"relevant":["65e06f92ec2dcbe5","a4e8716568226734","5d49cff110ba1d99"],"stratum":"global","notes":"Verified genuinely on-topic via cross-project \"SQLite\" search, all insight/stable: 65e06f92 (foreign_keys is OFF by default, must be set explicitly), a4e87165 (virtual tables DO participate in transaction rollback, tested against vec0), 5d49cff1 (WAL enables concurrent readers but NOT concurrent writers) — three distinct-but-coherent \"SQLite gotchas that surprise developers\" facts, exactly the kind of cross-project quirk knowledge this stratum targets."}
++{"id":"q041","query":"Across projects, what is our policy on using git worktrees?","project":null,"relevant":["9f5d3770ee516317","5351614b23c8d63b"],"stratum":"global","notes":"Both preference/stable, genuinely on the same policy topic but with an apparent tension worth surfacing: 9f5d3770 (default is NOT to create worktrees unless a task explicitly requests it) and 5351614b (DO use worktrees specifically to isolate concurrent flows, e.g. active TDD + new design phase). Read together they express one coherent nuanced policy (default off, opt-in for flow-concurrency), not a contradiction — kept both as the genuinely relevant set."}
++{"id":"q042","query":"Across projects, what is our anti-fabrication policy for extraction and content-generation work?","project":null,"relevant":["2185becf02f4dc51","04a3cb44430c42d8","e35861f579c1e99c","1113ae15eaed338f"],"stratum":"global","notes":"Verified genuinely on-topic, all convention type: 2185becf (derive all extracted content directly from source, no fabrication/inference beyond it), 04a3cb44 (explicit anti-fabrication constraint for coding/content/writer agents), e35861f5 (synthesis-vs-fabrication boundary specifically for encyclopedia entries), 1113ae15 (elaboration-vs-fabrication distinction, same encyclopedia domain) — a coherent cross-project anti-fabrication convention cluster, restated at increasing levels of domain specificity."}
++{"id":"q043","query":"Across projects, what do we know about procrastination as a psychological pattern?","project":null,"relevant":["33a66f7bb2e08575","da17ca840727cd32"],"stratum":"global","notes":"Both insight/stable, verified genuinely on-topic: 33a66f7b (writing about habitually-delayed tasks builds the awareness needed for change) and da17ca84 (over-polishing past the point of diminishing returns is disguised procrastination) — two distinct but coherent facts about the same psychological pattern, captured from encyclopedia-extraction work."}
++{"id":"q044","query":"Across projects, what do we know about permission marketing versus interruption marketing?","project":null,"relevant":["934a4e7621b703b8","2e4f0c0085c2ed23","999c91b05b69201b"],"stratum":"global","notes":"Verified genuinely on-topic via cross-project \"marketing\" search, all insight/decision: 934a4e76 (permission marketing builds loyalty slowly vs interruption marketing's fast mass-media reach), 2e4f0c00 (pre-mass-communication era businesses were inherently permission-based/personal, the historical precedent), 999c91b0 (remarkability as the shift away from interruption-based visibility, the \"Purple Cow\" framing) — a coherent marketing-philosophy cluster from encyclopedia-extraction work."}
++{"id":"q045","query":"What preference do we have about proactively committing or pushing changes, and is it implementation?","project":null,"relevant":["5fa108c523cd2858","ed9b69a52d51150a","5e71187b4cae530c"],"stratum":"context-discriminating","notes":"All three share memory_type=preference/decay_class=implementation and are genuine near-duplicate restatements of \"never auto-commit/push, wait for explicit instruction\": 5fa108c5, ed9b69a5 (Voodoo-Magic-scoped restatement), 5e71187b. This directly tests the memory_type/decay_class axis: the SAME commit/push topic also exists tagged correction/stable elsewhere in the corpus (5b19aa56, \"Claude can commit/push when asked or flow directs\" — not included here since it fails this row's type/decay pairing), so a header-blind retriever that ignores type/decay would conflate the two framings."}
++{"id":"q046","query":"What correction do we have about nexus_distill sweep resumability and pagination, and is it implementation?","project":null,"relevant":["6c9d7940c6da94a6","6a26427aa822dad6"],"stratum":"context-discriminating","notes":"Both correction/implementation, verified genuinely on the same distill-sweep-mwarning: in the working copy of 'scripts/recall-eval-results.json', LF will be replaced by CRLF the next time Git touches it
+echanics topic: 6c9d7940 (three distinct pagination/identifier-loss/hang quirks) and 6a26427a (the resumable-architecture pattern: snapshot, bounded chunks, cursor tracking, background execution, prerequisite backfill). This tests the type/decay axis: a topically adjacent \"known nexus_distill issues\" cluster also exists tagged reference/api_contract elsewhere in the corpus (q027's ids), a different memory_type/decay_class pairing on an overlapping but distinct sub-topic (issue enumeration vs. sweep resumability mechanics)."}
++{"id":"q047","query":"What insight do we have about Nexus's own hybrid-search and memory-retrieval architecture, and is it architecture?","project":null,"relevant":["b91dc144f35e5c79","4f8192125e8e665a"],"stratum":"context-discriminating","notes":"Both insight/architecture, verified genuinely on-topic: b91dc144 (Nexus's own FTS5+sqlite-vec+RRF hybrid search with 1200-char truncation, pre-FEAT-ae baseline) and 4f8192125 (general memory-retrieval-optimization principles: embedding-model/domain match, context-window length as a performance differentiator). Self-referential to this eval's own subject matter — a genuine on-topic pairing at the insight/architecture level, distinguishing this row from decision-level or implementation-level captures of the same retrieval-system domain."}
++{"id":"q048","query":"What tool_quirk do we have about PostToolUse hooks silently failing or being limited in this framework, and is it implementation?","project":null,"relevant":["0ff29b929a94df0f","e4e76828b4aca133","8310518d6dbba838"],"stratum":"context-discriminating","notes":"All three tool_quirk/implementation, verified genuinely on-topic via cross-project hook-mechanics search: 0ff29b92 (a PostToolUse hook fires but silently no-ops on a missing target script), e4e76828 (a registered hook handler with no matching hooks.json/flow.yaml entry silently never fires), 8310518d (PostToolUse hooks can only append advisory context, cannot modify/suppress the underlying tool result) — a coherent \"hooks fail or are limited in ways that produce no error\" cluster, all captured under the same type/decay pairing."}
++{"id":"q049","query":"What decision do we have about how text gets truncated before hitting an embedding or context-window budget, and is it implementation?","project":null,"relevant":["cb6efdf8515bcdff","caceeacaa679c327"],"stratum":"context-discriminating","notes":"Both decision/implementation, uber-db project, verified genuinely on-topic: cb6efdf8 (1200-char client-side truncation before the embedding model call, the same style of cap this eval's own EMBED_INPUT_MAX_CHARS constant follows) and caceeacaa (byte-safe truncation prioritizing byte budget over string validity, UTF-16 surrogate protection via binary search for the longest valid prefix) — a coherent truncation-strategy cluster at the decision/implementation level."}
++{"id":"q050","query":"What correction do we have clarifying that prompt-cache TTL expiry does not kill or terminate an agent, and is it architecture?","project":null,"relevant":["e73a316c43d130a8","ff401004d817d660"],"stratum":"context-discriminating","notes":"e73a316c is correction/architecture; ff401004 is tool_quirk/stable — a genuine near-duplicate pair of the SAME underlying fact (5-min prompt-cache TTL expiry re-bills as cache-create on resume but does not kill agent context/resumability) captured twice under two different type/decay pairings by two different auto-capture events. This is the sharpest available proof that the memory_type/decay_class axis matters: a header-blind retriever would treat these as one topic, but a header-aware retriever must decide whether ff401004 (wrong type/decay for this row) belongs in the top-k for a query that explicitly asks for the \"correction/architecture\" framing."}
+diff --git a/scripts/recall-eval-results.json b/scripts/recall-eval-results.json
+new file mode 100644
+index 0000000..3162592
+--- /dev/null
++++ b/scripts/recall-eval-results.json
+@@ -0,0 +1,58 @@
++{
++  "baseline": {
++    "db": "C:\\Users\\Fran\\.claude\\memories\\nexus-2026-08-warning: in the working copy of 'scripts/recall-eval.mjs', LF will be replaced by CRLF the next time Git touches it
+21T15-41-52.196Z-eval-baseline.db",
++    "ran_at": "2026-08-24T07:16:59.703Z",
++    "queries": 50,
++    "conditions": {
++      "embedding": {
++        "recall_at_5": 0.4423076923076923,
++        "recall_at_10": 0.5,
++        "mrr": 0.7795238095238095,
++        "hits_at_5": 69,
++        "hits_at_10": 78
++      },
++      "fts": {
++        "recall_at_5": 0.3974358974358974,
++        "recall_at_10": 0.4551282051282051,
++        "mrr": 0.7123333333333332,
++        "hits_at_5": 62,
++        "hits_at_10": 71
++      },
++      "both": {
++        "recall_at_5": 0.4551282051282051,
++        "recall_at_10": 0.5576923076923077,
++        "mrr": 0.7847142857142859,
++        "hits_at_5": 71,
++        "hits_at_10": 87
++      }
++    }
++  },
++  "feat-ae": {
++    "db": "C:\\Users\\Fran\\.claude\\memories\\nexus.db",
++    "ran_at": "2026-08-24T07:17:17.311Z",
++    "queries": 50,
++    "conditions": {
++      "embedding": {
++        "recall_at_5": 0.4358974358974359,
++        "recall_at_10": 0.5192307692307693,
++        "mrr": 0.8373333333333334,
++        "hits_at_5": 68,
++        "hits_at_10": 81
++      },
++      "fts": {
++        "recall_at_5": 0.4166666666666667,
++        "recall_at_10": 0.4807692307692308,
++        "mrr": 0.728,
++        "hits_at_5": 65,
++        "hits_at_10": 75
++      },
++      "both": {
++        "recall_at_5": 0.46153846153846156,
++        "recall_at_10": 0.5705128205128205,
++        "mrr": 0.8366666666666667,
++        "hits_at_5": 72,
++        "hits_at_10": 89
++      }
++    }
++  }
++}
+diff --git a/scripts/recall-eval.mjs b/scripts/recall-eval.mjs
+new file mode 100644
+index 0000000..2c084db
+--- /dev/null
++++ b/scripts/recall-eval.mjs
+@@ -0,0 +1,433 @@
++#!/usr/bin/env node
++/**
++ * Recall eval runner — three retrieval conditions (D-014, D-016, task-024).
++ *
++ * CRITICAL: never open the DB under test with getDb() or anything that runs
++ * the migration framework. The baseline snapshot is a pre-migration-19
++ * database; opening it with a FEAT-ae build would apply migration 19 and
++ * destroy the baseline in place, mid-eval. This failure is silent — the only
++ * symptom is the baseline's FTS suddenly having four columns instead of two.
++ * Every DB handle in this file is `new Database(path, { readonly: true })`.
++ *
++ * The three conditions run DIRECTLY against the DB rather than through
++ * recallByQuery: that keeps the reranker provably out of the loop (D-016)
++ * without depending on a rerank toggle that may not exist, and it works
++ * unchanged against both FTS schemas because the FTS query text
++ * (`memories_fts MATCH @q`) is identical in both.
++ *
++ * Queries are embedded RAW — never contextualized (D-014). Only document
++ * embedding gets the context-header treatment in FEAT-ae; `generateEmbedding`
++ * receives `row.query` verbatim here, same as production's query path.
++ *
++ * Same filters apply in all three conditions and both runs, so any deviation
++ * from production's real `scopeClause` semantics cancels out of the
++ * comparison rather than skewing it:
++ *   review_status = 'approved' AND superseded_by IS NULL
++ *   (project = ? OR project IS NULL)   -- only when the corpus row has a project
++ * This is a deliberate approximation, not the full production scopeClause
++ * (which also branches on scope='global'/'shared' etc.) — see impl-spec.md
++ * "Two clarifications the architecture leaves implicit", point 2.
++ *
++ * CLI:
++ *   node scripts/recall-eval.mjs --db <path> --label <baseline|feat-ae> [--out scripts/recall-eval-results.json]
++ *   node scripts/recall-eval.mjs --self-test
++ *
++ * Metrics per condition: recall_at_5, recall_at_10, mrr, plus raw hits_at_5
++ * and hits_at_10 (micro-averaged numerators — hits_at_k / total_relevant ==
++ * recall_at_k — kept alongside the rate so single-query noise stays visible).
++ * MRR is the mean over queries of 1/(rank of first relevant hit within the
++ * TOP_K-length ranked list), 0 if no relevant id appears in that list.
++ *
++ * Results are written to --out as { "<label>": {...} }, merged by label —
++ * the existing file is read first so the baseline entry survives a
++ * subsequent feat-ae write (and vice versa). Both labels end up in one file.
++ *
++ * `--self-test` runs the metric functions over a hardcoded synthetic ranking
++ * with hand-computed expected values and exits non-zero on any mismatch.
++ * This script lives outside the vitest src/ tree (operational one-off, two
++ * runs) so this is the whole test story for the metric math — run it before
++ * both real runs.
++ */
++
++import Database from 'better-sqlite3';
++import * as sqliteVec from 'sqlite-vec';
++import { readFileSync, writeFileSync, existsSync } from 'node:fs';
++import { pathToFileURL } from 'node:url';
++import { generateEmbedding, ensureEmbeddingModelReady } from '../dist/core/embeddings.js';
++
++// Matches hybridSearchMemories's RRF constant (src/core/search.ts).
++const RRF_K = 60;
++
++// Retrieval depth. Covers recall@5, recall@10, and MRR (task-025 scores off
++// this same list — "0 if none in the returned list" bounds MRR to TOP_K).
++const TOP_K = 10;
++
++// KNN LIMIT must over-fetch before the scope filter narrows it, same idea as
++// hybridSearchMemories's vec query — a raw top-TOP_K KNN result can be
++// entirely filtered out by review_status/project and leave nothing.
++const VEC_OVERFETCH_FACTOR = 10;
++
++/**
++ * Load and validate the eval corpus JSONL.
++ * A row with < 2 relevant ids is rejected at load — Recall@k over a
++ * single-item gold set is 0 or 1, pure variance (D-016).
++ */
++export function loadCorpus(path) {
++	const lines = readFileSync(path, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
++	const rows = lines.map((l) => JSON.parse(l));
++	for (const row of rows) {
++		if (!Array.isArray(row.relevant) || row.relevant.length < 2) {
++			throw new Error(`corpus row ${row.id} has fewer than 2 relevant ids — rejected at load`);
++		}
++	}
++	return rows;
++}
++
++/**
++ * Every `relevant` id in the corpus must resolve to a live memories.id in
++ * the DB under test. A silent miss depresses recall and looks like a
++ * regression (D-016) — fail loudly with the offending id instead of scoring
++ * it as a miss.
++ */
++export function validateRelevantIdsResolve(db, rows) {
++	const stmt = db.prepare(`SELECT 1 FROM memories WHERE id = ?`);
++	for (const row of rows) {
++		for (const id of row.relevant) {
++			if (!stmt.get(id)) {
++				throw new Error(`corpus row ${row.id}: relevant id "${id}" does not resolve to a live memories.id`);
++			}
++		}
++	}
++}
++
++/**
++ * Same scope filter for all three conditions and both runs (see file header).
++ * `colPrefix` lets callers qualify columns for a joined query (e.g. "m").
++ * Returns positional-param SQL + params, consistent with the rest of the
++ * codebase's `?`-placeholder convention (search.ts).
++ */
++function scopeFilter(row, colPrefix = '') {
++	const col = (name) => (colPrefix ? `${colPrefix}.${name}` : name);
++	let sql = `${col('review_status')} = 'approved' AND ${col('superseded_by')} IS NULL`;
++	const params = [];
++	if (row.project) {
++		sql += ` AND (${col('project')} = ? OR ${col('project')} IS NULL)`;
++		params.push(row.project);
++	}
++	return { sql, params };
++}
++
++/**
++ * `embedding` condition: memories_vec KNN by cosine distance, filtered and
++ * truncated to TOP_K. Query is embedded raw (D-014).
++ */
++export async function runEmbeddingCondition(db, row) {
++	const vec = await generateEmbedding(row.query);
++	if (vec === null) {
++		throw new Error(`embedding model unreachable for query ${row.id} — aborting before any write`);
++	}
++
++	const vecRows = db.prepare(`
++		SELECT rowid, distance FROM memories_vec
++		WHERE embedding MATCH json(?)
++		ORDER BY distance
++		LIMIT ?
++	`).all(JSON.stringify(Array.from(vec)), TOP_K * VEC_OVERFETCH_FACTOR);
++
++	const { sql: filterSql, params: filterParams } = scopeFilter(row);
++	const lookup = db.prepare(`SELECT id FROM memories WHERE rowid = ? AND ${filterSql}`);
++
++	const ids = [];
++	for (const r of vecRows) {
++		const m = lookup.get(r.rowid, ...filterParams);
++		if (m) ids.push(m.id);
++		if (ids.length >= TOP_K) break;
++	}
++	return ids;
++}
++
++// Common English stopwords + question-frame filler words that recur across
++// the eval corpus's "In this project, what/how/why..." phrasing (task-024).
++// Stripped before FTS matching — see localFtsSanitize for why.
++const FTS_STOPWORDS = new Set([
++	'a', 'an', 'the', 'in', 'on', 'at', 'to', 'of', 'for', 'and', 'or', 'but',
++	'is', 'are', 'was', 'were', 'be', 'been', 'being', 'this', 'that', 'these',
++	'those', 'i', 'we', 'you', 'it', 'do', 'does', 'did', 'should', 'would',
++	'could', 'can', 'will', 'what', 'which', 'who', 'whom', 'how', 'why',
++	'when', 'where', 'given', 'follow', 'following',
++]);
++
++/**
++ * Eval-only FTS query sanitizer — deliberately NOT sanitizeFts5Query
++ * (src/core/search.ts). Production's sanitizer quotes every token and relies
++ * on FTS5's implicit AND between quoted phrases, which optimizes for
++ * precision on short (2-5 word) real user queries. This eval's corpus is
++ * 13-20 word natural-language questions (task-024) — ANDing every token,
++ * including stopwords like "in"/"this"/"what", means zero memories ever
++ * satisfy every token, producing a flat 0.0 across all 30 queries that
++ * measures nothing (confirmed: the FTS index itself is populated and
++ * matches fine on individual content words).
++ *
++ * This local sanitizer strips stopwords and joins the remaining content
++ * tokens with OR, trading production's precision-first behavior for an
++ * actual BM25-ranked signal this eval can compare against the
++ * embedding/both conditions. Do not reuse this for production code paths —
++ * the AND-of-all-tokens behavior in sanitizeFts5Query is intentional there
++ * and has been flagged separately as its own follow-up investigation,
++ * out of this pipeline's scope.
++ */
++export function localFtsSanitize(raw) {
++	const trimmed = raw.trim();
++	if (!trimmed) return '""';
++	const tokens = trimmed
++		.split(/\s+/)
++		.map((t) => t.replace(/[^\w*]/g, ''))
++		.filter(Boolean)
++		.filter((t) => !FTS_STOPWORDS.has(t.toLowerCase()));
++	if (tokens.length === 0) return '""';
++	return tokens.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
++}
++
++/**
++ * `fts` condition: memories_fts BM25 rank, same filters applied directly in
++ * SQL (a real join, unlike the KNN over-fetch-then-filter above).
++ */
++export function runFtsCondition(db, row) {
++	const { sql: filterSql, params: filterParams } = scopeFilter(row, 'm');
++	const rows = db.prepare(`
++		SELECT m.id FROM memories_fts f
++		JOIN memories m ON m.rowid = f.rowid
++		WHERE memories_fts MATCH ? AND ${filterSql}
++		ORDER BY f.rank
++		LIMIT ?
++	`).all(localFtsSanitize(row.query), ...filterParams, TOP_K);
++	return rows.map((r) => r.id);
++}
++
++/**
++ * Reciprocal Rank Fusion of two ranked id lists. Score = sum over lists of
++ * 1/(RRF_K + rank), rank 1-indexed; absent from a list contributes 0.
++ * Mirrors src/core/rrf.ts's rrfFuse, reimplemented here over string memory
++ * ids (rrfFuse operates on numeric ids for the production hybrid-search
++ * integer-remap path, which this standalone script has no reason to carry).
++ */
++function fuseByRRF(rankedLists, k = RRF_K) {
++	const scores = new Map();
++	for (const list of rankedLists) {
++		list.forEach((id, i) => {
++			const rank = i + 1;
++			scores.set(id, (scores.get(id) ?? 0) + 1 / (k + rank));
++		});
++	}
++	return Array.from(scores.entries())
++		.sort((a, b) => b[1] - a[1])
++		.map(([id]) => id);
++}
++
++/** `both` condition: RRF fusion of the embedding and fts ranked lists. */
++export async function runBothCondition(db, row, embeddingIds, ftsIds) {
++	const fused = fuseByRRF([embeddingIds, ftsIds]);
++	return fused.slice(0, TOP_K);
++}
++
++/** Run all three conditions for one corpus row. */
++export async function runConditions(db, row) {
++	const embeddingIds = await runEmbeddingCondition(db, row);
++	const ftsIds = runFtsCondition(db, row);
++	const bothIds = await runBothCondition(db, row, embeddingIds, ftsIds);
++	return { embedding: embeddingIds, fts: ftsIds, both: bothIds };
++}
++
++/**
++ * Count of `relevant` ids present in the top-k of `rankedIds`. Raw count,
++ * not a rate — the numerator behind recall_at_k.
++ */
++export function countHits(rankedIds, relevantIds, k) {
++	const relevantSet = new Set(relevantIds);
++	let count = 0;
++	for (const id of rankedIds.slice(0, k)) {
++		if (relevantSet.has(id)) count++;
++	}
++	return count;
++}
++
++/**
++ * 1/(1-indexed rank of first relevant hit) within `rankedIds`, 0 if none of
++ * `relevantIds` appears in the list at all.
++ */
++export function reciprocalRank(rankedIds, relevantIds) {
++	const relevantSet = new Set(relevantIds);
++	for (let i = 0; i < rankedIds.length; i++) {
++		if (relevantSet.has(rankedIds[i])) return 1 / (i + 1);
++	}
++	return 0;
++}
++
++/**
++ * Score one condition across the whole corpus. `queryResults` is an array of
++ * `{ relevant, ranked }` pairs (one per corpus row). recall_at_5/10 are
++ * micro-averaged (sum of hits / sum of relevant ids) so they equal
++ * hits_at_k / total_relevant exactly — the raw counts and the rates always
++ * agree. mrr is macro-averaged (mean over queries), per its definition.
++ */
++export function scoreCondition(queryResults) {
++	let hitsAt5 = 0;
++	let hitsAt10 = 0;
++	let totalRelevant = 0;
++	let mrrSum = 0;
++	for (const { relevant, ranked } of queryResults) {
++		hitsAt5 += countHits(ranked, relevant, 5);
++		hitsAt10 += countHits(ranked, relevant, 10);
++		totalRelevant += relevant.length;
++		mrrSum += reciprocalRank(ranked, relevant);
++	}
++	const n = queryResults.length;
++	return {
++		recall_at_5: totalRelevant ? hitsAt5 / totalRelevant : 0,
++		recall_at_10: totalRelevant ? hitsAt10 / totalRelevant : 0,
++		mrr: n ? mrrSum / n : 0,
++		hits_at_5: hitsAt5,
++		hits_at_10: hitsAt10,
++	};
++}
++
++/**
++ * Merge-write: read the existing results file (init'd to `{}`), set only
++ * `label`'s key, write back. Keeps baseline and feat-ae in one file without
++ * either run clobbering the other.
++ */
++export function writeResults(outPath, label, entry) {
++	let existing = {};
++	if (existsSync(outPath)) {
++		const raw = readFileSync(outPath, 'utf8').trim();
++		existing = raw ? JSON.parse(raw) : {};
++	}
++	existing[label] = entry;
++	writeFileSync(outPath, JSON.stringify(existing, null, 2) + '\n');
++}
++
++/**
++ * Hardcoded synthetic ranking with hand-computed expected values. Relevant
++ * ids are placed deliberately at the k=5 and k=10 boundaries so an
++ * off-by-one in the slice(0, k) cutoff (either direction) changes a hit
++ * count and fails the self-test — a corpus with no boundary hits would let
++ * `slice(0, k + 1)` or `slice(0, k - 1)` pass silently.
++ *
++ * Query 1: relevant = [a, b, c, e] (4 relevant ids)
++ *   ranked = [x, a, y, b, z, c, w, v, u, t, e] (11 long)
++ *   top5 = [x, a, y, b, z] -> hits a, b -> hits@5 = 2 ("c" at rank 6 must NOT count)
++ *   top10 = ranks 1-10 -> adds "c" at rank 6 -> hits@10 = 3 ("e" at rank 11 must NOT count)
++ *   first hit "a" at rank 2 -> reciprocal rank = 1/2
++ *
++ * Query 2: relevant = [p, q] (2 relevant ids)
++ *   ranked = [p, m, n, o, l, k, j, i, h, q] (10 long)
++ *   top5 = [p, m, n, o, l] -> hits p -> hits@5 = 1
++ *   top10 = full list -> "q" at rank 10 (the inclusive boundary) must count -> hits@10 = 2
++ *   first hit "p" at rank 1 -> reciprocal rank = 1
++ *
++ * Aggregate over both queries:
++ *   total_relevant = 4 + 2 = 6
++ *   hits_at_5 = 2 + 1 = 3    -> recall_at_5 = 3/6 = 0.5
++ *   hits_at_10 = 3 + 2 = 5   -> recall_at_10 = 5/6
++ *   mrr = mean(1/2, 1) = 0.75
++ */
++function selfTest() {
++	const queryResults = [
++		{ relevant: ['a', 'b', 'c', 'e'], ranked: ['x', 'a', 'y', 'b', 'z', 'c', 'w', 'v', 'u', 't', 'e'] },
++		{ relevant: ['p', 'q'], ranked: ['p', 'm', 'n', 'o', 'l', 'k', 'j', 'i', 'h', 'q'] },
++	];
++	const expected = { recall_at_5: 3 / 6, recall_at_10: 5 / 6, mrr: 0.75, hits_at_5: 3, hits_at_10: 5 };
++	const actual = scoreCondition(queryResults);
++
++	const mismatches = Object.keys(expected).filter((k) => actual[k] !== expected[k]);
++	if (mismatches.length > 0) {
++		console.error('self-test FAILED');
++		console.error('expected:', expected);
++		console.error('actual:  ', actual);
++		console.error('mismatched keys:', mismatches);
++		process.exit(1);
++	}
++	console.error('self-test passed:', actual);
++}
++
++function parseArgs(argv) {
++	const args = { out: 'scripts/recall-eval-results.json' };
++	for (let i = 0; i < argv.length; i++) {
++		const a = argv[i];
++		if (a === '--self-test') args.selfTest = true;
++		else if (a === '--db') args.db = argv[++i];
++		else if (a === '--label') args.label = argv[++i];
++		else if (a === '--out') args.out = argv[++i];
++		else throw new Error(`unknown arg: ${a}`);
++	}
++	if (args.selfTest) return args;
++	if (!args.db) throw new Error('--db <path> is required');
++	if (args.label !== 'baseline' && args.label !== 'feat-ae') {
++		throw new Error(`--label must be "baseline" or "feat-ae", got ${JSON.stringify(args.label)}`);
++	}
++	return args;
++}
++
++async function main() {
++	const args = parseArgs(process.argv.slice(2));
++
++	if (args.selfTest) {
++		selfTest();
++		return;
++	}
++
++	const ready = await ensureEmbeddingModelReady();
++	if (!ready) {
++		console.error('embedding model unreachable — aborting before writing anything');
++		process.exit(1);
++	}
++
++	// readonly: true — never getDb(), never migrations (see file header).
++	const db = new Database(args.db, { readonly: true });
++
++	// Load sqlite-vec extension for vector search (mirrors src/core/database.ts's
++	// getDb(), non-fatal if unavailable — readonly connection, no schema/migration risk).
++	try {
++		sqliteVec.load(db);
++	} catch (err) {
++		console.warn('[recall-eval] sqlite-vec failed to load — vector search disabled:', err.message);
++	}
++	let corpus;
++	try {
++		corpus = loadCorpus('scripts/recall-eval-corpus.jsonl');
++		validateRelevantIdsResolve(db, corpus);
++
++		const perQuery = [];
++		for (const row of corpus) {
++			perQuery.push({ id: row.id, stratum: row.stratum, relevant: row.relevant, conditions: await runConditions(db, row) });
++		}
++
++		const conditions = {};
++		for (const cond of ['embedding', 'fts', 'both']) {
++			conditions[cond] = scoreCondition(
++				perQuery.map((q) => ({ relevant: q.relevant, ranked: q.conditions[cond] })),
++			);
++		}
++
++		const entry = {
++			db: args.db,
++			ran_at: new Date().toISOString(),
++			queries: perQuery.length,
++			conditions,
++		};
++		writeResults(args.out, args.label, entry);
++
++		console.error(`ok: ran ${perQuery.length} queries against ${args.db} (label=${args.label}), wrote ${args.out}`);
++		console.error(JSON.stringify(entry, null, 2));
++	} finally {
++		db.close();
++	}
++}
++
++const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
++if (isMain) {
++	main().catch((err) => {
++		console.error(`recall-eval failed: ${err.message}`);
++		process.exit(1);
++	});
++}
+diff --git a/src/cli/index.ts b/src/cli/index.ts
+index 7d6b0fc..599cb2f 100644
+--- a/src/cli/index.ts
++++ b/src/cli/index.ts
+@@ -1,6 +1,6 @@
+ import { Command } from 'commander';
+ import chalk from 'chalk';
+-import { openDatabase, initializeSchema } from '../core/database.js';
++import { openDatabase, initializeSchema, getDbPath } from '../core/database.js';
+ import { runFullIndex } from '../indexer/indexer.js';
+ import { search, hybridSearch, hybridSearchMemories, listAtoms, getDiagnostics, getStats, fetchContext, fetchMemoryContext, getSharedKnowledge, listSessions } from '../core/search.js';
+ import { startWatcher } from '../indexer/watcher.js';
+@@ -9,6 +9,8 @@ import { deleteMemory } from '../core/memories.js';
+ import { selectNarrationMemories } from '../capture/prune.js';
+ import { exportAll } from '../capture/export.js';
+ import { migrateProjects } from '../capture/project-migrate.js';
++import { reindexMemories, snapshotBeforeReembed } from '../core/memory-reindex.js';
++import { embedInputHash, type EmbedInputRow } from '../core/memories.js';
+ 
+ const program = new Command();
+ 
+@@ -435,4 +437,86 @@ program
+     db.close();
+   });
+ 
++// ── nexus reindex-memories ───────────────────────────────────────────
++
++program
++  .command('reindex-memories')
++  .description('Bulk re-embed memories whose embed_input_hash is stale or missing a vector (D-007). CLI-only, no MCP tool (D-013).')
++  .option('--force', 'Re-embed every row regardless of hash/vector state')
++  .option('-l, --limit <n>', 'Cap rows processed this run (resumable; total always reflects the full corpus)')
++  .option('--no-snapshot', 'Skip the pre-embed VACUUM INTO snapshot — removes the only rollback path (D-018)')
++  .option('--dry-run', 'No snapshot, no model calls — report {total, unchanged, stale} by hashing rows only')
++  .action(async (opts) => {
++    const db = openDatabase();
++    initializeSchema(db);
++
++    let limit: number | undefined;
++    if (opts.limit !== undefined) {
++      limit = parseInt(opts.limit, 10);
++      if (!Number.isFinite(limit) || limit <= 0) {
++        console.error(chalk.red(`Invalid --limit "${opts.limit}" — must be a positive integer.`));
++        db.close();
++        process.exitCode = 1;
++        return;
++      }
++    }
++
++    if (opts.dryRun) {
++      // Mirrors reindexMemories' own staleness definition: a hash match alone
++      // is not proof of an indexed vector, so this also checks memories_vec
++      // (rather than a hash-only approximation that could undercount stale rows).
++      const rows = db.prepare(`
++        SELECT rowid, id, title, body, project, memory_type, decay_class, embed_input_hash
++        FROM memories
++      `).all() as (EmbedInputRow & { rowid: number; embed_input_hash: string | null })[];
++
++      let unchanged = 0;
++      for (const row of rows) {
++        const hasVector = !!db.prepare(`SELECT 1 FROM memories_vec WHERE rowid = ?`).get(row.rowid);
++        if (row.embed_input_hash === embedInputHash(row) && hasVector) unchanged++;
++      }
++      const stale = rows.length - unchanged;
++
++      console.log(chalk.blue('Dry-run — no snapshot, no model calls:'));
++      console.log(`  Total:     ${chalk.bold(rows.length)}`);
++      console.log(`  Unchanged: ${chalk.dim(unchanged)}`);
++      console.log(`  Stale:     ${chalk.bold(stale)}`);
++      db.close();
++      return;
++    }
++
++    if (opts.snapshot === false) {
++      console.log(chalk.red.bold('WARNING: --no-snapshot skips the pre-embed backup. This removes the only rollback path for this run.'));
++    } else {
++      try {
++        const snapshotPath = snapshotBeforeReembed(db, getDbPath());
++        console.log(chalk.green(`Snapshot written: ${snapshotPath}`));
++      } catch (err) {
++        console.error(chalk.red(`Snapshot failed, aborting before any embed calls: ${(err as Error).message}`));
++        db.close();
++        process.exitCode = 1;
++        return;
++      }
++    }
++
++    console.log(chalk.blue('Re-embedding memories...'));
++    const stats = await reindexMemories(db, {
++      force: !!opts.force,
++      limit,
++      onProgress: (done, total) => {
++        process.stdout.write(`\r  ${done}/${total}`);
++      },
++    });
++    process.stdout.write('\n');
++
++    console.log(chalk.green('Reindex complete:'));
++    console.log(`  Total:      ${chalk.bold(stats.total)}`);
++    console.log(`  Unchanged:  ${chalk.dim(stats.unchanged)}`);
++    console.log(`  Reembedded: ${chalk.bold(stats.reembedded)}`);
++    console.log(`  Failed:     ${stats.failed > 0 ? chalk.red(stats.failed) : chalk.dim('0')}`);
++
++    if (stats.failed > 0) process.exitCode = 1;
++    db.close();
++  });
++
+ program.parse();
+diff --git a/src/core/consolidate.test.ts b/src/core/consolidate.test.ts
+index 65310fc..7af115b 100644
+--- a/src/core/consolidate.test.ts
++++ b/src/core/consolidate.test.ts
+@@ -247,6 +247,7 @@ describe('consolidateMemories', () => {
+ 			'memory_type', 'project', 'promoted_to', 'promotion_target', 'review_status',
+ 			'scope', 'source_session_id', 'superseded_by', 'tags', 'title', 'updated_at',
+ 			'use_count', 'load_at_init', 'distilled_at', 'identifiers', 'claims_extracted_at',
++			'embed_input_hash',
+ 		].sort());
+ 
+ 		// Extracts the quoted value list from a `CHECK(<column> IN (...))` clause
+diff --git a/src/core/database.test.ts b/src/core/database.test.ts
+index 3f0bf22..ad1be87 100644
+--- a/src/core/database.test.ts
++++ b/src/core/database.test.ts
+@@ -1,6 +1,7 @@
+ import { describe, it, expect } from 'vitest';
+ import type DatabaseType from 'better-sqlite3';
+-import { openDatabase, initializeSchema, LATEST_SCHEMA_VERSION } from './database.js';
++import { openDatabase, initializeSchema, LATEST_SCHEMA_VERSION, CTX_SQL } from './database.js';
++import { contextHeader } from './memories.js';
+ 
+ function schemaVersion(db: DatabaseType.Database): number {
+   const row = db.prepare(`SELECT MAX(version) AS v FROM schema_version`).get() as { v: number | null };
+@@ -423,6 +424,61 @@ describe('schema migrations', () => {
+     db.close();
+   });
+ 
++  it('migration v18: embed_input_hash column exists after initializeSchema', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    expect(columnExists(db, 'memories', 'embed_input_hash')).toBe(true);
++    expect(schemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
++    db.close();
++  });
++
++  it('migration v18: idx_memories_embed_hash index exists', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    const idx = db.prepare(`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_memories_embed_hash'`).get();
++    expect(idx).toBeTruthy();
++    db.close();
++  });
++
++  it('migration v18: schema_version reaches at least 18', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    expect(schemaVersion(db)).toBeGreaterThanOrEqual(18);
++    db.close();
++  });
++
++  it('migration v18: running initializeSchema twice is idempotent (no throw, column queryable)', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    const afterFirst = (db.prepare(`SELECT COUNT(*) AS c FROM schema_version`).get() as { c: number }).c;
++    expect(() => initializeSchema(db)).not.toThrow();
++    const afterSecond = (db.prepare(`SELECT COUNT(*) AS c FROM schema_version`).get() as { c: number }).c;
++    expect(afterSecond).toBe(afterFirst);
++    expect(columnExists(db, 'memories', 'embed_input_hash')).toBe(true);
++    const row = db.prepare(`SELECT embed_input_hash FROM memories LIMIT 0`).all();
++    expect(row).toEqual([]);
++    db.close();
++  });
++
++  it('migration v18: does not touch existing content_hash values', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    db.prepare(`
++      INSERT INTO memories (id, title, body, memory_type, content_hash)
++      VALUES ('test-embed-hash', 'Test', 'body', 'insight', 'stable-content-hash')
++    `).run();
++
++    initializeSchema(db);
++
++    const row = db.prepare(`SELECT content_hash, embed_input_hash FROM memories WHERE id = 'test-embed-hash'`).get() as {
++      content_hash: string;
++      embed_input_hash: string | null;
++    };
++    expect(row.content_hash).toBe('stable-content-hash');
++    expect(row.embed_input_hash).toBeNull();
++    db.close();
++  });
++
+   it('migration v13: does not touch existing tables/data (sessions row survives)', () => {
+     const db = openDatabase(':memory:');
+     initializeSchema(db);
+@@ -437,4 +493,243 @@ describe('schema migrations', () => {
+     expect(after).toBe(before);
+     db.close();
+   });
++
++  it('migration v19: CTX_SQL is exported and produces the header expression used by the migration', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    db.prepare(`
++      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
++      VALUES ('test-v19-ctxsql', 'Title', 'Body', 'insight', 'hash-ctxsql', 'proj-z', 'api_contract')
++    `).run();
++    const row = db.prepare(`SELECT ${CTX_SQL('memories')} AS ctx FROM memories WHERE id = 'test-v19-ctxsql'`).get() as { ctx: string };
++    expect(row.ctx).toBe('project: proj-z | type: insight | decay: api_contract');
++    db.close();
++  });
++
++  it('migration v19: schema_version reaches 19 (latest)', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    expect(schemaVersion(db)).toBe(19);
++    expect(LATEST_SCHEMA_VERSION).toBe(19);
++    db.close();
++  });
++
++  it('migration v19: memories_fts has 4 columns with context last', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    const cols = db.prepare(`PRAGMA table_info(memories_fts)`).all() as { name: string }[];
++    expect(cols.map((c) => c.name)).toEqual(['title', 'body', 'tags', 'context']);
++    db.close();
++  });
++
++  it('migration v19: memories_fts DDL contains no content= (contentful, not external-content)', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    const row = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='memories_fts'`).get() as { sql: string };
++    expect(row.sql).not.toContain('content=');
++    db.close();
++  });
++
++  it('migration v19: all three memories_fts triggers exist', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    for (const name of ['memories_ai', 'memories_ad', 'memories_au']) {
++      const trig = db.prepare(`SELECT name FROM sqlite_master WHERE type='trigger' AND name=?`).get(name);
++      expect(trig).toBeTruthy();
++    }
++    db.close();
++  });
++
++  it('migration v19: FTS row count equals memories row count after migration', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    db.prepare(`
++      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
++      VALUES ('test-v19-a', 'Title A', 'Body A', 'insight', 'hash-a', 'proj-a', 'stable')
++    `).run();
++    db.prepare(`
++      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
++      VALUES ('test-v19-b', 'Title B', 'Body B', 'insight', 'hash-b', NULL, 'stable')
++    `).run();
++
++    const memCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories`).get() as { c: number }).c;
++    const ftsCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories_fts`).get() as { c: number }).c;
++    expect(ftsCount).toBe(memCount);
++    db.close();
++  });
++
++  it('migration v19: CTX_SQL and contextHeader() emit byte-identical strings for the same rows (D-010)', () => {
++    // Pins D-010's byte-identity claim — the one place a silent drift produces
++    // a corpus that looks correct but is indexed differently from what was
++    // embedded. CTX_SQL is imported (not re-typed) so this is a real pin, not
++    // a copy that could drift alongside the thing it's meant to catch.
++    //
++    // memory_type and decay_class are both CHECK-constrained enums with no
++    // unicode or `|` members, so those two fixture requirements are exercised
++    // via the `project` field instead — the only free-text field CTX_SQL reads.
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++
++    const fixtures: {
++      id: string;
++      project: string | null;
++      memory_type: string;
++      decay_class: string;
++    }[] = [
++      { id: 'test-v19-parity-populated', project: 'proj-alpha', memory_type: 'insight', decay_class: 'stable' },
++      { id: 'test-v19-parity-null-project', project: null, memory_type: 'convention', decay_class: 'architecture' },
++      { id: 'test-v19-parity-drive-colon', project: 'C--Fran-claude-nexus', memory_type: 'decision', decay_class: 'implementation' },
++      { id: 'test-v19-parity-empty-project', project: '', memory_type: 'preference', decay_class: 'api_contract' },
++      { id: 'test-v19-parity-unicode-project', project: 'café-π-项目', memory_type: 'reference', decay_class: 'stable' },
++      { id: 'test-v19-parity-pipe-project', project: 'proj|with|pipe', memory_type: 'tool_quirk', decay_class: 'implementation' },
++    ];
++
++    const insert = db.prepare(`
++      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
++      VALUES (@id, 'Title', 'Body', @memory_type, @content_hash, @project, @decay_class)
++    `);
++    for (const f of fixtures) {
++      insert.run({ ...f, content_hash: `hash-${f.id}` });
++    }
++
++    const rows = db
++      .prepare(`SELECT id, project, memory_type, decay_class, ${CTX_SQL('memories')} AS ctx FROM memories WHERE id LIKE 'test-v19-parity-%'`)
++      .all() as { id: string; project: string | null; memory_type: string; decay_class: string; ctx: string }[];
++
++    expect(rows.length).toBe(fixtures.length);
++    for (const row of rows) {
++      const expected = contextHeader({
++        title: 'Title',
++        body: 'Body',
++        project: row.project,
++        memory_type: row.memory_type,
++        decay_class: row.decay_class,
++      });
++      expect(row.ctx).toBe(expected);
++    }
++    db.close();
++  });
++
++  it('migration v19: backfill INSERT…SELECT repopulates memories_fts from pre-existing memories rows with correct rowid alignment and context', () => {
++    const db = openDatabase(':memory:');
++
++    // Bring the DB to v19, then roll back to the pre-migration-19 (v18) FTS
++    // shape so we can seed `memories` rows that exist BEFORE migration 19
++    // runs — this is what exercises the `INSERT … SELECT` backfill line,
++    // as opposed to rows created afterward which only ever flow through the
++    // freshly-created memories_ai trigger.
++    initializeSchema(db);
++    db.exec(`DELETE FROM schema_version WHERE version = 19`);
++    db.exec(`DROP TRIGGER IF EXISTS memories_ai`);
++    db.exec(`DROP TRIGGER IF EXISTS memories_ad`);
++    db.exec(`DROP TRIGGER IF EXISTS memories_au`);
++    db.exec(`DROP TABLE IF EXISTS memories_fts`);
++    db.exec(`
++      CREATE VIRTUAL TABLE memories_fts USING fts5(
++        title, body, tags,
++        content='memories',
++        content_rowid='rowid',
++        tokenize='porter unicode61'
++      );
++
++      CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
++        INSERT INTO memories_fts(rowid, title, body, tags)
++        VALUES (new.rowid, new.title, new.body, new.tags);
++      END;
++
++      CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
++        INSERT INTO memories_fts(memories_fts, rowid, title, body, tags)
++        VALUES ('delete', old.rowid, old.title, old.body, old.tags);
++      END;
++
++      CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN
++        INSERT INTO memories_fts(memories_fts, rowid, title, body, tags)
++        VALUES ('delete', old.rowid, old.title, old.body, old.tags);
++        INSERT INTO memories_fts(rowid, title, body, tags)
++        VALUES (new.rowid, new.title, new.body, new.tags);
++      END;
++    `);
++
++    // Seed memories BEFORE migration 19 runs (through the pre-v19 trigger).
++    db.prepare(`
++      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
++      VALUES ('pre-v19-a', 'Pre A', 'Body A', 'insight', 'hash-pre-a', 'proj-a', 'stable')
++    `).run();
++    db.prepare(`
++      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
++      VALUES ('pre-v19-b', 'Pre B', 'Body B', 'insight', 'hash-pre-b', NULL, 'architecture')
++    `).run();
++
++    expect(schemaVersion(db)).toBe(18);
++    const rowidA = (db.prepare(`SELECT rowid AS r FROM memories WHERE id = 'pre-v19-a'`).get() as { r: number }).r;
++    const rowidB = (db.prepare(`SELECT rowid AS r FROM memories WHERE id = 'pre-v19-b'`).get() as { r: number }).r;
++
++    // Run migration 19 against a memories table that already has data —
++    // this is what exercises the INSERT…SELECT backfill line.
++    initializeSchema(db);
++    expect(schemaVersion(db)).toBe(19);
++
++    const memCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories`).get() as { c: number }).c;
++    const ftsCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories_fts`).get() as { c: number }).c;
++    expect(ftsCount).toBe(memCount);
++
++    const rowA = db.prepare(`SELECT title, body, context FROM memories_fts WHERE rowid = ?`).get(rowidA) as {
++      title: string; body: string; context: string;
++    };
++    expect(rowA.title).toBe('Pre A');
++    expect(rowA.body).toBe('Body A');
++    expect(rowA.context).toBe('project: proj-a | type: insight | decay: stable');
++
++    const rowB = db.prepare(`SELECT title, body, context FROM memories_fts WHERE rowid = ?`).get(rowidB) as {
++      title: string; body: string; context: string;
++    };
++    expect(rowB.title).toBe('Pre B');
++    expect(rowB.context).toBe('type: insight | decay: architecture');
++    db.close();
++  });
++
++  it('migration v19: INSERT/UPDATE/DELETE through memories keep memories_fts in sync including context', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++
++    db.prepare(`
++      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
++      VALUES ('test-v19-sync', 'Sync Title', 'Sync Body', 'insight', 'hash-sync', 'proj-x', 'stable')
++    `).run();
++
++    const rowid = (db.prepare(`SELECT rowid AS r FROM memories WHERE id = 'test-v19-sync'`).get() as { r: number }).r;
++    let ftsRow = db.prepare(`SELECT title, body, tags, context FROM memories_fts WHERE rowid = ?`).get(rowid) as {
++      title: string; body: string; tags: string; context: string;
++    };
++    expect(ftsRow.title).toBe('Sync Title');
++    expect(ftsRow.context).toBe('project: proj-x | type: insight | decay: stable');
++
++    db.prepare(`UPDATE memories SET title = 'Updated Title', decay_class = 'architecture' WHERE id = 'test-v19-sync'`).run();
++    ftsRow = db.prepare(`SELECT title, body, tags, context FROM memories_fts WHERE rowid = ?`).get(rowid) as {
++      title: string; body: string; tags: string; context: string;
++    };
++    expect(ftsRow.title).toBe('Updated Title');
++    expect(ftsRow.context).toBe('project: proj-x | type: insight | decay: architecture');
++
++    db.prepare(`DELETE FROM memories WHERE id = 'test-v19-sync'`).run();
++    const afterDelete = db.prepare(`SELECT rowid FROM memories_fts WHERE rowid = ?`).get(rowid);
++    expect(afterDelete).toBeUndefined();
++    db.close();
++  });
++
++  it('migration v19: running migrations twice does not throw and counts still match', () => {
++    const db = openDatabase(':memory:');
++    initializeSchema(db);
++    db.prepare(`
++      INSERT INTO memories (id, title, body, memory_type, content_hash, project, decay_class)
++      VALUES ('test-v19-twice', 'Title', 'Body', 'insight', 'hash-twice', 'proj-y', 'stable')
++    `).run();
++
++    expect(() => initializeSchema(db)).not.toThrow();
++
++    const memCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories`).get() as { c: number }).c;
++    const ftsCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories_fts`).get() as { c: number }).c;
++    expect(ftsCount).toBe(memCount);
++    db.close();
++  });
+ });
+diff --git a/src/core/database.ts b/src/core/database.ts
+index 9d30df1..dc3b0a2 100644
+--- a/src/core/database.ts
++++ b/src/core/database.ts
+@@ -66,6 +66,8 @@ const MIGRATIONS: Migration[] = [
+   { version: 15, name: 'claims-table', up: migrateClaimsTable },
+   { version: 16, name: 'claims-vec-dedup-only', up: migrateClaimsVec },
+   { version: 17, name: 'claims-extraction-cursor', up: migrateClaimsExtractionCursor },
++  { version: 18, name: 'embed-input-hash', up: migrateEmbedInputHash },
++  { version: 19, name: 'memories-fts-context', up: migrateMemoriesFtsContext },
+ ];
+ 
+ export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
+@@ -672,6 +674,23 @@ function migrateClaimsExtractionCursor(db: Database.Database): void {
+   db.exec(`CREATE INDEX IF NOT EXISTS idx_memories_claims_extracted_at ON memories(claims_extracted_at)`);
+ }
+ 
++// ── Migration 18: embed_input_hash ───────────────────────────────────
++// Hash of the exact text last passed to the embedding model for a memory
++// (`buildEmbedInput(row)` — see src/core/memories.ts). Fully decoupled from
++// content_hash (body-only, set once at INSERT, untouched here). NULL means
++// "never embedded" / "stale" — reindexMemories (src/core/memory-reindex.ts)
++// treats a NULL or mismatched hash as work to do. Kept alongside its index
++// even though the rollout is otherwise deferred to FEAT-ae — a prior
++// architecture pass proposed dropping the index and was overruled.
++
++function migrateEmbedInputHash(db: Database.Database): void {
++  const cols = db.prepare(`PRAGMA table_info(memories)`).all() as { name: string }[];
++  if (!cols.some((c) => c.name === 'embed_input_hash')) {
++    db.exec(`ALTER TABLE memories ADD COLUMN embed_input_hash TEXT`);
++  }
++  db.exec(`CREATE INDEX IF NOT EXISTS idx_memories_embed_hash ON memoriewarning: in the working copy of 'src/core/embeddings.test.ts', LF will be replaced by CRLF the next time Git touches it
+s(embed_input_hash)`);
++}
++
+ function migrateClaimsVec(db: Database.Database): void {
+   try {
+     db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS claims_vec USING vec0(embedding float[1024])`);
+@@ -852,3 +871,52 @@ function migrateCorpusExpansion(db: Database.Database): void {
+   db.exec(`CREATE INDEX IF NOT EXISTS idx_atoms_linked ON atoms(linked_at)`);
+   db.exec(`CREATE INDEX IF NOT EXISTS idx_memories_linked ON memories(linked_at)`);
+ }
++
++// ── Migration 19: memories_fts as a contentful table with a context column ──
++// Ships with FEAT-ae, not with migration 18 (D-005). `memories_fts` becomes a
++// contentful (not external-content) FTS5 table so the indexed text can diverge
++// from `memories.body` — the `context` column carries a short header
++// (project/type/decay) that improves recall without polluting the reranker
++// input (D-006) or user-visible snippets (D-009: `context` stays last so
++// `snippet(memories_fts, 1, …)` keeps resolving to `body`).
++//
++// CTX_SQL is the single source of truth for the header expression — it must
++// stay byte-identical to `contextHeader()` in memories.ts (D-010).
++export const CTX_SQL = (t: string): string =>
++  `trim(coalesce('project: ' || ${t}.project || ' | ', '') || 'type: ' || ${t}.memory_type || ' | ' || 'decay: ' || ${t}.decay_class)`;
++
++function migrateMemoriesFtsContext(db: Database.Database): void {
++  // Triggers must drop before the table — dropping the table first leaves
++  // triggers pointing at nothing.
++  db.exec(`DROP TRIGGER IF EXISTS memories_ai`);
++  db.exec(`DROP TRIGGER IF EXISTS memories_ad`);
++  db.exec(`DROP TRIGGER IF EXISTS memories_au`);
++  db.exec(`DROP TABLE IF EXISTS memories_fts`);
++
++  db.exec(`
++    CREATE VIRTUAL TABLE memories_fts USING fts5(
++      title, body, tags, context,
++      tokenize='porter unicode61'
++    );
++
++    CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
++      INSERT INTO memories_fts(rowid, title, body, tags, context)
++      VALUES (new.rowid, new.title, new.body, new.tags, ${CTX_SQL('new')});
++    END;
++
++    CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
++      DELETE FROM memories_fts WHERE rowid = old.rowid;
++    END;
++
++    CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN
++      DELETE FROM memories_fts WHERE rowid = old.rowid;
++      INSERT INTO memories_fts(rowid, title, body, tags, context)
++      VALUES (new.rowid, new.title, new.body, new.tags, ${CTX_SQL('new')});
++    END;
++  `);
++
++  db.exec(`
++    INSERT INTO memories_fts(rowid, title, body, tags, context)
++    SELECT rowid, title, body, tags, ${CTX_SQL('memories')} FROM memories
++  `);
++}
+diff --git a/src/core/embeddings.test.ts b/src/core/embeddings.test.ts
+new file mode 100644
+index 0000000..76ccd3d
+--- /dev/null
++++ b/src/core/embeddings.test.ts
+@@ -0,0 +1,52 @@
++import { describe, it, expect, vi, afterEach } from 'vitest';
++import { generateEmbedding, EMBED_INPUT_MAX_CHARS } from './embeddings.js';
++
++describe('EMBED_INPUT_MAX_CHARS', () => {
++	it('is exported with the gated value (1402 = HEADER_MAX_CHARS 200 + "\\n\\n" 2 + BODY_MAX_CHARS 1200, memories.ts)', () => {
++		expect(EMBED_INPUT_MAX_CHARS).toBe(1402);
++	});
++});
++
++describe('generateEmbedding truncation', () => {
++	const originalFetch = global.fetch;
++
++	afterEach(() => {
++		global.fetch = originalFetch;
++		vi.restoreAllMocks();
++	});
++
++	function mockFetchOk() {
++		const fetchMock = vi.fn().mockResolvedValue({
++			ok: true,
++			json: async () => ({ embeddings: [[0.1, 0.2, 0.3]] }),
++		});
++		global.fetch = fetchMock as unknown as typeof fetch;
++		return fetchMock;
++	}
++
++	function bodyInput(fetchMock: ReturnType<typeof vi.fn>): string {
++		const [, init] = fetchMock.mock.calls[0];
++		const body = JSON.parse((init as RequestInit).body as string);
++		return body.input as string;
++	}
++
++	it('truncates a string longer than the cap to exactly EMBED_INPUT_MAX_CHARS', async () => {
++		const fetchMock = mockFetchOk();
++		const longText = 'x'.repeat(EMBED_INPUT_MAX_CHARS + 500);
++
++		const result = await generateEmbedding(longText);
++
++		expect(result).nowarning: in the working copy of 'src/core/fts-context.integration.test.ts', LF will be replaced by CRLF the next time Git touches it
+t.toBeNull();
++		expect(bodyInput(fetchMock)).toHaveLength(EMBED_INPUT_MAX_CHARS);
++	});
++
++	it('passes a shorter string through unmodified', async () => {
++		const fetchMock = mockFetchOk();
++		const shortText = 'hello world';
++
++		const result = await generateEmbedding(shortText);
++
++		expect(result).not.toBeNull();
++		expect(bodyInput(fetchMock)).toBe(shortText);
++	});
++});
+diff --git a/src/core/embeddings.ts b/src/core/embeddings.ts
+index e30f8a3..89dc556 100644
+--- a/src/core/embeddings.ts
++++ b/src/core/embeddings.ts
+@@ -7,6 +7,20 @@
+ import { spawn } from 'child_process';
+ import { getNexusConfig } from './config.js';
+ 
++// Gated against mxbai-embed-large's real context window (bert.context_length = 512
++// tokens, verified 2026-08-21 via `ollama show mxbai-embed-large`) — see
++// .flow/tdd/retrieval-recall-indexing-20260821-1419/embed-context-window-check.md.
++// Shared by document embedding and query embedding (recallByQuery, hybridSearch,
++// hybridSearchMemories, embedUnindexed, prompt-runner).
++// 1402, not 1400: buildEmbedInput's (src/core/memories.ts) worst case is
++// HEADER_MAX_CHARS(200) + "\n\n"(2) + BODY_MAX_CHARS(1200) = 1402 chars. A cap
++// of 1400 would silently clip the last 2 chars of the body whenever both
++// budgets are maxed, breaking the requirement that body content stay
++// bit-identical to the pre-header baseline (needed to attribute a Recall@K
++// delta to the header alone). 1402 chars is still well inside the 512-token
++// window with margin.
++export const EMBED_INPUT_MAX_CHARS = 1402;
++
+ /** Extract base URL (scheme+host+port) from the configured embedding endpoint. */
+ function ollamaBaseUrl(): string {
+ 	try {
+@@ -80,7 +94,7 @@ export async function generateEmbedding(text: string): Promise<Float32Array | nu
+       const response = await fetch(cfg.endpoint, {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+-        body: JSON.stringify({ model: cfg.model, input: text.slice(0, 1200) }),
++        body: JSON.stringify({ model: cfg.model, input: text.slice(0, EMBED_INPUT_MAX_CHARS) }),
+         signal: AbortSignal.timeout(cfg.timeout_ms),
+       });
+ 
+diff --git a/src/core/fts-context.integration.test.ts b/src/core/fts-context.integration.test.ts
+new file mode 100644
+index 0000000..98b598b
+--- /dev/null
++++ b/src/core/fts-context.integration.test.ts
+@@ -0,0 +1,107 @@
++/**
++ * FEAT-ae integration test — proves migration 18 (embed_input_hash sweep) and
++ * migration 19 (memories_fts context column) compose over one lifecycle: the
++ * same context header feeds both the embed input and the FTS index, and a
++ * decay_class-only change now invalidates both (inverting the assertion
++ * task-008's memory-reindex.integration.test.ts deliberately left as
++ * "unchanged" at FEAT-3d, before buildEmbedInput consumed decay_class).
++ * Kept in its own file so it does not collide with that FEAT-3d test.
++ */
++
++import { describe, it, expect } from 'vitest';
++import { openDatabase, initializeSchema, LATEST_SCHEMA_VERSION } from './database.js';
++import { insertMemory, embedMemory, contextHeader } from './memories.js';
++import { reindexMemories } from './memory-reindex.js';
++
++const baseMem = {
++	scope: 'project' as const,
++	confidence: 0.8,
++	review_status: 'approved' as const,
++	source_session_id: null,
++	discovered_from: null,
++	tags: [],
++	promotion_target: 'none' as const,
++};
++
++function stubEmbedFn() {
++	const received: string[] = [];
++	const fn = async (text: string) => {
++		received.push(text);
++		return new Float32Array(1024).fill(0.1);
++	};
++	return { fn, received };
++}
++
++describe('FEAT-ae integration: migrations 18+19 compose, header flows to both indexes', () => {
++	it('runs the full cycle over a temp DB with a stub embedFn', async () => {
++		// 1. Init a fresh DB through the normal migration entrypoint.
++		const db = openDatabase(':memory:');
++		initializeSchema(db);
++
++		expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(19);
++		const schemaVersion = db.prepare(`SELECT MAX(version) AS v FROM schema_version`).get() as { v: number };
++		expect(schemaVersion.v).toBeGreaterThanOrEqual(19);
++
++		const ftsCols = db.prepare(`PRAGMA table_info(memories_fts)`).all() as { name: string }[];
++		expect(ftsCols).toHaveLength(4);
++		expect(ftsCols.map((c) => c.name)).toEqual(['title', 'body', 'tags', 'context']);
++
++		// 2. Insert memories across projects (including project NULL), memory_types, decay_classes.
++		const a = insertMemory(db, {
++			...baseMem, title: 'A', body: 'body a', project: 'proj-1',
++			memory_type: 'decision', decay_class: 'stable',
++		});
++		const b = insertMemory(db, {
++			...baseMem, title: 'B', body: 'body b', project: 'proj-2',
++			memory_type: 'preference', decay_class: 'architecture',
++		});
++		const c = insertMemory(db, {
++			...baseMem, title: 'C', body: 'body c', project: null,
++			memory_type: 'insight', decay_class: 'implementation',
++		});
++
++		const ftsRowFor = (id: string) => {
++			const rowid = (db.prepare(`SELECT rowid FROM memories WHERE id = ?`).get(id) as { rowid: number }).rowid;
++			return db.prepare(`SELECT context FROM memories_fts WHERE rowid = ?`).get(rowid) as { context: string };
++		};
++
++		expect(ftsRowFor(a.id).context).toBe('project: proj-1 | type: decision | decay: stable');
++		expect(ftsRowFor(b.id).context).toBe('project: proj-2 | type: preference | decay: architecture');
++		expect(ftsRowFor(c.id).context.length).toBeGreaterThan(0);
++		expect(ftsRowFor(c.id).context.startsWith('type:')).toBe(true);
++
++		// 3. embedMemory each; the stub must receive contextHeader(row) + "\n\n" + doc.
++		const seed = stubEmbedFn();
++		for (const { id, row } of [
++			{ id: a.id, row: { title: 'A', body: 'body a', project: 'proj-1', memory_type: 'decision', decay_class: 'stable' } },
++			{ id: b.id, row: { title: 'B', body: 'body b', project: 'proj-2', memory_type: 'preference', decay_class: 'architecture' } },
++			{ id: c.id, row: { title: 'C', body: 'body c', project: null, memory_type: 'insight', decay_class: 'implementation' } },
++		]) {
++			expect(await embedMemory(db, id, seed.fn)).toBe(true);
++			const text = seed.received[seed.received.length - 1];
++			expect(text.startsWith(`${contextHeader(row)}\n\n`)).toBe(true);
++		}
++
++		// 4. decay_class-only change, no body change. The memories_au trigger must
++		// re-derive `context` in FTS immediately (no sweep needed) AND the stored
++		// embed_input_hash must go stale so reindexMemories re-embeds exactly this
++		// row — the inversion of task-008's FEAT-3d assertion.
++		db.prepare(`UPDATE memories SET decay_class = 'stable' WHERE id = ?`).run(b.id);
++
++		expect(ftsRowFor(b.id).context).toBe('project: proj-2 | type: preference | decay: stable');
++
++		const sweep = stubEmbedFn();
++		const stats = await reindexMemories(db, { embedFn: sweep.fn });
++		expect(stats).toEqual({ total: 3, unchanged: 2, reembedded: 1, failed: 0 });
++		expect(sweep.received).toHaveLength(1);
++		expect(sweep.received[0].startsWith(`${contextHeader({ title: 'B', body: 'body b', project: 'proj-2', memory_type: 'preference', decay_class: 'stable' })}\n\n`)).toBe(true);
++
++		// 5. Delete a memory; its FTS row must be gone (contentful DELETE idiom).
++		const cRowid = (db.prepare(`SELECT rowid FROM memories WHERE id = ?`).get(c.id) as { rowid: number }).rowid;
++		db.prepare(`DELETE FROM memories WHERE id = ?`).run(c.id);
++		const afterDelete = db.prepare(`SELECT rowid FROM memories_fts WHERE rowid = ?`).get(cRowid);
++		expect(afterDelete).toBeUndefined();
++
++		db.close();
++	});
++});
+diff --git a/src/core/memories.test.ts b/src/core/memories.test.ts
+index feeabd8..637fb43 100644
+--- a/src/core/memories.test.ts
++++ b/src/core/memories.test.ts
+@@ -1,7 +1,7 @@
+ import { describe, it, expect } from 'vitest';
+ import { z } from 'zod';
+ import { openDatabase, initializeSchema } from './database.js';
+-import { insertMemory, rememberBatch, getMemory, type BatchMemoryItem, type MemoryInput } from './memories.js';
++import { insertMemory, rememberBatch, getMemory, embedMemory, buildEmbedInput, embedInputHash, contextHeader, type BatchMemoryItem, type MemoryInput, type EmbedInputRow } from './memories.js';
+ 
+ /** Minimal in-memory DB with schema, no embedding (embed injected as no-op). */
+ function freshDb() {
+@@ -115,3 +115,214 @@ describe('nexus_remember_batch schema contract', () => {
+ 		expect(memoriesSchema.safeParse(fiftyOne).success).toBe(false);
+ 	});
+ });
++
++function embedRow(overrides: Partial<EmbedInputRow> = {}): EmbedInputRow {
++	return {
++		title: 'T',
++		body: 'B',
++		project: null,
++		memory_type: 'reference',
++		decay_class: 'stable',
++		...overrides,
++	};
++}
++
++describe('buildEmbedInput', () => {
++	it('prepends contextHeader for a populated row (D-008, D-011)', () => {
++		const row = embedRow({ title: 'hello', body: 'world', project: 'C--Fran-claude-nexus', memory_type: 'reference', decay_class: 'stable' });
++		expect(buildEmbedInput(row)).toBe(`${contextHeader(row)}\n\n${row.title}\n${row.body}`);
++	});
++
++	it('output starts at `type:` when project is NULL', () => {
++		const row = embedRow({ title: 'hello', body: 'world', project: null, memory_type: 'decision', decay_class: 'volatile' });
++		expect(buildEmbedInput(row)).toBe(`${contextHeader(row)}\n\n${row.title}\n${row.body}`);
++		expect(buildEmbedInput(row).startsWith('type:')).toBe(true);
++	});
++
++	it('truncates a 300-char header to HEADER_MAX_CHARS (200) while the body remains full length', () => {
++		const longProject = 'p'.repeat(300);
++		const row = embedRow({ title: 'hello', body: 'world', project: longProject });
++		const fullHeader = contextHeader(row);
++		expect(fullHeader.length).toBeGreaterThan(200);
++		const result = buildEmbedInput(row);
++		const [headerPart, ...rest] = result.split('\n\n');
++		expect(headerPart.length).toBe(200);
++		expect(rest.join('\n\n')).toBe(`${row.title}\n${row.body}`);
++	});
++
++	it('does not split a surrogate pair when the body truncation boundary lands mid-emoji', () => {
++		// doc = `${title}\n${body}`; title 'x' + '\n' = 2 chars, then 1197 'a's puts
++		// the emoji's high surrogate at doc index 1199 and low surrogate at 1200 —
++		// a naive slice(0, 1200) would cut between them.
++		const body = 'a'.repeat(1197) + '\u{1F600}' + 'a'.repeat(50);
++		const row = embedRow({ title: 'x', body, project: null });
++		const result = buildEmbedInput(row);
++		const lastCode = result.charCodeAt(result.length - 1);
++		expect(lastCode).not.toSatisfy((c: number) => c >= 0xd800 && c <= 0xdbff);
++		expect(result.length).toBeLessThanOrEqual(result.length); // sanity: no throw/corruption above
++		// No lone high surrogate anywhere adjacent to a truncation boundary.
++		expect(() => Buffer.from(result, 'utf16le').toString('utf16le')).not.toThrow();
++	});
++
++	it('does not split a surrogate pair when the header truncation boundary lands mid-emoji', () => {
++		// header = 'project: ' + project + ' | type: ... | decay: ...'; construct project
++		// so the emoji's high surrogate lands exactly at HEADER_MAX_CHARS (200).
++		const prefixLen = 'project: '.length; // 9
++		const project = 'p'.repeat(200 - prefixLen - 1) + '\u{1F600}' + 'zzzzzzzzzzzzzzzzzzzz';
++		const row = embedRow({ title: 'hello', body: 'world', project });
++		const result = buildEmbedInput(row);
++		const [headerPart] = result.split('\n\n');
++		const lastCode = headerPart.charCodeAt(headerPart.length - 1);
++		expect(lastCode).not.toSatisfy((c: number) => c >= 0xd800 && c <= 0xdbff);
++		expect(headerPart.length).toBeLessThanOrEqual(200);
++	});
++
++	it('truncates a 2000-char body to BODY_MAX_CHARS (1200) while the header remains intact', () => {
++		const longBody = 'b'.repeat(2000);
++		const row = embedRow({ title: 'hello', body: longBody });
++		const header = contextHeader(row);
++		const result = buildEmbedInput(row);
++		expect(result.startsWith(`${header}\n\n`)).toBe(true);
++		const doc = result.slice(header.length + 2);
++		expect(doc.length).toBe(1200);
++	});
++});
++
++describe('contextHeader', () => {
++	it('exact string for a populated row (D-010 fixed template)', () => {
++		const row = embedRow({ project: 'C--Fran-claude-nexus', memory_type: 'reference', decay_class: 'stable' });
++		expect(contextHeader(row)).toBe('project: C--Fran-claude-nexus | type: reference | decay: stable');
++	});
++
++	it('omits the entire project segment when project is NULL, header starts at type:', () => {
++		const row = embedRow({ project: null, memory_type: 'decision', decay_class: 'volatile' });
++		expect(contextHeader(row)).toBe('type: decision | decay: volatile');
++	});
++
++	it('never emits the literal string "null" for a NULL project', () => {
++		const row = embedRow({ project: null });
++		expect(contextHeader(row)).not.toContain('null');
++	});
++
++	it('passes a project slug through verbatim, unmodified', () => {
++		const row = embedRow({ project: 'C--Fran-claude-nexus' });
++		expect(contextHeader(row)).toContain('project: C--Fran-claude-nexus |');
++	});
++
++	// Empty-string project (''} is a value, not NULL — `row.project === null` is the only
++	// NULL check, so '' takes the populated branch and renders `project: | type: ...`.
++	// This matches D-010's literal wording ("row.project IS NULL") and keeps the check a
++	// simple identity comparison rather than an ambiguous falsy check.
++	it('treats empty-string project as a value, not as NULL', () => {
++		const row = embedRow({ project: '' });
++		expect(contextHeader(row)).toBe('project:  | type: reference | decay: stable');
++	});
++});
++
++describe('embedInputHash', () => {
++	it('is deterministic for the same row', () => {
++		const row = embedRow({ title: 'hello', body: 'world' });
++		expect(embedInputHash(row)).toBe(embedInputHash(embedRow({ title: 'hello', body: 'world' })));
++	});
++
++	it('differs when title differs', () => {
++		const a = embedRow({ title: 'hello', body: 'world' });
++		const b = embedRow({ title: 'goodbye', body: 'world' });
++		expect(embedInputHash(a)).not.toBe(embedInputHash(b));
++	});
++
++	it('differs when body differs', () => {
++		const a = embedRow({ title: 'hello', body: 'world' });
++		const b = embedRow({ title: 'hello', body: 'earth' });
++		expect(embedInputHash(a)).not.toBe(embedInputHash(b));
++	});
++
++	it('changes when only project changes (header now carries project — inverts the FEAT-3d baseline)', () => {
++		const a = embedRow({ title: 'hello', body: 'world', project: null });
++		const b = embedRow({ title: 'hello', body: 'world', project: 'some-project' });
++		expect(embedInputHash(a)).not.toBe(embedInputHash(b));
++	});
++
++	it('changes when only memory_type changes (header now carries type — inverts the FEAT-3d baseline)', () => {
++		const a = embedRow({ title: 'hello', body: 'world', memory_type: 'reference' });
++		const b = embedRow({ title: 'hello', body: 'world', memory_type: 'decision' });
++		expect(embedInputHash(a)).not.toBe(embedInputHash(b));
++	});
++
++	it('changes when only decay_class changes (header now carries decay — inverts the task-002 assertion)', () => {
++		const a = embedRow({ title: 'hello', body: 'world', decay_class: 'stable' });
++		const b = embedRow({ title: 'hello', body: 'world', decay_class: 'volatile' });
++		expect(embedInputHash(a)).not.toBe(embedInputHash(b));
++	});
++});
++
++/** memories_vec is a vec0 table dimensioned to 1024 floats — the schema rejects any other length. */
++function fakeVec(): Float32Array {
++	const v = new Float32Array(1024);
++	v[0] = 1;
++	return v;
++}
++
++describe('embedMemory', () => {
++	it('passes buildEmbedInput(row) verbatim to embedFn', async () => {
++		const db = freshDb();
++		const { id } = insertMemory(db, {
++			title: 'T', body: 'B', memory_type: 'reference', scope: 'global', project: null,
++			confidence: 0.8, decay_class: 'stable', review_status: 'approved',
++			source_session_id: null, discovered_from: null, tags: [], promotion_target: 'none', load_at_init: false,
++		});
++		let received: string | undefined;
++		const stub = async (text: string) => { received = text; return fakeVec(); };
++		await embedMemory(db, id, stub);
++		const row = getMemory(db, id)!;
++		expect(received).toBe(buildEmbedInput({ title: row.title, body: row.body, project: row.project, memory_type: row.memory_type, decay_class: row.decay_class }));
++		db.close();
++	});
++
++	it('writes embed_input_hash on success', async () => {
++		const db = freshDb();
++		const { id } = insertMemory(db, {
++			title: 'T', body: 'B', memory_type: 'reference', scope: 'global', project: null,
++			confidence: 0.8, decay_class: 'stable', review_status: 'approved',
++			source_session_id: null, discovered_from: null, tags: [], promotion_target: 'none', load_at_init: false,
++		});
++		const stub = async () => fakeVec();
++		const ok = await embedMemory(db, id, stub);
++		expect(ok).toBe(true);
++		const row = getMemory(db, id)!;
++		const expectedHash = embedInputHash({ title: row.title, body: row.body, project: row.project, memory_type: row.memory_type, decay_class: row.decay_class });
++		expect((row as unknown as { embed_input_hash: string }).embed_input_hash).toBe(expectedHash);
++		db.close();
++	});
++
++	it('leaves embed_input_hash NULL when embedFn returns null', async () => {
++		const db = freshDb();
++		const { id } = insertMemory(db, {
++			title: 'T', body: 'B', memory_type: 'reference', scope: 'global', project: null,
++			confidence: 0.8, decay_class: 'stable', review_status: 'approved',
++			source_session_id: null, discovered_from: null, tags: [], promotion_target: 'none', load_at_init: false,
++		});
++		const stub = async () => null;
++		const ok = await embedMemory(db, id, stub);
++		expect(ok).toBe(false);
++		const row = getMemory(db, id)!;
++		expect((row as unknown as { embed_input_hash: string | null }).embed_input_hash).toBeNull();
++		db.close();
++	});
++
++	it('replaces rather than duplicates the memories_vec row on re-embed', async () => {
++		const db = freshDb();
++		const { id } = insertMemory(db, {
++			title: 'T', body: 'B', memory_type: 'reference', scope: 'global', project: null,
++			confidence: 0.8, decay_class: 'stable', review_status: 'approved',
++			source_session_id: null, discovered_from: null, tags: [], promotion_target: 'none', load_at_init: false,
++		});
++		const stub = async () => fakeVec();
++		await embedMemory(db, id, stub);
++		await embedMemory(db, id, stub);
++		const row = db.prepare(`SELECT rowid FROM memories WHERE id = ?`).get(id) as { rowid: number };
++		const count = db.prepare(`SELECT COUNT(*) as n FROM memories_vec WHERE rowid = ?`).get(row.rowid) as { n: number };
++		expect(count.n).toBe(1);
++		db.close();
++	});
++});
+diff --git a/src/core/memories.ts b/src/core/memories.ts
+index 510d643..b8b7833 100644
+--- a/src/core/memories.ts
++++ b/src/core/memories.ts
+@@ -39,6 +39,58 @@ function contentHash(body: string): string {
+   return createHash('sha256').update(body.trim()).digest('hex');
+ }
+ 
++/** Row shape needed to compose embed input. Fully decoupled from content_hash (D-003). */
++export type EmbedInputRow = { title: string; body: string; project: string | null; memory_type: string; decay_class: string };
++
++// Separate header/body budgets (D-008, D-011) — never collapse into one slice
++// over the composed string. A single slice would let a long project slug eat
++// into body budget, changing embedded content and destroying the eval's
++// ability to attribute a delta to the header alone.
++const HEADER_MAX_CHARS = 200; // longest realistic slug + labels is ~120
++const BODY_MAX_CHARS = 1200; // UNCHANGED from today (additive constants held per task-011's gate)
++
++// Plain .slice() truncates on UTF-16 code units, which can split a surrogate
++// pair (e.g. mid-emoji) and corrupt the string. If the slice ends on an
++// unpaired high surrogate (no low surrogate follows, because it was cut off),
++// drop that trailing code unit.
++function sliceAtCodePointBoundary(s: string, maxChars: number): string {
++  const sliced = s.slice(0, maxChars);
++  const last = sliced.charCodeAt(sliced.length - 1);
++  if (last >= 0xd800 && last <= 0xdbff) return sliced.slice(0, -1);
++  return sliced;
++}
++
++/**
++ * Single composition point for the text handed to the embedding model.
++ * Prepends contextHeader(row) (truncated to HEADER_MAX_CHARS) to the
++ * title+body doc (truncated to BODY_MAX_CHARS). Inverting embedInputHash's
++ * stability under project/type/decay changes is the intentional migration
++ * trigger for the corpus re-embed (D-018).
++ */
++export function buildEmbedInput(row: EmbedInputRow): string {
++  const header = sliceAtCodePointBoundary(contextHeader(rowarning: in the working copy of 'src/core/memory-reindex.integration.test.ts', LF will be replaced by CRLF the next time Git touches it
+w), HEADER_MAX_CHARS);
++  const doc = sliceAtCodePointBoundary(`${row.title}\n${row.body}`, BODY_MAX_CHARS);
++  return header ? `${header}\n\n${doc}` : doc;
++}
++
++/**
++ * Fixed header template (D-010): `project: <project> | type: <memory_type> | decay: <decay_class>`.
++ * Pure function, never persisted to memories.body. When row.project is NULL the
++ * entire `project: ...` segment plus its trailing " | " delimiter is omitted — never
++ * emit the literal string "null", which would inject a null token into every global
++ * memory's index. Migration 19's CTX_SQL must emit a byte-identical string (D-010).
++ * Wired into buildEmbedInput above, which prepends this header to the title+body doc.
++ */
++export function contextHeader(row: EmbedInputRow): string {
++  const projectSegment = row.project === null ? '' : `project: ${row.project} | `;
++  return `${projectSegment}type: ${row.memory_type} | decay: ${row.decay_class}`;
++}
++
++/** sha256 hex of buildEmbedInput(row) — over the composed string, never per-field. */
++export function embedInputHash(row: EmbedInputRow): string {
++  return createHash('sha256').update(buildEmbedInput(row)).digest('hex');
++}
++
+ /**
+  * Serialize a vector for a sqlite-vec BLOB column. better-sqlite3 will not bind
+  * a Float32Array directly — it must be handed the raw bytes as a Buffer.
+@@ -197,19 +249,22 @@ export async function embedMemory(
+   id: string,
+   embedFn: (text: string) => Promise<Float32Array | null> = generateEmbedding
+ ): Promise<boolean> {
+-  const row = db.prepare(`SELECT rowid, title, body FROM memories WHERE id = ?`).get(id) as
+-    | { rowid: number; title: string; body: string }
++  const row = db.prepare(`SELECT rowid, title, body, project, memory_type, decay_class FROM memories WHERE id = ?`).get(id) as
++    | { rowid: number; title: string; body: string; project: string | null; memory_type: string; decay_class: string }
+     | undefined;
+   if (!row) return false;
+ 
+-  const vec = await embedFn(`${row.title}\n${row.body}`);
+-  if (!vec) return false;
++  const vec = await embedFn(buildEmbedInput(row));
++  if (!vec) return false; // no hash write — row stays stale, retries next pass
+ 
+   try {
+     // sqlite-vec rejects a bound parameter for the rowid primary key — it must
+     // be a SQL literal. row.rowid is a SQLite integer, so interpolation is safe.
+     db.prepare(`DELETE FROM memories_vec WHERE rowid = ?`).run(row.rowid);
+     db.prepare(`INSERT INTO memories_vec(rowid, embedding) VALUES (${row.rowid}, ?)`).run(vecToBlob(normalize(vec)));
++    // Hash is written only after the vector INSERT succeeds — never mark a row
++    // hash-current without a vector behind it (D-003, D-008).
++    db.prepare(`UPDATE memories SET embed_input_hash = ? WHERE id = ?`).run(embedInputHash(row), id);
+     return true;
+   } catch {
+     return false; // memories_vec absent (sqlite-vec not loaded)
+diff --git a/src/core/memory-reindex.integration.test.ts b/src/core/memory-reindex.integration.test.ts
+new file mode 100644
+index 0000000..e630ba1
+--- /dev/null
++++ b/src/core/memory-reindex.integration.test.ts
+@@ -0,0 +1,117 @@
++/**
++ * FEAT-3d lifecycle integration test — the automated form of design.md's
++ * success criteria SC1 and SC2 (migration + embed + mutate + sweep
++ * interacting), which no single unit test can express. Unit-level branch
++ * coverage for reindexMemories itself lives in memory-reindex.test.ts.
++ */
++
++import { describe, it, expect } from 'vitest';
++import { openDatabase, initializeSchema, LATEST_SCHEMA_VERSION } from './database.js';
++import { insertMemory, embedMemory } from './memories.js';
++import { reindexMemories } from './memory-reindex.js';
++
++const baseMem = {
++	scope: 'project' as const,
++	confidence: 0.8,
++	review_status: 'approved' as const,
++	source_session_id: null,
++	discovered_from: null,
++	tags: [],
++	promotion_target: 'none' as const,
++};
++
++function stubEmbedFn() {
++	let calls = 0;
++	const fn = async (_text: string) => {
++		calls++;
++		return new Float32Array(1024).fill(0.1);
++	};
++	return { fn, count: () => calls };
++}
++
++describe('FEAT-3d lifecycle: migration + embed + mutate + sweep', () => {
++	it('runs the full cycle described by design.md SC1/SC2', async () => {
++		// 1. Init a fresh DB through the normal migration entrypoint.
++		const db = openDatabase(':memory:');
++		initializeSchema(db);
++
++		expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(18);
++		const schemaVersion = db.prepare(`SELECT MAX(version) AS v FROM schema_version`).get() as { v: number };
++		expect(schemaVersion.v).toBeGreaterThanOrEqual(18);
++
++		const cols = db.prepare(`PRAGMA table_info(memories)`).all() as { name: string }[];
++		expect(cols.some((c) => c.name === 'embed_input_hash')).toBe(true);
++
++		// 2. Insert several memories across projects, memory_types, decay_classes.
++		const seed = stubEmbedFn();
++		const a = insertMemory(db, {
++			...baseMem, title: 'A', body: 'body a', project: 'proj-1',
++			memory_type: 'decision', decay_class: 'stable',
++		});
++		const b = insertMemory(db, {
++			...baseMem, title: 'B', body: 'body b', project: 'proj-2',
++			memory_type: 'preference', decay_class: 'architecture',
++		});
++		const c = insertMemory(db, {
++			...baseMem, title: 'C', body: 'body c', project: null,
++			memory_type: 'insight', decay_class: 'implementation',
++		});
++
++		for (const id of [a.id, b.id, c.id]) {
++			expect(await embedMemory(db, id, seed.fn)).toBe(true);
++		}
++
++		const hashes = db.prepare(`SELECT embed_input_hash FROM memories`).all() as { embed_input_hash: string | null }[];
++		expect(hashes.length).toBe(3);
++		expect(hashes.every((r) => r.embed_input_hash !== null)).toBe(true);
++
++		// 3. A sweep over an unchanged corpus reports everything unchanged, with
++		// zero stub invocations — buildEmbedInput's identity behaviour holds.
++		const sweep1 = stubEmbedFn();
++		const stats1 = await reindexMemories(db, { embedFn: sweep1.fn });
++		expect(stats1).toEqual({ total: 3, unchanged: 3, reembedded: 0, failed: 0 });
++		expect(sweep1.count()).toBe(0);
++
++		// 4a. decay_class alone changes, body untouched. FEAT-ae's contextHeader
++		// (memories.ts) prepends project/type/decay to buildEmbedInput, so a
++		// decay_class-only change now invalidates embed_input_hash — one reembed.
++		db.prepare(`UPDATE memories SET decay_class = 'stable' WHERE id = ?`).run(b.id);
++
++		const sweep2 = stubEmbedFn();
++		const stats2 = await reindexMemories(db, { embedFn: sweep2.fn });
++		expect(stats2).toEqual({ total: 3, unchanged: 2, reembedded: 1, failed: 0 });
++		expect(sweep2.count()).toBe(1);
++
++		// 4b. Now a body change on a different row — exactly one reembed.
++		db.prepare(`UPDATE memories SET body = ? WHERE id = ?`).run('body c changed', c.id);
++
++		const sweep3 = stubEmbedFn();
++		const stats3 = await reindexMemories(db, { embedFn: sweep3.fn });
++		expect(stats3).toEqual({ total: 3, unchanged: 2, reembedded: 1, failed: 0 });
++		expect(sweep3.count()).toBe(1);
++
++		// 5. Naturally go stale via a body-hash mismatch (same mechanism as 4b),
++		// this time on `a` — then make the stub fail that one row's embed.
++		db.prepare(`UPDATE memories SET body = ? WHERE id = ?`).run('body a changed', a.id);
++		const rowAHashBefore = (db.prepare(`SELECT embed_input_hash FROM memories WHERE id = ?`).get(a.id) as
++			{ embed_input_hash: string | null }).embed_input_hash;
++
++		const failFn = async (_text: string) => null;
++		const sweep4 = await reindexMemories(db, { embedFn: failFn });
++		// Only `a` is stale; the other two rows remain unchanged.
++		expect(sweep4).toEqual({ total: 3, unchanged: 2, reembedded: 0, failed: 1 });
++
++		const rowAAfter = db.prepare(`SELECT embed_input_hash FROM memories WHERE id = ?`).get(a.id) as
++			{ embed_input_hash: string | null };
++		// Failed row's hash is left untouched (never marked current without a vector) — still stale.
++		expect(rowAAfter.embed_input_hash).toBe(rowAHashBefore);
++
++		// A second sweep, with a working stub, retries only the still-stale row.
++		const sweep5 = stubEmbedFn();
++		const stats5 = await reindexMemories(db, { embedFn: sweep5.fn });
++		expect(stats5).toEqual({ total: 3, unchanged: 2, reembedded: 1, failed: 0 });
++		expect(swewarning: in the working copy of 'src/core/memory-reindex.test.ts', LF will be replaced by CRLF the next time Git touches it
+ep5.count()).toBe(1);
++
++		db.close();
++	});
++});
+diff --git a/src/core/memory-reindex.test.ts b/src/core/memory-reindex.test.ts
+new file mode 100644
+index 0000000..61e0944
+--- /dev/null
++++ b/src/core/memory-reindex.test.ts
+@@ -0,0 +1,256 @@
++import { describe, it, expect, vi, afterEach } from 'vitest';
++import Database from 'better-sqlite3';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { openDatabase, initializeSchema } from './database.js';
++import { insertMemory, embedMemory } from './memories.js';
++import { reindexMemories, snapshotBeforeReembed } from './memory-reindex.js';
++
++function freshDb() {
++	const db = openDatabase(':memory:');
++	initializeSchema(db);
++	return db;
++}
++
++const baseMem = {
++	memory_type: 'decision' as const, scope: 'project' as const, project: 'p', confidence: 0.8,
++	decay_class: 'stable' as const, review_status: 'approved' as const,
++	source_session_id: null, discovered_from: null, tags: [], promotion_target: 'none' as const,
++};
++
++function stubEmbedFn() {
++	let calls = 0;
++	const fn = async (_text: string) => {
++		calls++;
++		return new Float32Array(1024).fill(0.1);
++	};
++	return { fn, count: () => calls };
++}
++
++describe('reindexMemories', () => {
++	it('reports unchanged with zero stub invocations when every row is already current', async () => {
++		const db = freshDb();
++		const a = insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++		const b = insertMemory(db, { ...baseMem, title: 'B', body: 'body b' });
++
++		const seed = stubEmbedFn();
++		await embedMemory(db, a.id, seed.fn);
++		await embedMemory(db, b.id, seed.fn);
++
++		const stub = stubEmbedFn();
++		const stats = await reindexMemories(db, { embedFn: stub.fn });
++
++		expect(stats).toEqual({ total: 2, unchanged: 2, reembedded: 0, failed: 0 });
++		expect(stub.count()).toBe(0);
++		db.close();
++	});
++
++	it('re-embeds exactly the one row whose body changed', async () => {
++		const db = freshDb();
++		const a = insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++		const b = insertMemory(db, { ...baseMem, title: 'B', body: 'body b' });
++
++		const seed = stubEmbedFn();
++		await embedMemory(db, a.id, seed.fn);
++		await embedMemory(db, b.id, seed.fn);
++
++		db.prepare(`UPDATE memories SET body = ? WHERE id = ?`).run('body a changed', a.id);
++
++		const stub = stubEmbedFn();
++		const stats = await reindexMemories(db, { embedFn: stub.fn });
++
++		expect(stats).toEqual({ total: 2, unchanged: 1, reembedded: 1, failed: 0 });
++		expect(stub.count()).toBe(1);
++		db.close();
++	});
++
++	it('treats a NULL embed_input_hash as stale and re-embeds it', async () => {
++		const db = freshDb();
++		insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++
++		const stub = stubEmbedFn();
++		const stats = await reindexMemories(db, { embedFn: stub.fn });
++
++		expect(stats).toEqual({ total: 1, unchanged: 0, reembedded: 1, failed: 0 });
++		expect(stub.count()).toBe(1);
++		db.close();
++	});
++
++	it('counts a row as stale when the hash matches but memories_vec has no row for it', async () => {
++		const db = freshDb();
++		const a = insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++
++		const seed = stubEmbedFn();
++		await embedMemory(db, a.id, seed.fn);
++		const row = db.prepare(`SELECT rowid FROM memories WHERE id = ?`).get(a.id) as { rowid: number };
++		db.prepare(`DELETE FROM memories_vec WHERE rowid = ?`).run(row.rowid);
++
++		const stub = stubEmbedFn();
++		const stats = await reindexMemories(db, { embedFn: stub.fn });
++
++		expect(stats).toEqual({ total: 1, unchanged: 0, reembedded: 1, failed: 0 });
++		expect(stub.count()).toBe(1);
++		db.close();
++	});
++
++	it('counts a failure without aborting the pass, leaving the hash untouched', async () => {
++		const db = freshDb();
++		insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++		insertMemory(db, { ...baseMem, title: 'B', body: 'body b' });
++
++		const failFn = async (_text: string) => null;
++		const stats = await reindexMemories(db, { embedFn: failFn });
++
++		expect(stats).toEqual({ total: 2, unchanged: 0, reembedded: 0, failed: 2 });
++		const rows = db.prepare(`SELECT embed_input_hash FROM memories`).all() as { embed_input_hash: string | null }[];
++		expect(rows.every((r) => r.embed_input_hash === null)).toBe(true);
++		db.close();
++	});
++
++	it('force: true re-embeds every row even when hashes and vectors are current', async () => {
++		const db = freshDb();
++		const a = insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++		const b = insertMemory(db, { ...baseMem, title: 'B', body: 'body b' });
++
++		const seed = stubEmbedFn();
++		await embedMemory(db, a.id, seed.fn);
++		await embedMemory(db, b.id, seed.fn);
++
++		const stub = stubEmbedFn();
++		const stats = await reindexMemories(db, { force: true, embedFn: stub.fn });
++
++		expect(stats).toEqual({ total: 2, unchanged: 0, reembedded: 2, failed: 0 });
++		expect(stub.count()).toBe(2);
++		db.close();
++	});
++
++	it('limit caps rows processed, not total reported for the corpus', async () => {
++		const db = freshDb();
++		insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++		insertMemory(db, { ...baseMem, title: 'B', body: 'body b' });
++		insertMemory(db, { ...baseMem, title: 'C', body: 'body c' });
++
++		const stub = stubEmbedFn();
++		const stats = await reindexMemories(db, { limit: 2, embedFn: stub.fn });
++
++		expect(stats.total).toBe(3);
++		expect(stats.reembedded).toBe(2);
++		expect(stub.count()).toBe(2);
++		db.close();
++	});
++
++	it('invokes onProgress once per processed row', async () => {
++		const db = freshDb();
++		insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++		insertMemory(db, { ...baseMem, title: 'B', body: 'body b' });
++
++		const calls: Array<[number, number]> = [];
++		const stub = stubEmbedFn();
++		await reindexMemories(db, { embedFn: stub.fn, onProgress: (done, total) => calls.push([done, total]) });
++
++		expect(calls).toEqual([[1, 2], [2, 2]]);
++		db.close();
++	});
++
++	it('when the embedding model is not ready, warns and marks every row failed without deleting vectors', async () => {
++		const db = freshDb();
++		const a = insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++
++		const seed = stubEmbedFn();
++		await embedMemory(db, a.id, seed.fn);
++		const row = db.prepare(`SELECT rowid FROM memories WHERE id = ?`).get(a.id) as { rowid: number };
++		const before = db.prepare(`SELECT 1 FROM memories_vec WHERE rowid = ?`).get(row.rowid);
++		expect(before).toBeTruthy();
++
++		const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
++		const stub = stubEmbedFn();
++		const stats = await reindexMemories(db, {
++			embedFn: stub.fn,
++			ensureReadyFn: async () => false,
++		});
++
++		expect(stats).toEqual({ total: 1, unchanged: 0, reembedded: 0, failed: 1 });
++		expect(stub.count()).toBe(0);
++		expect(warnSpy).toHaveBeenCalled();
++		const after = db.prepare(`SELECT 1 FROM memories_vec WHERE rowid = ?`).get(row.rowid);
++		expect(after).toBeTruthy();
++		warnSpy.mockRestore();
++		db.close();
++	});
++
++	it('returns zeroed stats without touching anything when memories_vec is absent', async () => {
++		const db = freshDb();
++		insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++		db.exec(`DROP TABLE memories_vec`);
++
++		const stub = stubEmbedFn();
++		const stats = await reindexMemories(db, { embedFn: stub.fn });
++
++		expect(stats).toEqual({ total: 0, unchanged: 0, reembedded: 0, failed: 0 });
++		expect(stub.count()).toBe(0);
++		db.close();
++	});
++});
++
++describe('snapshotBeforeReembed', () => {
++	let tmpDir: string;
++
++	afterEach(() => {
++		if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
++	});
++
++	function fileDb() {
++		tmpDir = mkdtempSync(join(tmpdir(), 'nexus-reindex-'));
++		const dbPath = join(tmpDir, 'nexus.db');
++		const db = openDatabase(dbPath);
++		initializeSchema(db);
++		return { db, dbPath };
++	}
++
++	it('produces an openable DB whose memories row count matches the source', () => {
++		const { db, dbPath } = fileDb();
++		insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++		insertMemory(db, { ...baseMem, title: 'B', body: 'body b' });
++
++		const snapshotPath = snapshotBeforeRewarning: in the working copy of 'src/core/memory-reindex.ts', LF will be replaced by CRLF the next time Git touches it
+embed(db, dbPath);
++
++		const snapshot = new Database(snapshotPath, { readonly: true });
++		const { count } = snapshot.prepare(`SELECT COUNT(*) as count FROM memories`).get() as { count: number };
++		expect(count).toBe(2);
++		snapshot.close();
++		db.close();
++	});
++
++	it('throws when the target snapshot path already exists', () => {
++		vi.useFakeTimers();
++		try {
++			vi.setSystemTime(new Date('2026-08-21T12:00:00.000Z'));
++
++			const { db, dbPath } = fileDb();
++			insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++
++			const first = snapshotBeforeReembed(db, dbPath);
++			expect(() => snapshotBeforeReembed(db, dbPath)).toThrow();
++
++			// second call happened at the identical frozen timestamp, so it hit
++			// the same path as the first — confirms both calls agree on naming.
++			expect(first).toContain('2026-08-21');
++
++			db.close();
++		} finally {
++			vi.useRealTimers();
++		}
++	});
++
++	it('returns a path containing no colon', () => {
++		const { db, dbPath } = fileDb();
++		insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
++
++		const snapshotPath = snapshotBeforeReembed(db, dbPath);
++		const basename = snapshotPath.split(/[\\/]/).pop() as string;
++
++		expect(basename.includes(':')).toBe(false);
++		db.close();
++	});
++});
+diff --git a/src/core/memory-reindex.ts b/src/core/memory-reindex.ts
+new file mode 100644
+index 0000000..4cb91a0
+--- /dev/null
++++ b/src/core/memory-reindex.ts
+@@ -0,0 +1,120 @@
++/**
++ * Bulk re-embed sweep — recomputes embed_input_hash per memory and re-embeds
++ * only rows whose hash is stale or missing a memories_vec row. Sequential,
++ * per-row autocommit (D-013): never wraps the loop in one transaction, or a
++ * long write lock would block live recallByQuery for the pass's duration.
++ */
++
++import Database from 'better-sqlite3';
++import { existsSync } from 'node:fs';
++import { dirname, join, resolve } from 'node:path';
++import { embedMemory, embedInputHash, type EmbedInputRow } from './memories.js';
++import { ensureEmbeddingModelReady, generateEmbedding } from './embeddings.js';
++
++export interface MemoryReindexStats {
++	total: number;
++	unchanged: number; // hash matched AND a memories_vec row exists
++	reembedded: number;
++	failed: number; // embed model returned null; hash left untouched so the row retries
++}
++
++type ReindexRow = EmbedInputRow & { id: string; rowid: number; embed_input_hash: string | null };
++
++export async function reindexMemories(
++	db: Database.Database,
++	opts: {
++		force?: boolean;
++		limit?: number;
++		onProgress?: (done: number, total: number) => void;
++		embedFn?: (text: string) => Promise<Float32Array | null>;
++		ensureReadyFn?: () => Promise<boolean>;
++	} = {}
++): Promise<MemoryReindexStats> {
++	const embedFn = opts.embedFn ?? generateEmbedding;
++	const ensureReadyFn = opts.ensureReadyFn ?? ensureEmbeddingModelReady;
++
++	const stats: MemoryReindexStats = { total: 0, unchanged: 0, reembedded: 0, failed: 0 };
++
++	// memories_vec is a virtual table created only when the vec0 extension is
++	// available (see database.ts). If it's absent, there is nothing safe to
++	// touch — bail out with zeroed stats rather than reading/writing memories.
++	const vecTableExists = !!db
++		.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories_vec'`)
++		.get();
++	if (!vecTableExists) {
++		return stats;
++	}
++
++	const rows = db.prepare(`
++		SELECT rowid, id, title, body, project, memory_type, decay_class, embed_input_hash
++		FROM memories
++		ORDER BY rowid
++	`).all() as ReindexRow[];
++
++	// `total` is always the full corpus size, regardless of opts.limit — it's
++	// what "done" means for the whole sweep. `done`/opts.limit below cap how
++	// many rows THIS invocation processes, i.e. one batch of a resumable sweep.
++	stats.total = rows.length;
++
++	// Warm up the model once before the bulk pass — waits for cold load rather
++	// than flooding the loop with per-row failures while Ollama loads the model.
++	const ready = await ensureReadyFn();
++	if (!ready) {
++		console.warn('[reindexMemories] embedding model unavailable, skipping');
++		stats.failed = stats.total;
++		return stats;
++	}
++
++	let done = 0;
++	for (const row of rows) {
++		if (opts.limit !== undefined && done >= opts.limit) {
++			break;
++		}
++
++		const currentHash = embedInputHash(row);
++		const hasVector = !!db.prepare(`SELECT 1 FROM memories_vec WHERE rowid = ?`).get(row.rowid);
++
++		// A hash match alone is not proof of an indexed vector. force skips
++		// both checks entirely — an operator escape hatch to re-embed everything.
++		if (!opts.force && row.embed_input_hash === currentHash && hasVector) {
++			stats.unchanged++;
++		} else {
++			// Delete the stale vector before embedding, so an interrupted row is
++			// unambiguously stale rather than holding a vector that disagrees
++			// with a written hash.
++			db.prepare(`DELETE FROM memories_vec WHERE rowid = ?`).run(row.rowid);
++			if (await embedMemory(db, row.id, embedFn)) {
++				stats.reembedded++;
++			} else {
++				stats.failed++;
++			}
++		}
++
++		done++;
++		opts.onProgress?.(done, stats.total);
++	}
++
++	return stats;
++}
++
++/**
++ * Snapshots the DB via VACUUM INTO before a destructive re-embed pass (D-015).
++ * Refuses to overwrite an existing target — that would silently run a
++ * destructive pass with no rollback. Returns the absolute snapshot path.
++ */
++export function snapshotBeforeReembed(db: Database.Database, dbPath: string): string {
++	const dir = dirname(resolve(dbPath));
++	// toISOString() contains ':' and '.', both illegal in a Windows path and
++	// fatal to VACUUM INTO — replace them before composing the filename.
++	const stamp = new Date().toISOString().replace(/[:.]/g, '-');
++	const snapshotPath = join(dir, `nexus-${stamp}-pre-reembed.db`);
++
++	if (existsSync(snapshotPath)) {
++		throw new Error(`snapshotBeforeReembed: target already exists: ${snapshotPath}`);
++	}
++
++	const escaped = snapshotPath.replace(/\\/g, '/').replace(/'/g, "''");
++	db.exec(`VACUUM INTO '${escaped}'`);
++
++	return snapshotPath;
++}
+diff --git a/src/core/recall.test.ts b/src/core/recall.test.ts
+index a1a06bf..cba4316 100644
+--- a/src/core/recall.test.ts
++++ b/src/core/recall.test.ts
+@@ -3,6 +3,7 @@ import { openDatabase, initializeSchema } from './database.js';
+ import { insertMemory, embedMemory, type MemoryInput } from './memories.js';
+ import { recallMemories, recallByQuery, estTokensForTest } from './recall.js';
+ import * as embeddings from './embeddings.js';
++import * as searchModule from './search.js';
+ import * as gptTokenizer from 'gpt-tokenizer';
+ 
+ vi.mock('./embeddings.js', async () => {
+@@ -10,6 +11,14 @@ vi.mock('./embeddings.js', async () => {
+   return { ...actual, generateEmbedding: vi.fn().mockResolvedValue(null) };
+ });
+ 
++// Wrap real sanitizeFts5Query in a vi.fn so the D-014 regression test can
++// assert what raw text recallByQuery hands it — all other tests use the real
++// implementation transparently.
++vi.mock('./search.js', async () => {
++  const actual = await vi.importActual<typeof import('./search.js')>('./search.js');
++  return { ...actual, sanitizeFts5Query: vi.fn(actual.sanitizeFts5Query) };
++});
++
+ // This dev machine happens to run a real local-reranker HTTP daemon (see
+ // extraction_models.yaml, reranker.enabled: true), and DEFAULTS.reranker.enabled
+ // is now also true (task-012). Without this mock, every recallByQuery() call in
+@@ -353,6 +362,109 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
+   });
+ });
+ 
++// Two-component unit vector: index0 carries the query-alignment weight `a`
++// (cosine sim to the query, which is oneHot(0)), a second fixed index carries
++// the orthogonal remainder so the vector stays unit-length. This gives a
++// deterministic, strictly-ordered similarity ladder (unlike oneHot pairs,
++// which only ever produce sim 1 or 0) so the fused/hydrated candidate order
++// is knowable ahead of the assertion instead of merely "some permutation".
++function partialAligned(a: number): Float32Array {
++  const v = new Float32Array(1024);
++  v[0] = a;
++  v[777] = Math.sqrt(Math.max(0, 1 - a * a));
++  return v;
++}
++
++describe('recallByQuery reranker isolation (D-006)', () => {
++  it('reranker receives raw hydrated bodies only — never the buildEmbedInput context header, in fused order', async () => {
++    const db = freshDb();
++    // No FTS-matchable term in any body/title, and a query term absent from
++    // all of them, so the fused pool is vector-only and its order is fully
++    // determined by cosine similarity (no FTS tie-breaking to reason about).
++    const m1 = add(db, { title: 'Recipe Title', body: 'body one about baking bread' });
++    const m2 = add(db, { title: 'Repair Title', body: 'body two about fixing engines' });
++    const m3 = add(db, { title: 'Weather Title', body: 'body three about rainstorms' });
++
++    await embedMemory(db, m1.id, async () => partialAligned(1.0));
++    await embedMemory(db, m2.id, async () => partialAligned(0.7));
++    await embedMemory(db, m3.id, async () => partialAligned(0.4));
++    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(partialAligned(1.0));
++
++    const capturedDocs: string[] = [];
++    const spyRerank = vi.fn(async (_q: string, documents: string[]) => {
++      capturedDocs.push(...documents);
++      return documents.map((_, index) => ({ index, score: 0.8 }));
++    });
++
++    await recallByQuery(db, {
++      project: 'projA',
++      query: 'zzz_no_match_anywhere',
++      rerankFn: spyRerank,
++      minSimilarity: 0,
++    });
++
++    expect(spyRerank).toHaveBeenCalledOnce();
++    // Exact array, in cosine-similarity order (m1 > m2 > m3) — a header-free
++    // but reordered or re-derived array is still a contract break.
++    expect(capturedDocs).toEqual([
++      'body one about baking bread',
++      'body two about fixing engines',
++      'body three about rainstorms',
++    ]);
++    for (const doc of capturedDocs) {
++      expect(doc.startsWith('project: ')).toBe(false);
++      expect(doc.startsWith('type: ')).toBe(false);
++      expect(doc.includes('\n\n')).toBe(false);
++      expect(doc).not.toContain('Recipe Title');
++      expect(doc).not.toContain('Repair Title');
++      expect(doc).not.toContain('Weather Title');
++    }
++    db.close();
++  });
++});
++
++describe('recallByQuery raw query passthrough (D-014)', () => {
++  // Contextual retrieval contextualizes DOCUMENTS, not queries: the header exists
++  // to restore context a document lost when chunked; a user query never had
++  // context stripped, and project scoping is already enforced in SQL by
++  // scopeClause — duplicating it into the query vector would bias similarity on
++  // top of a filter that already guarantees it.
++  it('embeds the exact query text — no project prefix, no header delimiter, no truncation', async () => {
++    const db = freshDb();
++    add(db, { title: 'Tabs rule', body: 'always use tabs for indentation', project: 'projA' });
++
++    const query = 'find memories about indentation conventions';
++    vi.mocked(embeddings.generateEmbedding).mockClear();
++    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(null);
++
++    await recallByQuery(db, { project: 'projA', query, rerankFn: async () => null });
++
++    expect(embeddings.generateEmbedding).toHaveBeenCalledWith(query);
++    const calledWith = vi.mocked(embeddings.generateEmbedding).mock.calls.at(-1)?.[0] as string;
++    expect(calledWith).toBe(query); // byte-for-byte, not just semantically similar
++    expect(calledWith.startsWith('project: ')).toBe(false);
++    expect(calledWith.includes('\n\n')).toBe(false);
++    expect(calledWith.length).toBe(query.length); // no truncation for a normal-length query
++    db.close();
++  });
++
++  it('passes the raw query text (only FTS5 sanitization) into the memories_fts MATCH clause', async () => {
++    const db = freshDb();
++    add(db, { title: 'Tabs rule', body: 'always use tabs for indentation', project: 'projA' });
++
++    const query = 'tabs';
++    vi.mocked(searchModule.sanitizeFts5Query).mockClear();
++
++    await recallByQuery(db, { project: 'projA', query, rerankFn: async () => null });
++
++    // recall.ts binds `@q` in `memories_fts MATCH @q` to sanitizeFts5Query(opts.query)
++    // directly — asserting the raw arg it receives rules out any project/title
++    // prefix or delimiter being spliced in before the FTS query is built.
++    expect(searchModule.sanitizeFts5Query).toHaveBeenCalledWith(query);
++    db.close();
++  });
++});
++
+ describe('recallByQuery reranking', () => {
+   // These tests drive the vector-KNN path directly (via embedMemory + a mocked
+   // query embedding) so the rerank floor can be exercised without a real
+diff --git a/src/core/search.test.ts b/src/core/search.test.ts
+index 90e0b1d..357f0ff 100644
+--- a/src/core/search.test.ts
++++ b/src/core/search.test.ts
+@@ -126,6 +126,64 @@ describe('searchMemories', () => {
+ 		expect(results[0].memory.title).toBe('A')
+ 		db.close()
+ 	})
++
++	// ── D-009 regression — snippet(memories_fts, 1, ...) still resolves to `body` ──
++	//
++	// Migration 19 appended a 4th `context` column (project/type/decay header,
++	// see CTX_SQL in database.ts) to memories_fts. snippet()'s column index is
++	// positional: title=0, body=1, tags=2, context=3. If `context` were ever
++	// inserted anywhere but last, index 1 would silently stop meaning `body` and
++	// searchMemories/hybridSearchMemories snippets would start rendering the
++	// "project: ... | type: ... | decay: ..." header to end users instead of
++	// matched body text.
++	it('regression (D-009): snippet always draws from body, even when the match is only in the context header', () => {
++		const db = freshDb()
++		insertMemory(db, {
++			...memBase,
++			project: 'zzz-only-in-context-header',
++			title: 'Snippet Regression Title',
++			body: 'the quokka guards the bridge at dawn',
++			memory_type: 'convention',
++		})
++		insertMemory(db, {
++			...memBase,
++			title: 'Unrelated',
++			body: 'delta epsilon zeta omega',
++			memory_type: 'convention',
++		})
++
++		// Body-term match: snippet must contain body text.
++		const bodyHit = searchMemories(db, 'quokka')
++		expect(bodyHit).toHaveLength(1)
++		expect(bodyHit[0].snippet).toContain('quokka')
++		expect(bodyHit[0].snippet).not.toContain('type: ')
++		expect(bodyHit[0].snippet).not.toContain('decay: ')
++
++		// Context-only term (the project slug, which never appears in title/body):
++		// MUST still MATCH — proving `context` is indexed — but its snippet must
++		// still be drawn from body, never from the header.
++		const contextHit = searchMemories(db, 'zzz-only-in-context-header')
++		expect(contextHit).toHaveLength(1)
++		expect(contextHit[0].memory.title).toBe('Snippet Regression Title')
++		expect(contextHit[0].snippet).toContain('quokka')
++		expect(contextHit[0].snippet).not.toContain('type: ')
++		expect(contextHit[0].snippet).not.toContain('decay: ')
++		expect(contextHit[0].snippet).not.toContain('zzz-only-in-context-header')
++
++		db.close()
++	})
++
++	it('deleting a memory removes it from memories_fts (contentful DELETE idiom, migration 19)', () => {
++		const db = freshDb()
++		const { id } = insertMemory(db, { ...memBase, title: 'Doomed', body: 'zylotrope only appears here', memory_type: 'convention' })
++
++		expect(searchMemories(db, 'zylotrope')).toHaveLength(1)
++
++		db.prepare(`DELETE FROM memories WHERE id = ?`).run(id)
++
++		expect(searchMemories(db, 'zylotrope')).toEqual([])
++		db.close()
++	})
+ })
+ 
+ // ── hybridSearchMemories ──────────────────────────────────────────────────────

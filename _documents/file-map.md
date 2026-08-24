@@ -6,7 +6,7 @@ Maintained via the `update-file-map` skill.
 ## Entry points
 
 | File | Role |
-|------|------|
+| --- | --- |
 | `src/mcp/server.ts` | MCP server — 20 tools exposed over stdio transport (knowledge, recall, search, project/session management); see NOTE-002 for the full tool audit |
 | `src/web/server.ts` | Express REST API server, port 3210; serves built dashboard from dist-frontend/ |
 | `src/cli/index.ts` | CLI entry point — index, search, context, list, health, stats, sessions, watch, backfill, prune-narration, migrate-projects |
@@ -15,7 +15,7 @@ Maintained via the `update-file-map` skill.
 ## Key files
 
 | File | Role |
-|------|------|
+| --- | --- |
 | `src/core/database.ts` | SQLite init, migrations, schema_version management |
 | `src/core/recall.ts` | Memory retrieval — bulk decay-ranked recall (recallMemories, for MCP/web) + prompt-driven semantic recall (recallByQuery) |
 | `src/core/embeddings.ts` | Embedding generation via Ollama mxbai-embed-large |
@@ -42,6 +42,7 @@ Maintained via the `update-file-map` skill.
 | `src/core/claims-sweep.ts` | Resumable claim-decomposition sweep core (`decomposeMemoriesToClaims`), mirrors `distill.ts`'s cursor/chunk pattern against `claims_extracted_at` |
 | `src/core/memory-dedup-confirm.ts` | `confirmMemoryDuplicate` — claim-level confirmation gate for memory-level dedup/distill decisions; lazily decomposes+persists claims only for actual dedup candidates (ADR-20260820230137-dc) |
 | `src/capture/claim-extract.ts` | `extractClaimsForMemory` — extract-then-verify claim decomposition of one memory (identifier-coverage retry loop), model-agnostic `callFn` |
+| `src/core/memory-reindex.ts` | Bulk re-embed of existing memories against `buildEmbedInput`'s contextual header+body composition, backing the CLI-only `nexus reindex-memories` subcommand; hash-skips rows whose composed embed input hasn't changed (FEAT-20260805151847-3d, ADR-20260824092651-1e, DDR-20260824092725-9e) |
 | `extraction_models.yaml` | Runtime config: embedding model, extraction model, recall budget, capture thresholds |
 | `package.json` | Project manifest, scripts, dependencies |
 | `scripts/review-distill.mjs` | Read-only reviewer for `nexus_distill` output — shows each merged memory next to the originals it superseded, via `memories.superseded_by`. Run with `npm run review-distill -- <project-slug> [limit]`. |
@@ -53,11 +54,15 @@ Maintained via the `update-file-map` skill.
 | `scripts/audit-merges.mjs` | Post-sweep verification on two independent signals: **identifier loss** (code-like tokens in the superseded originals missing from the merge) and **coverage** (cosine of the merge against each folded source, read straight from `memories_vec` — a low minimum means a source was ignored, which identifier-matching cannot detect for prose-only sources). `--strict`, `--all`, `--db <snapshot>` for before/after, `--out <json>` writes flagged merges plus their originals' full text for later agent review. Read-only, safe during a live sweep. |
 | `scripts/purge-origin.mjs` | Retroactively deletes memories captured from excluded-origin sessions, reusing `classifyOrigin` so live and historical rules cannot drift. Resolves `source_session_id` → transcript under `~/.claude/projects`. Fails CLOSED: a memory whose transcript is gone is reported and KEPT. Dry-run by default; `VACUUM INTO` snapshot before `--apply`. |
 | `scripts/rollback-distill.mjs` | Undoes a distill sweep: restores folded originals (`superseded_by` → NULL), deletes the merges, clears `distilled_at`. Identifies merges by their `'refines'` links and aborts if any candidate has a `source_session_id` (i.e. is not distill output). Dry-run by default; `VACUUM INTO` snapshot before `--apply`. |
+| `scripts/recall-eval.mjs` | Ship-gate eval harness for retrieval changes (FEAT-20260805151847-ae) — runs a labeled query corpus against `embedding`/`fts`/`both` (RRF-fused) recall conditions and reports recall@5, recall@10, mrr per condition/label; supports `--self-test`, `--db <path>`, `--label <name>`. Results recorded to `scripts/recall-eval-results.json`; see `.flow/tdd/retrieval-recall-indexing-20260821-1419/eval-verdict.md` for the cited numbers and final ship decision. |
+| `scripts/recall-eval-corpus.jsonl` | Hand-labeled eval corpus for `recall-eval.mjs` (50 rows, project/global/context-discriminating strata), each row's `relevant` ids validated against a live `nexus.db` snapshot before use. |
+| `scripts/draft-eval-corpus.mjs` | Drafts candidate eval-corpus rows (query + relevant-id suggestions) for hand-verification before appending to `scripts/recall-eval-corpus.jsonl`. |
+| `scripts/recall-eval-results.json` | Recorded output of `recall-eval.mjs` runs (baseline vs feat-ae, by label and condition) — the source data behind the eval-verdict delta tables. |
 
 ## Key folders
 
 | Folder | Role |
-|--------|------|
+| --- | --- |
 | `src/capture/` | All capture-side modules: transcript reading, extraction, reflector, export, prompt-runner |
 | `src/core/` | Shared core: database, embeddings, recall, decay, consolidation, config, types, links |
 | `src/mcp/` | MCP server and tool implementations |

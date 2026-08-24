@@ -1,6 +1,6 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { openDatabase, initializeSchema } from '../core/database.js';
+import { openDatabase, initializeSchema, getDbPath } from '../core/database.js';
 import { runFullIndex } from '../indexer/indexer.js';
 import { hybridSearch, hybridSearchMemories, listAtoms, getDiagnostics, getStats, fetchContext, fetchMemoryContext, listSessions } from '../core/search.js';
 import { startWatcher } from '../indexer/watcher.js';
@@ -9,6 +9,8 @@ import { deleteMemory } from '../core/memories.js';
 import { selectNarrationMemories } from '../capture/prune.js';
 import { exportAll } from '../capture/export.js';
 import { migrateProjects } from '../capture/project-migrate.js';
+import { reindexMemories, snapshotBeforeReembed } from '../core/memory-reindex.js';
+import { embedInputHash } from '../core/memories.js';
 const program = new Command();
 program
     .name('nexus')
@@ -363,6 +365,82 @@ program
     }
     console.log(chalk.green(`\nMerged: ${report.memoriesUpdated} memories, ${report.atomsUpdated} atoms, ${report.sessionsUpdated} sessions.`));
     console.log(`Deduplicated ${report.merged} near-identical memory pair(s) created by the merge.`);
+    db.close();
+});
+// ── nexus reindex-memories ───────────────────────────────────────────
+program
+    .command('reindex-memories')
+    .description('Bulk re-embed memories whose embed_input_hash is stale or missing a vector (D-007). CLI-only, no MCP tool (D-013).')
+    .option('--force', 'Re-embed every row regardless of hash/vector state')
+    .option('-l, --limit <n>', 'Cap rows processed this run (resumable; total always reflects the full corpus)')
+    .option('--no-snapshot', 'Skip the pre-embed VACUUM INTO snapshot — removes the only rollback path (D-018)')
+    .option('--dry-run', 'No snapshot, no model calls — report {total, unchanged, stale} by hashing rows only')
+    .action(async (opts) => {
+    const db = openDatabase();
+    initializeSchema(db);
+    let limit;
+    if (opts.limit !== undefined) {
+        limit = parseInt(opts.limit, 10);
+        if (!Number.isFinite(limit) || limit <= 0) {
+            console.error(chalk.red(`Invalid --limit "${opts.limit}" — must be a positive integer.`));
+            db.close();
+            process.exitCode = 1;
+            return;
+        }
+    }
+    if (opts.dryRun) {
+        // Mirrors reindexMemories' own staleness definition: a hash match alone
+        // is not proof of an indexed vector, so this also checks memories_vec
+        // (rather than a hash-only approximation that could undercount stale rows).
+        const rows = db.prepare(`
+        SELECT rowid, id, title, body, project, memory_type, decay_class, embed_input_hash
+        FROM memories
+      `).all();
+        let unchanged = 0;
+        for (const row of rows) {
+            const hasVector = !!db.prepare(`SELECT 1 FROM memories_vec WHERE rowid = ?`).get(row.rowid);
+            if (row.embed_input_hash === embedInputHash(row) && hasVector)
+                unchanged++;
+        }
+        const stale = rows.length - unchanged;
+        console.log(chalk.blue('Dry-run — no snapshot, no model calls:'));
+        console.log(`  Total:     ${chalk.bold(rows.length)}`);
+        console.log(`  Unchanged: ${chalk.dim(unchanged)}`);
+        console.log(`  Stale:     ${chalk.bold(stale)}`);
+        db.close();
+        return;
+    }
+    if (opts.snapshot === false) {
+        console.log(chalk.red.bold('WARNING: --no-snapshot skips the pre-embed backup. This removes the only rollback path for this run.'));
+    }
+    else {
+        try {
+            const snapshotPath = snapshotBeforeReembed(db, getDbPath());
+            console.log(chalk.green(`Snapshot written: ${snapshotPath}`));
+        }
+        catch (err) {
+            console.error(chalk.red(`Snapshot failed, aborting before any embed calls: ${err.message}`));
+            db.close();
+            process.exitCode = 1;
+            return;
+        }
+    }
+    console.log(chalk.blue('Re-embedding memories...'));
+    const stats = await reindexMemories(db, {
+        force: !!opts.force,
+        limit,
+        onProgress: (done, total) => {
+            process.stdout.write(`\r  ${done}/${total}`);
+        },
+    });
+    process.stdout.write('\n');
+    console.log(chalk.green('Reindex complete:'));
+    console.log(`  Total:      ${chalk.bold(stats.total)}`);
+    console.log(`  Unchanged:  ${chalk.dim(stats.unchanged)}`);
+    console.log(`  Reembedded: ${chalk.bold(stats.reembedded)}`);
+    console.log(`  Failed:     ${stats.failed > 0 ? chalk.red(stats.failed) : chalk.dim('0')}`);
+    if (stats.failed > 0)
+        process.exitCode = 1;
     db.close();
 });
 program.parse();

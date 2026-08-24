@@ -23,6 +23,33 @@ export interface MemoryInput {
 }
 /** Content-addressed id — identical (type, body) collapses to one row. */
 export declare function computeMemoryId(memory_type: string, body: string): string;
+/** Row shape needed to compose embed input. Fully decoupled from content_hash (D-003). */
+export type EmbedInputRow = {
+    title: string;
+    body: string;
+    project: string | null;
+    memory_type: string;
+    decay_class: string;
+};
+/**
+ * Single composition point for the text handed to the embedding model.
+ * Prepends contextHeader(row) (truncated to HEADER_MAX_CHARS) to the
+ * title+body doc (truncated to BODY_MAX_CHARS). Inverting embedInputHash's
+ * stability under project/type/decay changes is the intentional migration
+ * trigger for the corpus re-embed (D-018).
+ */
+export declare function buildEmbedInput(row: EmbedInputRow): string;
+/**
+ * Fixed header template (D-010): `project: <project> | type: <memory_type> | decay: <decay_class>`.
+ * Pure function, never persisted to memories.body. When row.project is NULL the
+ * entire `project: ...` segment plus its trailing " | " delimiter is omitted — never
+ * emit the literal string "null", which would inject a null token into every global
+ * memory's index. Migration 19's CTX_SQL must emit a byte-identical string (D-010).
+ * Wired into buildEmbedInput above, which prepends this header to the title+body doc.
+ */
+export declare function contextHeader(row: EmbedInputRow): string;
+/** sha256 hex of buildEmbedInput(row) — over the composed string, never per-field. */
+export declare function embedInputHash(row: EmbedInputRow): string;
 /**
  * Serialize a vector for a sqlite-vec BLOB column. better-sqlite3 will not bind
  * a Float32Array directly — it must be handed the raw bytes as a Buffer.

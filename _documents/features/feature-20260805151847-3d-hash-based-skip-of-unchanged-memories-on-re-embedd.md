@@ -1,9 +1,9 @@
 ---
 id: FEAT-20260805151847-3d
 title: Hash-based skip of unchanged memories on re-embedding/reindex passes
-status: planned
+status: implemented
 date: 2026-08-05
-links: ["../../LLM_Workflow_Optimization/_documents/proposals/retrieval-rag/PROP-20260803-210119-sha256-semantic-cache-incremental-rebuild.md"]
+links: ["../../LLM_Workflow_Optimization/_documents/proposals/retrieval-rag/PROP-20260803-210119-sha256-semantic-cache-incremental-rebuild.md", "ADR-20260824092651-1e", "DDR-20260824092725-9e"]
 tags: ["performance", "embeddings"]
 ---
 
