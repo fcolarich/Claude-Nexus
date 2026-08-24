@@ -1,0 +1,73 @@
+{
+  "issues_found": 8,
+  "design_revised": false,
+  "quality_score": 0.70,
+  "issues": [
+    {
+      "category": "internal_conflict",
+      "severity": "blocker",
+      "description": "The cross-bucket priority section (Sequencing Recommendation, lines 513–514) states 'no content-safety filter exists anywhere on the capture path today. Letting sessions run without it means any pasted secret or credential that reaches transcript is at risk of permanent persistence.' This directly contradicts FEAT-001's own section and Fit Check table, both of which mark FEAT-001 as DONE with 'two gates wired into src/capture/reflector.ts:168-189.' The wave-1 rationale presents an active safety gap that has already been closed, which would cause a reader to mis-prioritize already-completed work."
+    },
+    {
+      "category": "internal_conflict",
+      "severity": "blocker",
+      "description": "The Sequencing Recommendation's Capture/Extraction Tuning bucket lists FEAT-20260730150641-ad (step 3) and FEAT-20260730150650-7f (step 4) as active sequencing steps without the [DONE] caveat used in their own feature sections. A reader following the sequencing section in isolation would treat these as pending work. The same problem appears in Memory Lifecycle & Governance step 1 (FEAT-20260730150659-74) and Capture Identity & Guardrails step 1 (FEAT-001) — all four are DONE but appear as actionable steps in the sequencing list."
+    },
+    {
+      "category": "scope_gap",
+      "severity": "warning",
+      "description": "intake.json lists 'Build Status (verified against source)' as a required section. The document has no section with that heading. Status information is distributed across inline [DONE]/[PARTIAL] callouts and the Fit Check table, but there is no dedicated, scannable Build Status section. A downstream reader looking for the section by name will not find it."
+    },
+    {
+      "category": "scope_gap",
+      "severity": "warning",
+      "description": "intake.json requires 'fold in current (2026) external research on LLM agent memory architecture via targeted web sources.' The Pending / Follow-up section explicitly acknowledges that 'Designing Agentic Memory in 2026' (thenuancedperspective.substack.com) — the named 2026 source — could not be retrieved and was not reviewed. This scope input is partially unmet and acknowledged as a TODO rather than completed work."
+    },
+    {
+      "category": "unsupported_claim",
+      "severity": "warning",
+      "description": "The New Candidates section asserts that the SQLite reliability trio proposals describe patterns 'not currently applied in Nexus' (WAL + busy_timeout + retry, exit-hook checkpoint-and-close, corruption self-heal). No [source-3.md] citation or code-read evidence supports this claim. The document verified many other 'not done' assertions with direct code citations; this one is asserted without verification against database.ts or any initialization path."
+    },
+    {
+      "category": "scope_gap",
+      "severity": "warning",
+      "description": "intake.json goal (1) is 'verify and mark actual build status per feature against real code (not just doc verdicts).' The Pending / Follow-up section (line 530) explicitly leaves the reconciliation of the features.md count (21 planned, 18 implemented) against this plan's 26-feature list as an unresolved TODO. The plan acknowledges it cannot confirm which of the 18 already-implemented entries in features.md overlap with the 4 DONE features it identified — meaning the status audit is incomplete."
+    },
+    {
+      "category": "internal_conflict",
+      "severity": "nit",
+      "description": "The Overview bucket summary table (lines 19–27) assigns 10 features to 'Retrieval & Recall' and 5 to 'Capture/Extraction Tuning (vcc_compact).' Counting the Fit Check table: Retrieval & Recall has 10 entries (FEAT-3d, FEAT-ae, FEAT-8e, FEAT-4c, FEAT-002, FEAT-81, FEAT-68, FEAT-77, FEAT-d1, FEAT-bd) — consistent. But the bucket label in the Overview is 'Capture/Extraction Tuning (vcc_compact)' with 5 features, while the section heading drops '(vcc_compact)' for FEAT-2d, FEAT-cf, FEAT-ad, FEAT-7f, FEAT-3e — minor but creates cross-reference friction."
+    },
+    {
+      "category": "missing_perspective",
+      "severity": "nit",
+      "description": "The sequencing recommendation gives ordering across 24 active features but provides no effort sizing aggregation or wave-level scope estimate. Individual feature sections note 'low effort,' 'single-file change,' etc., but the cross-bucket priority section does not summarize which wave is achievable in what timeframe, leaving the plan without actionable scope boundaries for execution planning."
+    }
+  ],
+  "recommendations": [
+    "Fix the cross-bucket priority wave-1 rationale to remove the FEAT-001 'no content-safety filter exists' language — that gap is closed. Replace with a note that FEAT-001 is already DONE and wave-1 for Capture Identity & Guardrails begins at FEAT-003.",
+    "In the Sequencing Recommendation, mark each DONE feature explicitly (e.g., append '— DONE, skip' or remove from the active step list) so the sequencing section is consistent with the Fit Check verdicts and can be read in isolation without contradiction.",
+    "Add a 'Build Status' section heading (even if it just points to the Fit Check table and inline [DONE]/[PARTIAL] callouts) to satisfy the intake.json required_sections contract.",
+    "Add a [source-3.md]-style citation or a brief code read verification for the SQLite reliability trio 'not currently applied in Nexus' assertion — specifically check src/core/database.ts for WAL mode, busy_timeout, and close-on-exit handling.",
+    "Convert the features.md count reconciliation from a TODO to a completed table entry, or explicitly mark it as out-of-scope for this pass with a rationale — leaving it as an open TODO in a plan that claims to have verified build status undercuts goal (1) of the intake.",
+    "Add a note in Pending / Follow-up that the 2026 Substack research source was unreachable, and flag it as a gap in the external-research requirement from intake.json, not merely a future-review item."
+  ],
+  "needs_decision": [
+    {
+      "id": "build-status-section",
+      "header": "Status Section",
+      "question": "The document distributes build status across inline [DONE] callouts and the Fit Check table rather than a dedicated 'Build Status (verified against source)' section. An alternative is to add a dedicated section with a summary table that is the single source of truth for status. Which do you prefer?",
+      "options": [
+        {
+          "label": "Keep distributed",
+          "description": "Leave status in inline callouts and Fit Check table; add only a heading alias that points to the Fit Check table to satisfy the required_sections contract."
+        },
+        {
+          "label": "Add dedicated section",
+          "description": "Add a standalone 'Build Status' section with a compact status-only table (feature ID, title, status, verification cite) as the single scannable status view."
+        }
+      ],
+      "default": "Keep distributed"
+    }
+  ]
+}

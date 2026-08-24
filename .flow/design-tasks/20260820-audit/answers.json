@@ -1,0 +1,40 @@
+{
+  "answers": [
+    {
+      "question_id": "q-001",
+      "question": "What notation should mark verified-DONE features — inline badge, status column, or separate block?",
+      "answer": "Add a Status column (DONE / PARTIAL / NOT DONE) to the Fit Check table AND an inline [DONE]/[PARTIAL] badge next to each per-bucket feature heading that has shipped.",
+      "source": "user"
+    },
+    {
+      "question_id": "q-002",
+      "question": "FEAT-3d is partially implemented (content_hash exists and gates atoms, not memories). Mark PARTIAL? Does the memories-table gap block the FEAT-ae prerequisite?",
+      "answer": "Yes — mark FEAT-20260805151847-3d as [PARTIAL], distinct from DONE and NOT DONE. The existing document already states FEAT-3d must land 'before or alongside FEAT-ae's corpus reindex step' to avoid re-embedding unchanged memories at full cost. Since the hash-gate only covers the atoms path today and FEAT-ae's context-header prepend targets the memories table, the PARTIAL status means that prerequisite is NOT yet satisfied for memories — note this explicitly in FEAT-ae's prerequisite line so it isn't mistaken for already-met.",
+      "source": "research"
+    },
+    {
+      "question_id": "q-003",
+      "question": "Which of the six named memory-knowledge-management proposals (confidence decay, six learning types, autoDream, pi-hindsight, pi-observational-memory, gedpi) are genuinely new candidates?",
+      "answer": "None of the six are new candidates. Direct inspection of each proposal file's frontmatter shows five are already status:implemented with artifact_path pointing at existing shipped Nexus work: confidence decay model (PROP-20260803-210038) -> feature-011 time-based decay; six learning types taxonomy (PROP-20260803-210034) -> DDR-001 memory_type enum; autoDream consolidation agent (PROP-20260803-210036) -> nexus_consolidate/nexus_distill (ADR-017/018/019); pi-hindsight (PROP-20260803-210030) -> feature-008 budgeted dual-bank recall; pi-observational-memory (PROP-20260803-210033) -> confidence decay + Haiku background extraction (partially adopted, decay covers the compaction use case). The sixth, gedpi .ged/ durable state schema (PROP-20260803-210031), is status:deferred but is a Flow/flow.yaml checkpoint-artifact convention (PROJECT.md/ARCHITECTURE.md/work/<id>/ scaffolding for long-running Flows) — out of scope for claude-nexus's memory layer specifically, it belongs to the flow-toolkit domain instead.\n\nSeparately, a broader sweep of the full memory-knowledge-management and retrieval-rag proposal domains (against features.md's existing links) surfaced three genuinely new, in-scope candidates not yet tracked as any FEAT-0xx: (1) SQLite reliability trio for better-sqlite3 usage — WAL + busy_timeout + app-level retry instead of exclusive locks (PROP-20260818-125826, Adopt), exit-hook checkpoint-and-close all live DBs (PROP-20260818-125828, Adopt), and corruption self-heal: rename corrupt DB and start fresh (PROP-20260818-125829, Adapt); (2) FTS5 search-quality pair for nexus_search — RRF merge of porter-stem + trigram FTS5 tables for typo/fuzzy tolerance (PROP-20260818-125830, Adapt) and title-weighted BM25 (5x) + proximity rerank + fuzzy pre-correction (PROP-20260818-125831, Adapt); (3) provenance/traceability metadata fields per context node (PROP-20260818-210621, PROP-20260818-210622, both Adapt) — could extend the memories table's existing source-tracking with structured provenance beyond the current single source field.",
+      "source": "research"
+    },
+    {
+      "question_id": "q-004",
+      "question": "How should the doc handle the unreachable Substack source?",
+      "answer": "Cite as unreviewed: list the title 'Designing Agentic Memory in 2026' (thenuancedperspective.substack.com) with a one-line note that the article body could not be retrieved in this pass and it has not been reviewed for additional candidates.",
+      "source": "user"
+    },
+    {
+      "question_id": "q-005",
+      "question": "Are RAPTOR/Memwalker tree-based hierarchical memory and Ebbinghaus-curve pruning (MemoryBank/SAGE) in scope given Nexus's flat-SQLite constraints?",
+      "answer": "Both should be noted as out-of-architecture, not adopted. Nexus already has an Ebbinghaus-equivalent: FEAT-011 time-based confidence decay per decay_class (shipped, per source-3/DDR references) covers the same forgetting-curve goal without adopting external tooling. Tree-based hierarchical memory (RAPTOR/Memwalker) would require a structural/graph-like index, which duplicates the already-DEFERRED FEAT-004 (structural/graph memory) — its own DEFER rationale (flat SQLite + typed fields already match project philosophy; revisit only on a concrete retrieval-quality failure the flat schema can't address) applies equally here. Record both as considered-and-excluded in the new External Proposals section rather than silently omitting them.",
+      "source": "research"
+    },
+    {
+      "question_id": "q-006",
+      "question": "For the 4 features verified DONE, should their per-bucket entries be retained inline, collapsed, or removed?",
+      "answer": "Keep the descriptive content in place and badge the heading [DONE]; add a one-line note that the implementation steps below are historical (already executed) rather than pending.",
+      "source": "user"
+    }
+  ]
+}

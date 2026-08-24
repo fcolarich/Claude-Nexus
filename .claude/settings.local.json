@@ -23,7 +23,8 @@
       "PowerShell(git -C C:\\\\Fran\\\\claude-nexus status --short src/mcp/server.ts)",
       "PowerShell(git branch -d feature/promotion-classification)",
       "mcp__plugin_claude-nexus_claude-nexus__nexus_promotions",
-      "PowerShell(\"utc now: \" + \\(Get-Date\\).ToUniversalTime\\(\\).ToString\\('yyyy-MM-dd HH:mm:ss'\\); \"local now: \" + \\(Get-Date\\).ToString\\('yyyy-MM-dd HH:mm:ss'\\))"
+      "PowerShell(\"utc now: \" + \\(Get-Date\\).ToUniversalTime\\(\\).ToString\\('yyyy-MM-dd HH:mm:ss'\\); \"local now: \" + \\(Get-Date\\).ToString\\('yyyy-MM-dd HH:mm:ss'\\))",
+      "Bash(git reset *)"
     ]
   }
 }

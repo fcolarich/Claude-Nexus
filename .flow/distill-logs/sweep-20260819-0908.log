@@ -1,0 +1,10 @@
+clearing stale lock from pid 29200
+merge model: configured extraction model (extraction_models.yaml)
+[distill] unusable merge response for cluster of 2: no JSON object in 784 chars | first 200: I understand the context. I'm ready to help with this project. I have: - **Available agents**: claude, Explore, general-purpose, Plan, statusline-setup - **Available skills**: update-config, keybindi
+[distill] unusable merge response for cluster of 2: no JSON object in 1747 chars | first 200: These two memories address entirely unrelated topicsΓÇödatabase tooling quirks vs. educational knowledge mappingΓÇöand consolidating them would create a nonsensical entry. I'll output them separately as p
+[distill] unusable merge response for cluster of 2: no JSON object in 845 chars | first 200: I see the system context and your memory entries, which document important patterns for Unity performance optimization and memory management. However, I don't see a specific task or question in your m
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: Reached maximum number of turns (1)
+[distill] unusable merge response for cluster of 2: empty response (backend down or timed out)
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: Reached maximum number of turns (1)
+[distill] unusable merge response for cluster of 2: empty response (backend down or timed out)
+[distill] unusable merge response for cluster of 3: no JSON object in 872 chars | first 200: I can see your project context and the system instructions for consolidating memories. However, I don't see an explicit request to consolidate specific memories right nowΓÇöI only see the context being 

@@ -1,0 +1,2 @@
+merge model: gemma3:12b
+[00:31:02] waiting for gemma3:12b: no reply within 60s (380 MiB VRAM free) ΓÇö retrying every 300s

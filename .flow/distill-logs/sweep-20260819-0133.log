@@ -1,0 +1,21 @@
+merge model: configured extraction model (extraction_models.yaml)
+[distill] unusable merge response for cluster of 2: no JSON object in 537 chars | first 200: I'm ready to help! I have access to: - **Agents** for multi-step tasks (Explore, Plan, claude-code-guide, general-purpose, etc.) - **Skills** for specialized workflows (code-review, update-config, ve
+[distill] unusable merge response for cluster of 2: no JSON object in 796 chars | first 200: I need to flag an issue: **these two memories don't overlap.** Memory [1] is about `nexus_distill` system bugs and workarounds (technical troubleshooting), while Memory [2] is about knowledge represen
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): agent-sdk call exceeded 120000ms
+[distill] unusable merge response for cluster of 3: empty response (backend down or timed out)
+[distill] unusable merge response for cluster of 2: no JSON object in 475 chars | first 200: I'm ready to consolidate memories, but I don't see the memories you'd like me to merge in your message. Please provide the memories you'd like me to consolidate—either: - Copy them directly into the
+[distill] unusable merge response for cluster of 2: no JSON object in 438 chars | first 200: I've loaded your system context, available tools, agents, and skills. I can see: - **Your project memory** on `nexus_distill` pagination/merging issues and hangs - **Skills available** including `ext
+[distill] unusable merge response for cluster of 2: no JSON object in 574 chars | first 200: I'm ready to consolidate memories into a single JSON object, but I need the actual memories to merge. You've provided: - The JSON output format I should use - Conventions for inclusion criteria (ite
+[distill] unusable merge response for cluster of 2: no JSON object in 743 chars | first 200: I'm ready to help. I've noted: 1. **Available tools & agents** — I can use specialized agents (Explore, Plan, general-purpose, code-guide, etc.) for complex tasks, with deferred tools available via T
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: You've hit your session limit · resets 6:30am (Europe/Madrid)
+[distill] unusable merge response for cluster of 2: empty response (backend down or timed out)
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: You've hit your session limit · resets 6:30am (Europe/Madrid)
+[distill] unusable merge response for cluster of 2: empty response (backend down or timed out)
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: You've hit your session limit · resets 6:30am (Europe/Madrid)
+[distill] unusable merge response for cluster of 2: empty response (backend down or timed out)
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: You've hit your session limit · resets 6:30am (Europe/Madrid)
+[distill] unusable merge response for cluster of 2: empty response (backend down or timed out)
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: You've hit your session limit · resets 6:30am (Europe/Madrid)
+[distill] unusable merge response for cluster of 3: empty response (backend down or timed out)
+[00:05:03] chunk 1 (1902.9s) scope=all processed=300 clusters=72 created=58 rejected=2 merged=145 sanitized=0 remaining=2369
+[00:05:03]   backend failed mid-chunk (1/3) — candidates were un-stamped, waiting before retry

@@ -1,0 +1,22 @@
+merge model: configured extraction model (extraction_models.yaml)
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): agent-sdk call exceeded 120000ms
+[distill] unusable merge response for cluster of 3: empty response (backend down or timed out)
+[01:45:09] chunk 1 (4508.8s) scope=all processed=300 clusters=158 created=155 rejected=2 merged=400 sanitized=18 remaining=3857
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: Reached maximum number of turns (1)
+[distill] unusable merge response for cluster of 2: empty response (backend down or timed out)
+[distill] unusable merge response for cluster of 2: no JSON object in 1726 chars | first 200: ```json { "title": "Distillation identifier loss: prevention patterns, measurement baselines, Phase 1/2 gates", "body": "Identifier loss (baseline 7.8ΓÇô8.0%, range 7.1ΓÇô10.4% across chunks) is recov
+[02:52:20] chunk 2 (4030.3s) scope=all processed=300 clusters=125 created=121 rejected=2 merged=284 sanitized=33 remaining=3595
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: Reached maximum number of turns (1)
+[distill] unusable merge response for cluster of 2: empty response (backend down or timed out)
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): agent-sdk call exceeded 120000ms
+[distill] unusable merge response for cluster of 3: empty response (backend down or timed out)
+[distill] unusable merge response for cluster of 2: no JSON object in 1018 chars | first 200: I notice you've provided two separate tool quirks in the context: 1. **Claude API JSON corruption** via invalid escape sequences (backslash handling in response_format=json_object) 2. **Claude Code t
+[distill] unusable merge response for cluster of 2: no JSON object in 2052 chars | first 200: Looking at your system context, I see **two distinct groups of overlapping memories** that should be consolidated: 1. **Three nexus_distill items** (from MEMORY.md) ΓÇö all about distill/sweep performa
+[distill] unusable merge response for cluster of 2: no JSON object in 551 chars | first 200: I see you've provided context about your Claude Code project (nexus_distill work), memory files, and tool safety guidelines. However, I don't see a specific task or question yet. What would you like 
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: Reached maximum number of turns (1)
+[03:54:37] chunk 3 (3737.4s) scope=all processed=300 clusters=96 created=87 rejected=4 merged=210 sanitized=49 remaining=3318
+[distill] unusable merge response for cluster of 3: no JSON object in 828 chars | first 200: I've received your system context, including: - **Available agent types** (Explore, Plan, general-purpose, etc.) and skills (update-config, verify, code-review, schedule, etc.) - **Project context** 
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: Reached maximum number of turns (1)
+[distill] unusable merge response for cluster of 2: empty response (backend down or timed out)
+[llm] call failed (claude-agent-sdk/claude-haiku-4-5-20251001): Claude Code returned an error result: Reached maximum number of turns (1)
+[distill] unusable merge response for cluster of 2: empty response (backend down or timed out)
