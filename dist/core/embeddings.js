@@ -8,6 +8,19 @@
  */
 import { getNexusConfig } from './config.js';
 import { ensureLlamaSwapReady } from './llama-swap.js';
+// Gated against mxbai-embed-large's real context window (bert.context_length = 512
+// tokens, verified 2026-08-21 via `ollama show mxbai-embed-large`) — see
+// .flow/tdd/retrieval-recall-indexing-20260821-1419/embed-context-window-check.md.
+// Shared by document embedding and query embedding (recallByQuery, hybridSearch,
+// hybridSearchMemories, embedUnindexed, prompt-runner).
+// 1402, not 1400: buildEmbedInput's (src/core/memories.ts) worst case is
+// HEADER_MAX_CHARS(200) + "\n\n"(2) + BODY_MAX_CHARS(1200) = 1402 chars. A cap
+// of 1400 would silently clip the last 2 chars of the body whenever both
+// budgets are maxed, breaking the requirement that body content stay
+// bit-identical to the pre-header baseline (needed to attribute a Recall@K
+// delta to the header alone). 1402 chars is still well inside the 512-token
+// window with margin.
+export const EMBED_INPUT_MAX_CHARS = 1402;
 /**
  * One embedding call to confirm the model is loaded and responsive.
  * Passed as the warmup callback to ensureLlamaSwapReady.
@@ -49,7 +62,7 @@ export async function generateEmbedding(text) {
             const response = await fetch(cfg.endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ model: cfg.model, input: text.slice(0, 1200) }),
+                body: JSON.stringify({ model: cfg.model, input: text.slice(0, EMBED_INPUT_MAX_CHARS) }),
                 signal: AbortSignal.timeout(cfg.timeout_ms),
             });
             if (!response.ok) {

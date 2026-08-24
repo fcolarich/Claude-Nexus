@@ -6,6 +6,7 @@
  * Provider is llama-swap (D-001). Ollama is retired. Response shape is OpenAI:
  *   { object: 'list', data: [{ embedding: number[] }] }
  */
+export declare const EMBED_INPUT_MAX_CHARS = 1402;
 /**
  * Ensure the embedding model is loaded before a bulk pass.
  * Delegates to ensureLlamaSwapReady — two-tier check: proxy liveness then

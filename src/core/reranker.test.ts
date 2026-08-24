@@ -18,7 +18,11 @@ describe('rerank', () => {
   });
 
   it('returns mapped results on a successful response', async () => {
+    // Three sequential calls for the happy path: (1) llama-swap proxy liveness
+    // (GET /v1/models), (2) warmupRerank's own POST to confirm the model is
+    // loaded, (3) the real rerank POST.
     global.fetch = vi.fn()
+      .mockResolvedValueOnce(healthOk)
       .mockResolvedValueOnce(healthOk)
       .mockResolvedValueOnce({
         ok: true,

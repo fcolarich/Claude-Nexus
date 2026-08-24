@@ -140,6 +140,56 @@ describe('searchMemories', () => {
         expect(results.map(r => r.memory.title)).toContain('Mobile Shader Conventions');
         db.close();
     });
+    // ── D-009 regression — snippet(memories_fts, 1, ...) still resolves to `body` ──
+    //
+    // Migration 19 appended a 4th `context` column (project/type/decay header,
+    // see CTX_SQL in database.ts) to memories_fts. snippet()'s column index is
+    // positional: title=0, body=1, tags=2, context=3. If `context` were ever
+    // inserted anywhere but last, index 1 would silently stop meaning `body` and
+    // searchMemories/hybridSearchMemories snippets would start rendering the
+    // "project: ... | type: ... | decay: ..." header to end users instead of
+    // matched body text.
+    it('regression (D-009): snippet always draws from body, even when the match is only in the context header', () => {
+        const db = freshDb();
+        insertMemory(db, {
+            ...memBase,
+            project: 'zzz-only-in-context-header',
+            title: 'Snippet Regression Title',
+            body: 'the quokka guards the bridge at dawn',
+            memory_type: 'convention',
+        });
+        insertMemory(db, {
+            ...memBase,
+            title: 'Unrelated',
+            body: 'delta epsilon zeta omega',
+            memory_type: 'convention',
+        });
+        // Body-term match: snippet must contain body text.
+        const bodyHit = searchMemories(db, 'quokka');
+        expect(bodyHit).toHaveLength(1);
+        expect(bodyHit[0].snippet).toContain('quokka');
+        expect(bodyHit[0].snippet).not.toContain('type: ');
+        expect(bodyHit[0].snippet).not.toContain('decay: ');
+        // Context-only term (the project slug, which never appears in title/body):
+        // MUST still MATCH — proving `context` is indexed — but its snippet must
+        // still be drawn from body, never from the header.
+        const contextHit = searchMemories(db, 'zzz-only-in-context-header');
+        expect(contextHit).toHaveLength(1);
+        expect(contextHit[0].memory.title).toBe('Snippet Regression Title');
+        expect(contextHit[0].snippet).toContain('quokka');
+        expect(contextHit[0].snippet).not.toContain('type: ');
+        expect(contextHit[0].snippet).not.toContain('decay: ');
+        expect(contextHit[0].snippet).not.toContain('zzz-only-in-context-header');
+        db.close();
+    });
+    it('deleting a memory removes it from memories_fts (contentful DELETE idiom, migration 19)', () => {
+        const db = freshDb();
+        const { id } = insertMemory(db, { ...memBase, title: 'Doomed', body: 'zylotrope only appears here', memory_type: 'convention' });
+        expect(searchMemories(db, 'zylotrope')).toHaveLength(1);
+        db.prepare(`DELETE FROM memories WHERE id = ?`).run(id);
+        expect(searchMemories(db, 'zylotrope')).toEqual([]);
+        db.close();
+    });
 });
 // ── hybridSearchMemories ──────────────────────────────────────────────────────
 describe('hybridSearchMemories', () => {

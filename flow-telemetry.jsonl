@@ -1,2 +1,8 @@
 {"ts": "2026-08-07T21:13:26Z", "type": "sentinel:bash_risk", "risk_class": "embedded-shell-escape", "tool": "Bash", "tier": "ask", "action": "blocked", "session_id": "3bf6da9f-b7f7-418e-8d33-03de59dbeddb"}
 {"ts": "2026-08-07T21:13:30Z", "type": "sentinel:bash_risk", "risk_class": "embedded-shell-escape", "tool": "Bash", "tier": "ask", "action": "blocked", "session_id": "3bf6da9f-b7f7-418e-8d33-03de59dbeddb"}
+{"ts": "2026-08-21T14:39:53Z", "type": "sentinel:bash_risk", "risk_class": "embedded-shell-escape", "tool": "Bash", "tier": "ask", "action": "blocked", "session_id": "a8e4a1d9-1db5-43f5-9bbc-0d5969a702d4"}
+{"ts": "2026-08-21T15:41:32Z", "type": "sentinel:bash_risk", "risk_class": "embedded-shell-escape", "tool": "Bash", "tier": "ask", "action": "blocked", "session_id": "a8e4a1d9-1db5-43f5-9bbc-0d5969a702d4"}
+{"ts": "2026-08-21T15:53:43Z", "type": "sentinel:bash_risk", "risk_class": "embedded-shell-escape", "tool": "Bash", "tier": "ask", "action": "blocked", "session_id": "a8e4a1d9-1db5-43f5-9bbc-0d5969a702d4"}
+{"ts": "2026-08-21T16:18:36Z", "type": "sentinel:bash_risk", "risk_class": "embedded-shell-escape", "tool": "Bash", "tier": "ask", "action": "blocked", "session_id": "a8e4a1d9-1db5-43f5-9bbc-0d5969a702d4"}
+{"ts": "2026-08-21T16:29:13Z", "type": "sentinel:bash_risk", "risk_class": "destructive-system-rm", "tool": "Bash", "tier": "deny", "action": "blocked", "session_id": "a8e4a1d9-1db5-43f5-9bbc-0d5969a702d4"}
+{"ts": "2026-08-24T07:26:44Z", "type": "sentinel:bash_risk", "risk_class": "embedded-shell-escape", "tool": "Bash", "tier": "ask", "action": "blocked", "session_id": "a8e4a1d9-1db5-43f5-9bbc-0d5969a702d4"}

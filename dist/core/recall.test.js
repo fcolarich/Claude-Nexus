@@ -3,10 +3,18 @@ import { openDatabase, initializeSchema } from './database.js';
 import { insertMemory, embedMemory } from './memories.js';
 import { recallMemories, recallByQuery, estTokensForTest } from './recall.js';
 import * as embeddings from './embeddings.js';
+import * as searchModule from './search.js';
 import * as gptTokenizer from 'gpt-tokenizer';
 vi.mock('./embeddings.js', async () => {
     const actual = await vi.importActual('./embeddings.js');
     return { ...actual, generateEmbedding: vi.fn().mockResolvedValue(null) };
+});
+// Wrap real sanitizeFts5Query in a vi.fn so the D-014 regression test can
+// assert what raw text recallByQuery hands it — all other tests use the real
+// implementation transparently.
+vi.mock('./search.js', async () => {
+    const actual = await vi.importActual('./search.js');
+    return { ...actual, sanitizeFts5Query: vi.fn(actual.sanitizeFts5Query) };
 });
 // This dev machine happens to run a real local-reranker HTTP daemon (see
 // extraction_models.yaml, reranker.enabled: true), and DEFAULTS.reranker.enabled
@@ -304,6 +312,95 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
         });
         expect(throwingRerank).toHaveBeenCalledOnce();
         expect(r.items.map(i => i.memory.title)).toContain('Some Memory');
+        db.close();
+    });
+});
+// Two-component unit vector: index0 carries the query-alignment weight `a`
+// (cosine sim to the query, which is oneHot(0)), a second fixed index carries
+// the orthogonal remainder so the vector stays unit-length. This gives a
+// deterministic, strictly-ordered similarity ladder (unlike oneHot pairs,
+// which only ever produce sim 1 or 0) so the fused/hydrated candidate order
+// is knowable ahead of the assertion instead of merely "some permutation".
+function partialAligned(a) {
+    const v = new Float32Array(1024);
+    v[0] = a;
+    v[777] = Math.sqrt(Math.max(0, 1 - a * a));
+    return v;
+}
+describe('recallByQuery reranker isolation (D-006)', () => {
+    it('reranker receives raw hydrated bodies only — never the buildEmbedInput context header, in fused order', async () => {
+        const db = freshDb();
+        // No FTS-matchable term in any body/title, and a query term absent from
+        // all of them, so the fused pool is vector-only and its order is fully
+        // determined by cosine similarity (no FTS tie-breaking to reason about).
+        const m1 = add(db, { title: 'Recipe Title', body: 'body one about baking bread' });
+        const m2 = add(db, { title: 'Repair Title', body: 'body two about fixing engines' });
+        const m3 = add(db, { title: 'Weather Title', body: 'body three about rainstorms' });
+        await embedMemory(db, m1.id, async () => partialAligned(1.0));
+        await embedMemory(db, m2.id, async () => partialAligned(0.7));
+        await embedMemory(db, m3.id, async () => partialAligned(0.4));
+        vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(partialAligned(1.0));
+        const capturedDocs = [];
+        const spyRerank = vi.fn(async (_q, documents) => {
+            capturedDocs.push(...documents);
+            return documents.map((_, index) => ({ index, score: 0.8 }));
+        });
+        await recallByQuery(db, {
+            project: 'projA',
+            query: 'zzz_no_match_anywhere',
+            rerankFn: spyRerank,
+            minSimilarity: 0,
+        });
+        expect(spyRerank).toHaveBeenCalledOnce();
+        // Exact array, in cosine-similarity order (m1 > m2 > m3) — a header-free
+        // but reordered or re-derived array is still a contract break.
+        expect(capturedDocs).toEqual([
+            'body one about baking bread',
+            'body two about fixing engines',
+            'body three about rainstorms',
+        ]);
+        for (const doc of capturedDocs) {
+            expect(doc.startsWith('project: ')).toBe(false);
+            expect(doc.startsWith('type: ')).toBe(false);
+            expect(doc.includes('\n\n')).toBe(false);
+            expect(doc).not.toContain('Recipe Title');
+            expect(doc).not.toContain('Repair Title');
+            expect(doc).not.toContain('Weather Title');
+        }
+        db.close();
+    });
+});
+describe('recallByQuery raw query passthrough (D-014)', () => {
+    // Contextual retrieval contextualizes DOCUMENTS, not queries: the header exists
+    // to restore context a document lost when chunked; a user query never had
+    // context stripped, and project scoping is already enforced in SQL by
+    // scopeClause — duplicating it into the query vector would bias similarity on
+    // top of a filter that already guarantees it.
+    it('embeds the exact query text — no project prefix, no header delimiter, no truncation', async () => {
+        const db = freshDb();
+        add(db, { title: 'Tabs rule', body: 'always use tabs for indentation', project: 'projA' });
+        const query = 'find memories about indentation conventions';
+        vi.mocked(embeddings.generateEmbedding).mockClear();
+        vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(null);
+        await recallByQuery(db, { project: 'projA', query, rerankFn: async () => null });
+        expect(embeddings.generateEmbedding).toHaveBeenCalledWith(query);
+        const calledWith = vi.mocked(embeddings.generateEmbedding).mock.calls.at(-1)?.[0];
+        expect(calledWith).toBe(query); // byte-for-byte, not just semantically similar
+        expect(calledWith.startsWith('project: ')).toBe(false);
+        expect(calledWith.includes('\n\n')).toBe(false);
+        expect(calledWith.length).toBe(query.length); // no truncation for a normal-length query
+        db.close();
+    });
+    it('passes the raw query text (only FTS5 sanitization) into the memories_fts MATCH clause', async () => {
+        const db = freshDb();
+        add(db, { title: 'Tabs rule', body: 'always use tabs for indentation', project: 'projA' });
+        const query = 'tabs';
+        vi.mocked(searchModule.sanitizeFts5Query).mockClear();
+        await recallByQuery(db, { project: 'projA', query, rerankFn: async () => null });
+        // recall.ts binds `@q` in `memories_fts MATCH @q` to sanitizeFts5Query(opts.query)
+        // directly — asserting the raw arg it receives rules out any project/title
+        // prefix or delimiter being spliced in before the FTS query is built.
+        expect(searchModule.sanitizeFts5Query).toHaveBeenCalledWith(query);
         db.close();
     });
 });

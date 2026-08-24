@@ -1,0 +1,83 @@
+{
+  "issues_found": 7,
+  "design_revised": false,
+  "quality_score": 0.73,
+  "issues": [
+    {
+      "category": "scope_gap",
+      "severity": "warning",
+      "description": "The scope requires coverage of 'step 3 of FEAT-ae' from PROP-20260803-210119. The document itself records as a TODO that the proposal's step enumeration was never retrieved. The entire eval plan is therefore built on the author's assumption of what 'step 3' means. If PROP-20260803-210119 defines step 3 differently (e.g., a different metric set, a different corpus requirement, or a gating decision the proposal already made), the eval plan may misalign with the feature's declared acceptance criteria."
+    },
+    {
+      "category": "scope_gap",
+      "severity": "warning",
+      "description": "The FTS5 scope decision (add context header to FTS5-indexed text) is made but the implementation is entirely deferred to a TODO ('which trigger(s) update the memories_fts table, and what text is indexed'). Altering an FTS5 virtual table is non-trivial — it typically requires dropping and recreating the table and re-populating all rows, which is a migration complexity risk unlike a simple ALTER TABLE. This risk is not assessed anywhere in the document, and no migration spec (version 18 or otherwise) addresses it."
+    },
+    {
+      "category": "missing_perspective",
+      "severity": "warning",
+      "description": "The one-time full-corpus re-embed creates a mixed-embedding state: as rows are re-embedded incrementally, memories_vec holds a mix of old body-only vectors and new header+body vectors in the same recall pool. recallByQuery will return results scored against inconsistent vector spaces during the pass. The document covers the pre-embed snapshot as a rollback mechanism but says nothing about the in-progress degradation window — whether recall should be degraded gracefully, disabled, or run in a non-live mode during the pass."
+    },
+    {
+      "category": "unsupported_claim",
+      "severity": "warning",
+      "description": "The document asserts 'Migration version: 18 (next after current latest, version 17 = claims-extraction-cursor)' without citing a code read of the schema_version sequence or migration table in database.ts. If the current latest migration is not 17, the migration numbering is wrong. The document's sourcing discipline (citing [source-11.md] for code reads) is not applied to this specific claim."
+    },
+    {
+      "category": "internal_conflict",
+      "severity": "warning",
+      "description": "The eval section states two things that create structural ambiguity: (1) 'No numeric minimum improvement delta is required to ship; a confirmed non-regression is sufficient' — presenting this as a resolved decision. (2) 'TODO: Implementer to propose a minimum required improvement delta (if any) at the start of step 3' — leaving the same decision open. The document cannot simultaneously close and re-open the same threshold decision. If (1) is the resolved position, (2) is redundant and confusing. If (2) is still open, (1) should say 'tentatively' or be marked as a default-if-no-delta-proposed."
+    },
+    {
+      "category": "ambiguity",
+      "severity": "warning",
+      "description": "The eval plan calls for separating 'embedding-side vs FTS5-side contributions' to recall change (requiring 3 independent runs: embedding-only, FTS5-only, both). The eval corpus section describes one before/after comparison without acknowledging the 3-run structure. It is ambiguous whether the 3-way split is mandatory or optional, and whether the eval corpus (20–30 queries) is large enough to produce statistically distinguishable results across all three conditions."
+    },
+    {
+      "category": "missing_perspective",
+      "severity": "nit",
+      "description": "The embed_input_hash column is specified as TEXT (nullable), but the document does not address how to handle a race condition where a memory row's decay_class is updated by the decay system concurrent with a reindex pass. If decay_class changes mid-pass after the hash was read but before embed_input_hash is written, the stored hash will not match the current row state and the memory will appear stale on the next pass. The atoms indexer pattern (src/indexer/indexer.ts:117–140) cited as the precedent likely runs outside of live decay updates — it is worth confirming the memories path has the same isolation."
+    }
+  ],
+  "recommendations": [
+    "Retrieve PROP-20260803-210119 and confirm whether its step 3 definition aligns with the eval plan before treating the eval plan as final. If the proposal's step 3 differs, update the eval plan accordingly.",
+    "Add a migration risk assessment for the FTS5 virtual table change. Specify whether memories_fts will be dropped and recreated (requiring a re-population pass in the same migration) or whether triggers can be altered in-place, and include this in the migration 18 spec.",
+    "Add a rollout note covering the mixed-embedding state window: either document the expected degradation behavior as acceptable, or specify a strategy (e.g., complete the re-embed in a single transaction, or set a flag that causes recallByQuery to return body-only results until the pass completes).",
+    "Verify the schema_version sequence in database.ts and cite the specific migration function or schema_version value that establishes 17 as the current latest.",
+    "Resolve the acceptance threshold conflict: either commit to 'non-regression is sufficient' as the final position and remove the TODO, or explicitly mark the threshold as a pre-eval decision the implementer must log before running the eval — not both."
+  ],
+  "needs_decision": [
+    {
+      "id": "eval-3way-split",
+      "header": "Eval runs",
+      "question": "The document says the eval should distinguish embedding-side vs FTS5-side contributions, implying 3 separate runs (embedding-only, FTS5-only, both). An alternative is a single before/after run with both changes together, accepting that attribution is not separable. Which does the owner prefer?",
+      "options": [
+        {
+          "label": "3-run split",
+          "description": "Run embedding-only, FTS5-only, and both-combined conditions. Attribution is separable but the corpus must be large enough for the split to be meaningful."
+        },
+        {
+          "label": "Single before/after",
+          "description": "Run one before/after comparison with both changes together. Simpler and faster; no attribution between embedding and FTS5 sides."
+        }
+      ],
+      "default": "Single before/after"
+    },
+    {
+      "id": "reembed-live-state",
+      "header": "Re-embed mode",
+      "question": "During the one-time full-corpus re-embed, recallByQuery will see mixed vector spaces. The document chose to allow the re-embed to run live with no special handling. An alternative is to mark memories as 'pending re-embed' and exclude them from recall until re-embedded. Which do you prefer?",
+      "options": [
+        {
+          "label": "Live mixed (current)",
+          "description": "Re-embed runs in the background; queries return mixed old/new vectors during the pass. Simpler to implement; some result quality degradation during the pass."
+        },
+        {
+          "label": "Exclude pending",
+          "description": "Memories not yet re-embedded are excluded from recallByQuery during the pass. No mixed-state results; lower recall coverage until the pass completes."
+        }
+      ],
+      "default": "Live mixed (current)"
+    }
+  ]
+}

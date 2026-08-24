@@ -1,0 +1,358 @@
+{
+  "feature": "retrieval-recall-indexing",
+  "branch": "feature/retrieval-recall-indexing",
+  "batches": [
+    [
+      "task-001", "task-002", "task-003", "task-004", "task-005", "task-006", "task-007",
+      "task-008", "task-009", "task-010", "task-011", "task-012", "task-013", "task-014",
+      "task-015", "task-016", "task-017", "task-018", "task-019", "task-020", "task-021"
+    ],
+    [
+      "task-022", "task-023", "task-024", "task-025", "task-026", "task-027", "task-028",
+      "task-029", "task-030", "task-031"
+    ]
+  ],
+  "tasks": [
+    {
+      "id": "task-001",
+      "title": "Migration 18 — add embed_input_hash column + index to memories",
+      "description": "Add `migrateEmbedInputHash(db)` to src/core/database.ts and register it in the MIGRATIONS array as `{ version: 18, name: 'embed-input-hash', up: migrateEmbedInputHash }`.\n\nGOTCHA (D-017): uber-db's cached structural index for src/core/database.ts is STALE — it reports MIGRATIONS topping out at version 12. Do not trust it. Read the live MIGRATIONS array in the file and append 18 after its TRUE tail, which is version 17 (`claims-extraction-cursor`, around database.ts:67). Appending after a wrong tail causes a silent skip or a schema_version collision.\n\nBody (guarded ALTER, per the framework convention):\n  const cols = db.prepare(`PRAGMA table_info(memories)`).all() as { name: string }[];\n  if (!cols.some(c => c.name === 'embed_input_hash')) db.exec(`ALTER TABLE memories ADD COLUMN embed_input_hash TEXT`);\n  db.exec(`CREATE INDEX IF NOT EXISTS idx_memories_embed_hash ON memories(embed_input_hash)`);\n\nKeep the index — a prior architecture pass proposed dropping it and was overruled (D-012). Do NOT touch content_hash or idx_memories_hash (D-003).\n\nTests in src/core/database.test.ts: column exists after migrate; idx_memories_embed_hash exists; schema_version reaches 18; running migrations twice on the same DB is a no-op and does not throw; existing content_hash values are unchanged.",
+      "files": ["src/core/database.ts", "src/core/database.test.ts"],
+      "depends_on": [],
+      "estimated_tokens": 6000,
+      "complexity": "simple",
+      "constraints": ["D-002", "D-003", "D-012", "D-017"],
+      "risk": "high"
+    },
+    {
+      "id": "task-002",
+      "title": "Add EmbedInputRow, buildEmbedInput and embedInputHash to memories.ts",
+      "description": "In src/core/memories.ts, co-located with the existing contentHash(), add:\n\n  export type EmbedInputRow = { title: string; body: string; project: string | null; memory_type: string; decay_class: string };\n  export function buildEmbedInput(row: EmbedInputRow): string\n  export function embedInputHash(row: EmbedInputRow): string  // sha256 hex of buildEmbedInput(row)\n\nCRITICAL (D-008): at FEAT-3d ship time buildEmbedInput must be the IDENTITY of current behaviour — return exactly `${row.title}\\n${row.body}`, byte-for-byte what embedMemory already passes to generateEmbedding. Do NOT add a header here; that lands in task-014. The project/memory_type/decay_class fields are accepted now but unused, so the type does not churn later.\n\nembedInputHash uses createHash('sha256').update(buildEmbedInput(row)).digest('hex') — full-length hex, over the composed string, not over concatenated per-field hashes. Keep it fully decoupled from contentHash (D-003).\n\nTests in src/core/memories.test.ts (create the file if absent, extend if present): buildEmbedInput output === `${title}\\n${body}` for a table of rows including empty title, NULL project, unicode body; embedInputHash is deterministic and differs when title or body differs; embedInputHash does NOT change when only project/memory_type/decay_class change (this is the FEAT-3d baseline and will be inverted by task-014).",
+      "files": ["src/core/memories.ts", "src/core/memories.test.ts"],
+      "depends_on": [],
+      "estimated_tokens": 4000,
+      "complexity": "simple",
+      "constraints": ["D-003", "D-008"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-003",
+      "title": "embedMemory embeds via buildEmbedInput and records embed_input_hash on success only",
+      "description": "Extend the existing `embedMemory(db, id, embedFn?)` in src/core/memories.ts. Signature stays unchanged.\n\n1. Widen the internal SELECT from `rowid, title, body` to `rowid, title, body, project, memory_type, decay_class`.\n2. Replace `await embedFn(`${row.title}\\n${row.body}`)` with `await embedFn(buildEmbedInput(row))`.\n3. After the memories_vec INSERT succeeds, and ONLY then, run `UPDATE memories SET embed_input_hash = ? WHERE id = ?` with embedInputHash(row).\n\nError handling: if embedFn returns null, return false with NO hash write (the row must stay stale and retry next pass). If memories_vec is absent, the existing try/catch returns false — make sure the hash UPDATE is inside that try, after the INSERT, so a row is never marked hash-current without a vector behind it. Keep the rowid as a SQL literal in the memories_vec INSERT (sqlite-vec rejects a bound parameter for the rowid primary key).\n\nTests in src/core/memories.test.ts with a stub embedFn against a temp DB: stub receives buildEmbedInput(row) verbatim; embed_input_hash is written on success; embed_input_hash stays NULL when the stub returns null; re-embedding replaces rather than duplicates the memories_vec row.",
+      "files": ["src/core/memories.ts", "src/core/memories.test.ts"],
+      "depends_on": ["task-001", "task-002"],
+      "estimated_tokens": 4500,
+      "complexity": "simple",
+      "constraints": ["D-008"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-004",
+      "title": "New src/core/memory-reindex.ts — reindexMemories sweep core",
+      "description": "Create src/core/memory-reindex.ts with the MemoryReindexStats interface and reindexMemories, exactly as specified in architecture.md § Components:\n\n  export interface MemoryReindexStats { total: number; unchanged: number; reembedded: number; failed: number }\n  export async function reindexMemories(db, opts?: { force?: boolean; limit?: number; onProgress?: (done: number, total: number) => void; embedFn?: (text: string) => Promise<Float32Array | null> }): Promise<MemoryReindexStats>\n\nHappy-path body (D-013): SELECT `rowid, id, title, body, project, memory_type, decay_class, embed_input_hash` FROM memories ORDER BY rowid. One `ensureEmbeddingModelReady()` warm-up before the loop, then a strictly sequential loop with per-row autocommit — no batching layer, no rate limiter, no cursor table, and never one transaction wrapping the loop (a long write lock would block live recallByQuery).\n\nPer row: compute embedInputHash(row). Count `unchanged` ONLY if the hash matches AND a memories_vec row exists for that rowid — a hash match alone is not proof of an indexed vector. Otherwise DELETE FROM memories_vec WHERE rowid = ? FIRST, then call embedMemory(db, row.id, embedFn); count `reembedded` on true, `failed` on false (embedMemory already leaves the hash untouched on failure, so the row retries next pass). Never abort the whole pass on a single row failure.\n\nThis task covers the happy path only; task-005 adds the edge-case branches.\n\nTests in src/core/memory-reindex.test.ts with a stub embedFn and a temp DB: unchanged corpus returns { total: N, unchanged: N, reembedded: 0, failed: 0 } with ZERO stub invocations; a body edit re-embeds exactly one row; a NULL embed_input_hash is treated as stale.",
+      "files": ["src/core/memory-reindex.ts", "src/core/memory-reindex.test.ts"],
+      "depends_on": ["task-003"],
+      "estimated_tokens": 8000,
+      "complexity": "complex",
+      "constraints": ["D-007", "D-013"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-005",
+      "title": "reindexMemories edge-case branches and tests",
+      "description": "Cover the remaining branches of reindexMemories in src/core/memory-reindex.ts and its test file.\n\nBranches:\n- `force: true` — ignore the stored hash entirely and re-embed every row (operator escape hatch). `unchanged` must be 0.\n- `limit: N` — cap rows PROCESSED, not rows scanned. `total` reflects the whole corpus; document in a comment which counter means what so an operator can tell 'done' from 'batch done'.\n- `onProgress(done, total)` — invoked once per processed row.\n- `ensureEmbeddingModelReady()` returns false — console.warn and return with failed = total, deleting NOTHING (never drop vectors you cannot replace).\n- memories_vec table absent from sqlite_master — return zeroed stats without touching anything.\n- Hash matches but the memories_vec row is missing — must count as stale and re-embed, not unchanged.\n\nTests: one case per branch, stub embedFn, invocation counts asserted for each.",
+      "files": ["src/core/memory-reindex.ts", "src/core/memory-reindex.test.ts"],
+      "depends_on": ["task-004"],
+      "estimated_tokens": 5000,
+      "complexity": "simple",
+      "constraints": ["D-013", "D-018"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-006",
+      "title": "snapshotBeforeReembed — VACUUM INTO helper in memory-reindex.ts",
+      "description": "Add `export function snapshotBeforeReembed(db: Database.Database, dbPath: string): string` to src/core/memory-reindex.ts. Returns the absolute snapshot path it created.\n\nBehaviour (D-015, mirroring scripts/purge-origin.mjs's convention): path is `<dir-of-dbPath>/nexus-<UTC-ISO>-pre-reembed.db`. THROW if that path already exists — VACUUM INTO will not overwrite, and a destructive pass with no rollback is the exact failure the success criterion forbids. Then `db.exec(\\`VACUUM INTO '<escaped path>'\\`)`.\n\nWindows gotcha: `new Date().toISOString()` contains `:`, which is illegal in a Windows path and makes VACUUM INTO fail. Replace `:` (and `.`) with `-` in the timestamp segment.\n\nLogic lives here, not in the CLI, per the project's 'controllers thin, logic in services' convention — this is what makes it testable.\n\nTests in src/core/memory-reindex.test.ts with real temp files (do NOT mock fs — VACUUM INTO semantics are the contract): produced file opens as a valid SQLite DB and its memories row count matches the source; a second call with the same pre-created target throws; the returned path contains no `:`.",
+      "files": ["src/core/memory-reindex.ts", "src/core/memory-reindex.test.ts"],
+      "depends_on": ["task-005"],
+      "estimated_tokens": 4500,
+      "complexity": "simple",
+      "constraints": ["D-015", "D-018"],
+      "risk": "high"
+    },
+    {
+      "id": "task-007",
+      "title": "CLI subcommand: nexus reindex-memories",
+      "description": "Add the `reindex-memories` subcommand to src/cli/index.ts alongside the existing operator commands (backfill, prune-narration, migrate-projects), following their commander registration style.\n\n  nexus reindex-memories [--force] [--limit N] [--no-snapshot] [--dry-run]\n\nFlow: resolve the DB path, open the DB, then —\n- `--dry-run`: NO snapshot, NO model calls. Report { total, unchanged, stale } by hashing rows only. Exit 0.\n- otherwise: call snapshotBeforeReembed unless `--no-snapshot`, print the snapshot path, then await reindexMemories(db, { force, limit, onProgress }) and print the stats line.\n- `--no-snapshot`: print a loud warning — it removes the only rollback path (D-018).\n- Any snapshot failure (target exists, disk full, unwritable dir) aborts BEFORE the first embed call with a non-zero exit.\n\nKeep the command thin: flag parsing, progress printing, exit codes. All logic already lives in memory-reindex.ts.\n\nDo NOT add an MCP tool for this (D-013) — a whole-corpus embed pass is exactly the shape that has previously stalled against the 1800s MCP tool timeout.\n\nNo unit test for this task by design; it is covered by task-008's integration test and task-009's live verification.",
+      "files": ["src/cli/index.ts"],
+      "depends_on": ["task-006"],
+      "estimated_tokens": 7000,
+      "complexity": "complex",
+      "constraints": ["D-007", "D-013", "D-015", "D-018"],
+      "risk": "high"
+    },
+    {
+      "id": "task-008",
+      "title": "FEAT-3d lifecycle integration test",
+      "description": "Create src/core/memory-reindex.integration.test.ts — a full-cycle test over a temp SQLite DB with a stub embedFn. This is the automated form of design.md success criteria SC1 and SC2, which no unit test can express because they are statements about migration + embed + mutate + sweep interacting.\n\nSequence:\n1. Init a fresh DB through the normal migration entrypoint; assert schema_version >= 18 and embed_input_hash exists.\n2. Insert several memories across projects, memory_types and decay_classes; embedMemory each; assert embed_input_hash is populated for ALL of them.\n3. Run reindexMemories — assert { unchanged: N, reembedded: 0, failed: 0 } and ZERO stub invocations.\n4. `UPDATE memories SET decay_class = 'stable' WHERE id = ?` on one row (no body change). Under FEAT-3d this does NOT yet invalidate the hash (buildEmbedInput ignores decay_class until task-014) — assert the sweep still reports all unchanged, and leave a comment marking this assertion as the one task-021 inverts. Then `UPDATE memories SET body = ?` on a different row and assert exactly one reembedded, the rest unchanged.\n5. Make the stub return null for one stale row; assert failed = 1, that row's embed_input_hash is unchanged, and a second sweep retries it.",
+      "files": ["src/core/memory-reindex.integration.test.ts"],
+      "depends_on": ["task-005"],
+      "estimated_tokens": 6000,
+      "complexity": "complex",
+      "constraints": ["D-002", "D-008", "D-013"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-009",
+      "title": "GATE: verify FEAT-3d against the live DB before any FEAT-ae work",
+      "description": "Hard deployment gate (D-001). No FEAT-ae source edit may land until this task records a result.\n\n1. `npm run build` — the committed dist/ tree is stale relative to src/, and skipping the build silently exercises old code.\n2. `nexus reindex-memories --dry-run` against ~/.claude/memories/nexus.db. Record { total, unchanged, stale }. Expect stale == total, because embed_input_hash is NULL everywhere on a freshly migrated DB.\n3. `nexus reindex-memories` (with snapshot). This first live pass re-embeds the WHOLE corpus and produces byte-identical vectors, because buildEmbedInput is still the identity of current behaviour. That cost is accepted and deliberate — do NOT add a hash-only backfill shortcut. Record the stats line and the snapshot path.\n4. `nexus reindex-memories` a second time. MUST report unchanged == total, reembedded == 0. This is the SC2 proof against real data.\n5. Confirm the snapshot from step 3 opens and its memories count matches the live DB (SC4).\n\nWrite the four recorded outputs plus a PASS/FAIL line to .flow/tdd/retrieval-recall-indexing-20260821-1419/feat-3d-verification.md. On FAIL, stop the pipeline — do not proceed to task-010.",
+      "files": [".flow/tdd/retrieval-recall-indexing-20260821-1419/feat-3d-verification.md"],
+      "depends_on": ["task-007", "task-008"],
+      "estimated_tokens": 5000,
+      "complexity": "complex",
+      "constraints": ["D-001", "D-013", "D-015"],
+      "risk": "high"
+    },
+    {
+      "id": "task-010",
+      "title": "GATE: take the pre-FEAT-ae eval baseline snapshot",
+      "description": "Take a VACUUM INTO snapshot of the FEAT-3d-verified live DB, BEFORE any FEAT-ae build has a chance to open it. This must run before task-011 and before any FEAT-ae code is built.\n\nWhy this is a separate snapshot from the CLI's pre-embed one: architecture.md § Data Flow has migration 19 applying on first DB open after the FEAT-ae build ships, and only THEN the operator running `nexus reindex-memories`. The pre-embed snapshot therefore already carries the context-bearing FTS index, so using it as the eval baseline would make the fts-only condition identical across both runs and measure no FTS delta at all — contradicting design.md's 'run against the pre-change baseline'. This extra snapshot is the eval baseline; the CLI's pre-embed snapshot stays exactly as designed and remains the rollback artifact.\n\nCommand: open nexus.db with the CURRENT (FEAT-3d) build and run `VACUUM INTO '<db-dir>/nexus-<UTC-ISO>-eval-baseline.db'` (`:` replaced with `-` for Windows path legality).\n\nVerify the snapshot opens, its memories row count matches the live DB, and PRAGMA user_version / schema_version shows 18 (NOT 19). Record the absolute path and both counts to .flow/tdd/retrieval-recall-indexing-20260821-1419/eval-baseline-snapshot.md. Every later eval task reads the path from that file.\n\nAlso record: no `distill` or `consolidate` run may occur between now and the post eval (D-016) — memory ids are content-addressed and survive a re-embed but not a merge.",
+      "files": [".flow/tdd/retrieval-recall-indexing-20260821-1419/eval-baseline-snapshot.md"],
+      "depends_on": ["task-009"],
+      "estimated_tokens": 3000,
+      "complexity": "simple",
+      "constraints": ["D-001", "D-016", "D-018"],
+      "risk": "high"
+    },
+    {
+      "id": "task-011",
+      "title": "GATE: verify mxbai-embed-large context window before raising truncation",
+      "description": "Verification gate that must pass before FEAT-ae's truncation raise ships (D-004, D-011).\n\nRun `ollama show mxbai-embed-large` and read `bert.context_length`.\n\n- If `bert.context_length >= 512`: the planned constants hold — HEADER_MAX_CHARS = 200, BODY_MAX_CHARS = 1200 (unchanged), EMBED_INPUT_MAX_CHARS = 1400 (~350-400 tokens, inside the window with margin).\n- If it reports LOWER: do NOT raise the cap. Hold EMBED_INPUT_MAX_CHARS at 1200 and set BODY_MAX_CHARS = 1200 - header.length instead, so the header is absorbed by shrinking the body budget rather than growing the total. Note that this makes FEAT-ae non-additive and will slightly contaminate eval attribution — flag that in the record.\n\nRecord the raw `ollama show` output, the observed context_length, and the three chosen constant values to .flow/tdd/retrieval-recall-indexing-20260821-1419/embed-context-window-check.md. Tasks 012 and 014 read their constants from that file.\n\nIf ollama is unreachable, do not guess — stop and report. The whole point of this gate is that the limit is measured, not assumed from the header's typical length.",
+      "files": [".flow/tdd/retrieval-recall-indexing-20260821-1419/embed-context-window-check.md"],
+      "depends_on": ["task-010"],
+      "estimated_tokens": 2500,
+      "complexity": "simple",
+      "constraints": ["D-001", "D-004", "D-011"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-012",
+      "title": "Extract EMBED_INPUT_MAX_CHARS constant in embeddings.ts",
+      "description": "In src/core/embeddings.ts, replace the inline `text.slice(0, 1200)` inside generateEmbedding (around line 83) with an exported constant:\n\n  export const EMBED_INPUT_MAX_CHARS = <value from task-011>;   // 1400 if the gate passed, 1200 if it did not\n  // ... input: text.slice(0, EMBED_INPUT_MAX_CHARS)\n\nRead the chosen value from .flow/tdd/retrieval-recall-indexing-20260821-1419/embed-context-window-check.md — do not hardcode 1400 without checking it.\n\nBlast radius (verified via uber-db impact on generateEmbedding): this constant is shared by document embedding AND query embedding — it reaches recallByQuery (src/core/recall.ts), hybridSearch and hybridSearchMemories (src/core/search.ts), embedUnindexed (src/indexer/indexer.ts) and prompt-runner. The effect on queries is harmless because queries are far shorter than the cap, but do not assume this is a single-call-site edit. Leave no second copy of the number anywhere in the file.\n\nTests in src/core/embeddings.test.ts (create if absent): the constant is exported with the expected value; a string longer than the cap is truncated to exactly EMBED_INPUT_MAX_CHARS before the fetch body is built (assert via an injected/stubbed fetch); a shorter string passes through unmodified.",
+      "files": ["src/core/embeddings.ts", "src/core/embeddings.test.ts"],
+      "depends_on": ["task-011"],
+      "estimated_tokens": 4000,
+      "complexity": "simple",
+      "constraints": ["D-004", "D-011"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-013",
+      "title": "Add contextHeader() to memories.ts",
+      "description": "Add `export function contextHeader(row: EmbedInputRow): string` to src/core/memories.ts, next to buildEmbedInput. Pure function, never persisted to memories.body.\n\nExact template (D-010, fixed — no field reordering, no alternate delimiters):\n\n  project: <project> | type: <memory_type> | decay: <decay_class>\n\n- Field order: project, type, decay.\n- Field delimiter: \" | \" (space-pipe-space).\n- When row.project IS NULL the ENTIRE `project: ...` segment plus its trailing delimiter is omitted, so the header starts at `type:`. Never emit the literal string `null` — that would inject a `null` token into every global memory's index.\n- Labels are kept deliberately: unicode61 strips the punctuation so for BM25 they are IDF-neutral, while for the embedding model they carry the semantics that make the header interpretable.\n\nThis task adds the function only. Wiring it into buildEmbedInput is task-014, so this commit is behaviour-neutral.\n\nTests in src/core/memories.test.ts: exact string for a populated row; project segment fully omitted for project === null; a slug like `C--Fran-claude-nexus` passes through verbatim; empty-string project is treated as a value, not as NULL (assert whichever behaviour you implement and comment why).",
+      "files": ["src/core/memories.ts", "src/core/memories.test.ts"],
+      "depends_on": ["task-011"],
+      "estimated_tokens": 4000,
+      "complexity": "simple",
+      "constraints": ["D-010"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-014",
+      "title": "buildEmbedInput prepends the context header with separate header/body budgets",
+      "description": "Change the body of buildEmbedInput in src/core/memories.ts — and ONLY that function — to prepend the header (D-008, D-011):\n\n  const HEADER_MAX_CHARS = 200;   // longest realistic slug + labels is ~120\n  const BODY_MAX_CHARS   = 1200;  // UNCHANGED from today (or 1200 - header.length if task-011's gate failed)\n\n  const header = contextHeader(row).slice(0, HEADER_MAX_CHARS);\n  const doc    = `${row.title}\\n${row.body}`.slice(0, BODY_MAX_CHARS);\n  return header ? `${header}\\n\\n${doc}` : doc;\n\nDo NOT collapse this into a single slice over the composed string. Separate budgets are what make FEAT-ae strictly additive; one slice lets a long project slug silently eat body budget, changing what content is embedded and destroying the eval's ability to attribute a delta to the header alone.\n\nCONSEQUENCE, intentional and load-bearing: every stored embed_input_hash in the corpus now mismatches. That IS the migration trigger for the full re-embed (task-027) — no embedding_version column, no --force on the happy path, no backfill script (D-018).\n\nRead the constants from .flow/tdd/retrieval-recall-indexing-20260821-1419/embed-context-window-check.md.\n\nTests in src/core/memories.test.ts: output === `${contextHeader(row)}\\n\\n${title}\\n${body}` for a populated row; for project === null the output starts at `type:`; a 300-char header truncates to 200 while the body remains full length; a 2000-char body truncates to BODY_MAX_CHARS while the header remains intact; embedInputHash NOW changes when only decay_class changes (this inverts the task-002 assertion — update it).",
+      "files": ["src/core/memories.ts", "src/core/memories.test.ts"],
+      "depends_on": ["task-012", "task-013"],
+      "estimated_tokens": 5500,
+      "complexity": "complex",
+      "constraints": ["D-008", "D-010", "D-011", "D-018"],
+      "risk": "high"
+    },
+    {
+      "id": "task-015",
+      "title": "Migration 19 — recreate memories_fts as a contentful table with a context column",
+      "description": "Add `migrateMemoriesFtsContext(db)` to src/core/database.ts, registered as `{ version: 19, name: 'memories-fts-context', up: migrateMemoriesFtsContext }`. Ships with FEAT-ae, NOT with migration 18 (D-005).\n\nGOTCHA (D-017): uber-db's cached index for this file is stale. Read the live MIGRATIONS array and append 19 after the 18 added by task-001.\n\nDDL, exactly as specified in architecture.md § Storage:\n  DROP TRIGGER IF EXISTS memories_ai; DROP TRIGGER IF EXISTS memories_ad; DROP TRIGGER IF EXISTS memories_au;\n  DROP TABLE IF EXISTS memories_fts;\n  CREATE VIRTUAL TABLE memories_fts USING fts5(title, body, tags, context, tokenize='porter unicode61');\n\nHard requirements:\n- Triggers dropped BEFORE the table (dropping the table first leaves triggers pointing at nothing).\n- `context` is the LAST column. snippet(memories_fts, 1, ...) in searchMemories/hybridSearchMemories must keep resolving to `body`, or header text bleeds into user-visible snippets.\n- `content='memories'` and `content_rowid='rowid'` are ABSENT — the table is now contentful, not external-content.\n- Define CTX_SQL as a single TS const and interpolate it into all three triggers AND the backfill, so the header expression exists in exactly one place:\n    trim(coalesce('project: ' || <T>.project || ' | ', '') || 'type: ' || <T>.memory_type || ' | ' || 'decay: ' || <T>.decay_class)\n- Recreate memories_ai / memories_ad / memories_au. memories_ad and memories_au use a plain `DELETE FROM memories_fts WHERE rowid = old.rowid` — the external-content `INSERT INTO memories_fts(memories_fts, ...) VALUES('delete', ...)` idiom is invalid on a contentful table.\n- Repopulate with an EXPLICIT rowid: `INSERT INTO memories_fts(rowid, title, body, tags, context) SELECT rowid, title, body, tags, <CTX_SQL> FROM memories`. Letting FTS assign its own rowids breaks every join back to memories.\n\nTests in src/core/database.test.ts: FTS has 4 columns with context last; the DDL in sqlite_master contains no `content=`; all three triggers exist; FTS row count equals memories row count after migration; INSERT/UPDATE/DELETE through memories each keep memories_fts in sync including the context value; running migrations twice does not throw and counts still match.",
+      "files": ["src/core/database.ts", "src/core/database.test.ts"],
+      "depends_on": ["task-011"],
+      "estimated_tokens": 9000,
+      "complexity": "complex",
+      "constraints": ["D-005", "D-009", "D-010", "D-017"],
+      "risk": "high"
+    },
+    {
+      "id": "task-016",
+      "title": "Audit and fix FTS delete/rebuild idioms for the now-contentful memories_fts",
+      "description": "The switch from external-content to contentful memories_fts (task-015) invalidates two SQL idioms. Any surviving call site throws at runtime, not at build time.\n\nAudit every reference to `memories_fts` outside the three triggers — search src/core/search.ts and src/core/database.ts for:\n1. `INSERT INTO memories_fts(memories_fts, ...) VALUES('delete', ...)` — the external-content delete idiom. Replace with `DELETE FROM memories_fts WHERE rowid = ?`.\n2. `INSERT INTO memories_fts(memories_fts) VALUES('rebuild')` — invalid on a contentful table (it can only rebuild from a content table). Replace with a delete-all + `INSERT ... SELECT` using the same CTX_SQL, or remove if the call site is dead.\n\nLeave the read paths alone: `memories_fts MATCH @q` is textually unchanged and now simply also matches against the context column, and `snippet(memories_fts, 1, ...)` still resolves to body.\n\nIf the audit finds no such call sites, say so explicitly in the commit message rather than silently closing the task — the absence is the finding.\n\nTests in src/core/search.test.ts: delete a memory then search for a term that was only in its body and assert zero hits (proves the delete idiom works end to end); if a rebuild path exists, assert it restores a full index.",
+      "files": ["src/core/search.ts", "src/core/database.ts", "src/core/search.test.ts"],
+      "depends_on": ["task-015"],
+      "estimated_tokens": 6000,
+      "complexity": "simple",
+      "constraints": ["D-009"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-017",
+      "title": "Pin CTX_SQL and contextHeader() to byte-identical output",
+      "description": "Add a test to src/core/database.test.ts that evaluates the CTX_SQL expression from migration 19 inside SQLite over fixture rows and asserts strict equality (===) with the TypeScript contextHeader() output for the same rows.\n\nThis pins D-010's byte-identity requirement. It is the one place where drift produces a corpus that looks correct but is indexed differently from what was embedded — silent, and invisible in every other test.\n\nMechanism: insert fixture rows into memories in a temp DB, then `SELECT <CTX_SQL for memories> AS ctx, id FROM memories`, and for each row assert `ctx === contextHeader(row)`. Import CTX_SQL from database.ts rather than re-typing the expression in the test — a copy is not a pin.\n\nFixtures must include: a populated project; project IS NULL (the SQL coalesce path and the TS omission path must agree that the header starts at `type:`); a project slug containing the `--` drive-colon convention (e.g. `C--Fran-claude-nexus`); an empty-string project; unicode in memory_type or decay_class if any values contain it; and a row whose fields contain a literal `|` character.",
+      "files": ["src/core/database.test.ts"],
+      "depends_on": ["task-014", "task-015"],
+      "estimated_tokens": 5000,
+      "complexity": "simple",
+      "constraints": ["D-009", "D-010"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-018",
+      "title": "Regression test: snippet(memories_fts, 1, ...) still returns body, not header",
+      "description": "Add a regression test to src/core/search.test.ts asserting that the FTS column index used by snippet() still resolves to `body` after migration 19.\n\nThis is the concrete failure mode of placing `context` anywhere but last (D-009): snippets returned by searchMemories and hybridSearchMemories would start rendering `project: ... | type: ...` to end users instead of matched body text.\n\nAssertions, over a temp DB with migration 19 applied and a few memories inserted:\n- searchMemories returns snippets that contain text from the memory body.\n- No returned snippet contains `type: ` or `decay: `.\n- A query term that appears ONLY in the context header (e.g. the decay_class value, or the project slug) still MATCHes the row — proving the context column is being indexed — while the snippet for that hit is still drawn from body.\n\nThat last assertion is the pair that makes this test meaningful: context is searchable, context is not rendered.",
+      "files": ["src/core/search.test.ts"],
+      "depends_on": ["task-016"],
+      "estimated_tokens": 5000,
+      "complexity": "simple",
+      "constraints": ["D-009"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-019",
+      "title": "Regression test: reranker receives raw body only, never the context header",
+      "description": "Lock in D-006 with an explicit regression test in src/core/recall.test.ts (create the file if absent, extend if present). This constraint currently holds by construction — recallByQuery calls doRerank(opts.query, rerankHead.map(c => c.m.body), ...), reading Memory.body off a hydrated row and never the embed input — which is exactly why it will be broken accidentally by a future refactor.\n\nAssertions: with a spy/stub on doRerank, run recallByQuery over a temp DB seeded with memories that have non-null project, memory_type and decay_class, then assert the second argument is DEEP-EQUAL to the array of raw `body` strings of the hydrated candidates, in order. Specifically assert that no element:\n- starts with `project: ` or `type: `,\n- contains the `\\n\\n` header/body delimiter that buildEmbedInput introduces,\n- includes the memory title.\n\nAssert the exact argument array, not just a substring absence — a header-free but reordered or re-derived array is still a contract break.",
+      "files": ["src/core/recall.test.ts"],
+      "depends_on": ["task-014"],
+      "estimated_tokens": 6000,
+      "complexity": "simple",
+      "constraints": ["D-006"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-020",
+      "title": "Regression test: query text is embedded raw, never contextualized",
+      "description": "Add a second regression test to src/core/recall.test.ts pinning D-014: contextual retrieval contextualizes DOCUMENTS, not queries. The header exists to restore context a document lost; a user query never had context stripped, and project scoping is already enforced in SQL by scopeClause — duplicating it into the query vector would bias similarity on top of a filter that already guarantees it.\n\nAssertion: stub the embed function used by recallByQuery and assert it receives `opts.query` byte-for-byte — no `project: ` prefix, no `\\n\\n` delimiter, no title, no truncation for a normal-length query.\n\nAlso assert the FTS pool query text is unchanged (`memories_fts MATCH @q` with the raw query), so the only behavioural delta at query time comes from what is indexed, not from what is asked.",
+      "files": ["src/core/recall.test.ts"],
+      "depends_on": ["task-019"],
+      "estimated_tokens": 4000,
+      "complexity": "simple",
+      "constraints": ["D-014"],
+      "risk": "low"
+    },
+    {
+      "id": "task-021",
+      "title": "FEAT-ae integration test — migrations 18+19 compose, header flows to both indexes",
+      "description": "Create src/core/fts-context.integration.test.ts — full-cycle test over a temp DB with a stub embedFn, proving FEAT-ae's two halves compose. Kept in its own file so it does not collide with task-008's FEAT-3d integration test.\n\nSequence:\n1. Init a fresh DB through the normal migration entrypoint; assert schema_version >= 19 and that memories_fts has 4 columns.\n2. Insert memories via insertMemory across projects (including one with project NULL), memory_types and decay_classes. Assert the memories_ai trigger populated a non-empty `context` for each, and that the NULL-project row's context starts at `type:`.\n3. embedMemory each; assert the stub received a string beginning with contextHeader(row) followed by `\\n\\n`.\n4. `UPDATE memories SET decay_class = 'stable' WHERE id = ?` on one row, no body change. Assert two things in one step: the memories_au trigger re-derived `context` in FTS immediately (FTS is correct with no sweep), AND the row's stored embed_input_hash is now stale so reindexMemories re-embeds exactly that one row. This is the assertion task-008 deliberately left inverted.\n5. Delete a memory; assert its FTS row is gone (contentful DELETE idiom).",
+      "files": ["src/core/fts-context.integration.test.ts"],
+      "depends_on": ["task-016", "task-017"],
+      "estimated_tokens": 7000,
+      "complexity": "complex",
+      "constraints": ["D-005", "D-008", "D-009", "D-010"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-022",
+      "title": "Eval corpus sampler + 30-row draft corpus",
+      "description": "Create scripts/draft-eval-corpus.mjs and use it to produce the first-pass scripts/recall-eval-corpus.jsonl. Flat-codebase convention: both live in scripts/, alongside the other operational one-offs. Do NOT create an eval/ directory (D-016).\n\nSampler: open the eval baseline snapshot READ-ONLY (path from .flow/tdd/retrieval-recall-indexing-20260821-1419/eval-baseline-snapshot.md; `new Database(path, { readonly: true })`, never getDb()). Sample memory titles/ids stratified across projects, memory_types and decay_classes, and emit candidate rows to stdout as JSONL.\n\nCorpus row schema (architecture.md § Storage):\n  id: string          // stable, hand-assigned, q001...\n  query: string       // verbatim, phrased as a user would\n  project: string|null\n  relevant: string[]  // memories.id values, 16 hex chars, content-addressed\n  stratum: string     // project | global | context-discriminating\n  notes: string       // labeling rationale, for re-audit\n\nProduce exactly 30 rows: 10 `project` (project-scoped), 10 `global` (cross-project), 10 `context-discriminating` — queries whose correct answer turns on memory_type or decay_class, which are the ones the context header is supposed to help. First-pass `relevant` arrays are drafts; task-023 audits them.\n\nBuild structural validation into the sampler and run it: 30 rows, unique ids, strata exactly 10/10/10, every `relevant` id resolves to a live memories.id, every row has >= 2 relevant ids.",
+      "files": ["scripts/draft-eval-corpus.mjs", "scripts/recall-eval-corpus.jsonl"],
+      "depends_on": ["task-010"],
+      "estimated_tokens": 6000,
+      "complexity": "complex",
+      "constraints": ["D-016"],
+      "risk": "low"
+    },
+    {
+      "id": "task-023",
+      "title": "Human-audit labeling pass over the eval corpus",
+      "description": "BLOCKING task (architecture.md § Open Questions: eval labeling is in-scope in this pipeline, not deferred). The eval cannot run against unaudited data, and this must complete before the baseline run and therefore before the corpus re-embed.\n\nGo through all 30 rows of scripts/recall-eval-corpus.jsonl by hand and correct the `relevant` arrays produced by the sampler's heuristics:\n- Add relevant memories the sampler missed (search the baseline snapshot read-only by keyword and by embedding).\n- Remove ids that are not actually responsive to the query as phrased.\n- Rewrite any query that reads like a database probe rather than something a user would type.\n- Fill `notes` with the labeling rationale for every row, so a re-audit (or the 50-query growth pass in task-030) is reproducible rather than re-litigated.\n\nInvariants after the pass: >= 2 relevant ids per query (Recall@k over a single-item gold set is 0 or 1 — pure variance); strata still exactly 10/10/10; every id still resolves in the baseline snapshot; the 10 context-discriminating rows genuinely turn on memory_type or decay_class rather than just mentioning them.\n\nDo not touch scripts/draft-eval-corpus.mjs. Do not run any distill or consolidate pass — memory ids are content-addressed and survive a re-embed but not a merge (D-016).",
+      "files": ["scripts/recall-eval-corpus.jsonl"],
+      "depends_on": ["task-022"],
+      "estimated_tokens": 8000,
+      "complexity": "complex",
+      "constraints": ["D-016"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-024",
+      "title": "recall-eval.mjs — runner core with three retrieval conditions",
+      "description": "Create scripts/recall-eval.mjs. CLI: `node scripts/recall-eval.mjs --db <path> --label <baseline|feat-ae> [--out scripts/recall-eval-results.json]`.\n\nCRITICAL — open the DB READ-ONLY and never invoke migrations: `new Database(dbPath, { readonly: true })`. Do NOT import or call getDb() or anything that runs the migration framework. The baseline snapshot is a pre-migration-19 database; opening it with a FEAT-ae build would apply migration 19 and destroy the baseline in place, mid-eval. This failure is silent and only detectable by noticing the baseline's FTS suddenly has four columns.\n\nImplement the three conditions DIRECTLY against the DB rather than calling recallByQuery — this keeps the reranker provably out of the loop (D-016) without depending on a rerank toggle that may not exist, and it works unchanged against both FTS schemas because the FTS query text is identical in both:\n- `embedding`: generateEmbedding(query) -> memories_vec MATCH -> top k by distance.\n- `fts`: memories_fts MATCH @q -> top k by bm25 rank.\n- `both`: RRF fusion of the two ranked lists (RRF_K = 60, matching hybridSearchMemories).\n\nQueries are embedded RAW (D-014). Apply the SAME filters in all three conditions and both runs so any deviation from production scopeClause semantics cancels out of the comparison: `review_status = 'approved' AND superseded_by IS NULL`, plus `(project = @project OR project IS NULL)` when the corpus row has a project. Document that approximation in a comment.\n\nCorpus loading errors: a `relevant` id absent from the DB must fail loudly with the id (a silent miss depresses recall and looks like a regression); a row with < 2 relevant ids is rejected at load; if the embedding model is unreachable, abort before writing anything.",
+      "files": ["scripts/recall-eval.mjs"],
+      "depends_on": ["task-022"],
+      "estimated_tokens": 8000,
+      "complexity": "complex",
+      "constraints": ["D-014", "D-016"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-025",
+      "title": "recall-eval.mjs — metrics, results writer, and --self-test",
+      "description": "Complete scripts/recall-eval.mjs with scoring and output.\n\nMetrics per condition: recall_at_5, recall_at_10, mrr, plus raw hits_at_5 and hits_at_10. Raw counts sit alongside the rates so single-query noise stays visible when task-029 applies the noise rule. Recall@k = (relevant ids retrieved in top k) / (total relevant ids). MRR = mean over queries of 1/(rank of first relevant hit), 0 if none in the returned list.\n\nOutput shape (architecture.md § Storage), written to scripts/recall-eval-results.json:\n  { \"<label>\": { db, ran_at, queries, conditions: { embedding: {...}, fts: {...}, both: {...} } } }\n\nThe writer MERGES by label — read the existing file, set only the current label's key, write back. Both labels live in one file so baseline and feat-ae diff without a results directory; the baseline entry must survive the feat-ae write.\n\nAdd a `--self-test` flag: run the metric functions over a hardcoded synthetic ranking with known expected values and exit non-zero on mismatch. Rationale — the script is an operational one-off in scripts/, outside the vitest src/ tree, and wiring it into vitest is config churn for two runs; but the metric math gates the ship decision, so it needs a guard. Run --self-test before both real runs.\n\nInitialise scripts/recall-eval-results.json as an empty object `{}` so the merge path has something to read on the first run.",
+      "files": ["scripts/recall-eval.mjs", "scripts/recall-eval-results.json"],
+      "depends_on": ["task-024"],
+      "estimated_tokens": 6000,
+      "complexity": "simple",
+      "constraints": ["D-016"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-026",
+      "title": "Run the baseline eval against the pre-FEAT-ae snapshot",
+      "description": "Run `node scripts/recall-eval.mjs --self-test` first; abort if it fails.\n\nThen run `node scripts/recall-eval.mjs --db <eval baseline snapshot path> --label baseline`, taking the path from .flow/tdd/retrieval-recall-indexing-20260821-1419/eval-baseline-snapshot.md.\n\nThis MUST run before the corpus re-embed (task-027). It measures the pre-change state: body-only vectors AND the pre-migration-19 three-column FTS index. Confirm the snapshot file's mtime is unchanged after the run — proof the runner opened it read-only and did not apply migration 19 to it.\n\nSanity-check the numbers before accepting them: all three conditions should return non-zero recall (a flat 0.0 in any condition means the query path is broken, not that retrieval is bad), and queries == 30.\n\nWrite the resulting `baseline` block plus the sanity-check observations to .flow/tdd/retrieval-recall-indexing-20260821-1419/eval-baseline-run.md, alongside the scripts/recall-eval-results.json write.\n\nStill no distill or consolidate anywhere in this window (D-016).",
+      "files": ["scripts/recall-eval-results.json", ".flow/tdd/retrieval-recall-indexing-20260821-1419/eval-baseline-run.md"],
+      "depends_on": ["task-023", "task-025"],
+      "estimated_tokens": 4000,
+      "complexity": "simple",
+      "constraints": ["D-016"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-027",
+      "title": "Run the one-time full-corpus re-embed",
+      "description": "The FEAT-ae rollout pass. Preconditions: every Phase 3 test green, and the baseline eval already recorded (task-026) — running this first would destroy the ability to measure a delta.\n\n1. `npm run build`.\n2. First DB open applies migration 19 — FTS is rebuilt with context in one shot. Confirm memories_fts has 4 columns and its row count matches memories.\n3. `nexus reindex-memories --dry-run`. Because buildEmbedInput's implementation changed, EVERY stored embed_input_hash now mismatches: expect stale == total. If it does not, stop — the composition point was bypassed somewhere and the gate is lying.\n4. `nexus reindex-memories`. The CLI takes its own pre-embed VACUUM INTO snapshot first (D-015) — record that path; it is the rollback artifact and is distinct from the eval baseline snapshot. Sequential, unthrottled, per-row autocommit; recallByQuery keeps serving throughout against a mix of old body-only and new header+body vectors, which is accepted (D-018).\n5. If the pass is interrupted, just re-run it — completed rows are hash-current, so the hash IS the resume cursor.\n6. `nexus reindex-memories` once more; MUST report unchanged == total.\n\nRecord dry-run stats, the snapshot path, the pass stats, wall-clock duration, and the confirming second pass to .flow/tdd/retrieval-recall-indexing-20260821-1419/corpus-reembed-run.md. Rollback if needed = stop and restore the snapshot over nexus.db; there is no live rollback path.",
+      "files": [".flow/tdd/retrieval-recall-indexing-20260821-1419/corpus-reembed-run.md"],
+      "depends_on": ["task-021", "task-026"],
+      "estimated_tokens": 4500,
+      "complexity": "complex",
+      "constraints": ["D-013", "D-015", "D-016", "D-018"],
+      "risk": "high"
+    },
+    {
+      "id": "task-028",
+      "title": "Run the post (feat-ae) eval against the live DB",
+      "description": "Run `node scripts/recall-eval.mjs --self-test`, then `node scripts/recall-eval.mjs --db <live nexus.db> --label feat-ae`.\n\nSame runner, same corpus, same 30 queries, reranker disabled in all three conditions — the only difference from task-026 is the DB state (header+body vectors, context-bearing FTS).\n\nBefore accepting the result, verify the corpus precondition (D-016): the set of memories.id values in the live DB must still match the baseline snapshot's, since no distill or consolidate was permitted in the window. If ids have drifted, the two runs are not comparable and the whole eval must be redone from a fresh baseline — say so rather than reporting a delta.\n\nConfirm scripts/recall-eval-results.json now holds BOTH the `baseline` and `feat-ae` blocks (the writer merges by label; the baseline entry must have survived).\n\nWrite the `feat-ae` block plus the id-drift check to .flow/tdd/retrieval-recall-indexing-20260821-1419/eval-featae-run.md.",
+      "files": ["scripts/recall-eval-results.json", ".flow/tdd/retrieval-recall-indexing-20260821-1419/eval-featae-run.md"],
+      "depends_on": ["task-027"],
+      "estimated_tokens": 3500,
+      "complexity": "simple",
+      "constraints": ["D-014", "D-016"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-029",
+      "title": "Ship-gate verdict — neutral-or-better across all 3 metrics x 3 conditions",
+      "description": "Apply the ship gate to scripts/recall-eval-results.json. This eval is the SOLE source of truth for whether FEAT-ae improved Nexus recall; the external figures (Anthropic's 35/49/67%, independent +2.2-2.8pp) are background only and are not projections to compare against.\n\nGate: `feat-ae` must be NEUTRAL-OR-BETTER than `baseline` on all measured metrics across the full 3-way split — Recall@5, Recall@10 and MRR, each for embedding-only, fts-only and both. No numeric minimum improvement delta is required.\n\nPre-committed noise rule (D-016), applied before declaring any failure: for each regressing condition/metric, use the raw hits_at_5 / hits_at_10 counts to determine how many QUERIES moved. If the regression is attributable to <= 1 query, the verdict is INCONCLUSIVE, not FAIL — do not auto-fail, and do not wave it through. A regression spanning >= 2 queries in any condition is a real block.\n\nEmit one of three verdicts to .flow/tdd/retrieval-recall-indexing-20260821-1419/eval-verdict.md, with the full 3x3 delta table and the per-query attribution for any regression:\n- PASS -> proceed to task-031, skip task-030.\n- INCONCLUSIVE -> run task-030 (grow corpus to 50, re-run both labels).\n- FAIL -> do not ship; rollback is restoring the task-027 pre-embed snapshot over nexus.db (D-018).",
+      "files": [".flow/tdd/retrieval-recall-indexing-20260821-1419/eval-verdict.md"],
+      "depends_on": ["task-028"],
+      "estimated_tokens": 5000,
+      "complexity": "complex",
+      "constraints": ["D-016", "D-018"],
+      "risk": "high"
+    },
+    {
+      "id": "task-030",
+      "title": "CONDITIONAL: grow the corpus to 50 queries and re-run both labels",
+      "description": "GUARD: execute this task ONLY if task-029's verdict is INCONCLUSIVE. If the verdict is PASS or FAIL, skip it entirely and record 'not triggered' in eval-verdict.md.\n\nThis is the pre-committed contingency for the noise rule (D-016): at 30 queries one flipped result moves Recall@5 by ~3pp, so a <= 1-query regression cannot be distinguished from noise. Growing the corpus is the agreed response, not auto-failing FEAT-ae.\n\n1. Extend scripts/recall-eval-corpus.jsonl from 30 to 50 rows using scripts/draft-eval-corpus.mjs against the eval baseline snapshot (read-only), holding the same proportions: 17 project / 17 global / 16 context-discriminating, or whatever split preserves ~1/3 each. Apply the SAME audit standard as task-023 — >= 2 relevant ids per query, filled `notes`, hand-corrected relevant arrays. Do not relabel the original 30.\n2. Re-run BOTH labels: `--label baseline` against the eval baseline snapshot (still on disk, so this is cheap) and `--label feat-ae` against the live DB. Both must use the identical 50-row corpus.\n3. Re-apply the task-029 gate to the new numbers and update eval-verdict.md with a final PASS or FAIL. The noise rule is not reapplied recursively — 50 queries is the agreed resolution point.",
+      "files": ["scripts/recall-eval-corpus.jsonl", "scripts/recall-eval-results.json", ".flow/tdd/retrieval-recall-indexing-20260821-1419/eval-verdict.md"],
+      "depends_on": ["task-029"],
+      "estimated_tokens": 7000,
+      "complexity": "complex",
+      "constraints": ["D-016"],
+      "risk": "medium"
+    },
+    {
+      "id": "task-031",
+      "title": "Doc-maintenance protocol: ADR, DDR, file-map, README, feature status",
+      "description": "Run the project's doc-maintenance protocol for this change. Do this last, after the verdict is recorded.\n\n1. `add-adr` skill — one ADR covering the structural decisions: migration 19's contentful memories_fts drop/recreate with `context` last, and the CLI-only (non-MCP) bulk re-embed entrypoint. The skill creates _documents/decisions/adr-*.md and rebuilds the generated index; never edit _documents/architecture.md directly.\n2. `add-ddr` skill — one DDR covering the design decisions: buildEmbedInput as the single composition point with the hash over its full output, the `project: X | type: Y | decay: Z` header template with project omitted when NULL, and the separate header/body truncation budgets.\n3. `update-file-map` skill — register the new files: src/core/memory-reindex.ts, scripts/recall-eval.mjs, scripts/recall-eval-corpus.jsonl, scripts/draft-eval-corpus.mjs, scripts/recall-eval-results.json.\n4. `update-feature` skill — mark FEAT-20260805151847-3d and FEAT-20260805151847-ae shipped, linking the new ADR/DDR ids and the eval verdict. Use update-feature, not add-feature; never edit the generated _documents/features.md.\n5. README.md — document the `nexus reindex-memories` subcommand and its flags alongside the other CLI commands.\n\nRecord the observed eval numbers in the DDR rather than the external benchmark figures — the eval is the source of truth for this change.",
+      "files": ["_documents/file-map.md", "README.md"],
+      "depends_on": ["task-029"],
+      "estimated_tokens": 6000,
+      "complexity": "simple",
+      "constraints": ["D-016"],
+      "risk": "low"
+    }
+  ]
+}
