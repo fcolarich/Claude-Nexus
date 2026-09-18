@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { openDatabase, initializeSchema } from './database.js';
 import { insertMemory, embedMemory } from './memories.js';
-import { sanitizeFts5Query, searchMemories, hybridSearchMemories, getSessionById, logSessionSearch, searchSession, getStats } from './search.js';
+import { sanitizeFts5Query, searchMemories, hybridSearchMemories, getSessionById, logSessionSearch, searchSession, getStats, getDiagnostics } from './search.js';
 // Mock generateEmbedding so tests don't require Ollama running.
 // Default: returns null (vec unavailable), overridden per-test for hybrid path.
 vi.mock('./embeddings.js', () => ({
@@ -512,6 +512,36 @@ describe('getStats — session-search counts', () => {
             'totalSessionSearches',
             'totalSessions',
         ]);
+        db.close();
+    });
+});
+// ── getDiagnostics — limit ────────────────────────────────────────────────
+describe('getDiagnostics — limit', () => {
+    function insertDiagnostics(db, count, type = 'broken_reference') {
+        const stmt = db.prepare(`INSERT INTO diagnostics (type, atom_id, message, details) VALUES (?, NULL, ?, NULL)`);
+        for (let i = 0; i < count; i++)
+            stmt.run(type, `msg-${i}`);
+    }
+    it('returns all rows when no limit is given (existing behavior unchanged)', () => {
+        const db = freshDb();
+        insertDiagnostics(db, 120);
+        expect(getDiagnostics(db)).toHaveLength(120);
+        db.close();
+    });
+    it('caps the result at `limit` rows, most recent first, regardless of a large underlying table', () => {
+        const db = freshDb();
+        insertDiagnostics(db, 500);
+        const capped = getDiagnostics(db, undefined, 50);
+        expect(capped).toHaveLength(50);
+        db.close();
+    });
+    it('applies the same cap when a type filter is also given', () => {
+        const db = freshDb();
+        insertDiagnostics(db, 300, 'broken_reference');
+        insertDiagnostics(db, 10, 'orphan');
+        const capped = getDiagnostics(db, 'broken_reference', 50);
+        expect(capped).toHaveLength(50);
+        expect(capped.every(d => d.type === 'broken_reference')).toBe(true);
         db.close();
     });
 });

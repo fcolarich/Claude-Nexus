@@ -38,9 +38,12 @@ export function openDatabase(dbPath?: string): Database.Database {
 // ── Migration framework ──────────────────────────────────────────────
 //
 // Every schema change is a numbered migration. `schema_version` records which
-// have run. On init, migrations with version > current are applied in order.
-// Migrations must be idempotent (IF NOT EXISTS / guarded ALTER) so a partial
-// failure followed by a retry is safe — the version is only recorded on success.
+// have run, keyed by NAME (not version number) — a migration inserted in the
+// middle of MIGRATIONS shifts every later version number, but a DB that already
+// recorded those later numbers under their old names must still pick up the
+// newly-inserted one. Migrations must be idempotent (IF NOT EXISTS / guarded
+// ALTER) so a partial failure followed by a retry is safe — the row is only
+// recorded on success.
 
 interface Migration {
   version: number;
@@ -72,11 +75,6 @@ const MIGRATIONS: Migration[] = [
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
 
-function getSchemaVersion(db: Database.Database): number {
-  const row = db.prepare(`SELECT MAX(version) AS v FROM schema_version`).get() as { v: number | null };
-  return row?.v ?? 0;
-}
-
 export function initializeSchema(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_version (
@@ -86,11 +84,19 @@ export function initializeSchema(db: Database.Database): void {
     );
   `);
 
-  const current = getSchemaVersion(db);
-  const record = db.prepare(`INSERT INTO schema_version (version, name) VALUES (?, ?)`);
+  const appliedNames = new Set(
+    (db.prepare(`SELECT name FROM schema_version`).all() as { name: string }[]).map((r) => r.name)
+  );
+  // ON CONFLICT(version) because a version number can already be taken by a
+  // stale row from before a mid-array insert renumbered everything after it —
+  // that row's content already ran under its old name, so it's fine to relabel.
+  const record = db.prepare(`
+    INSERT INTO schema_version (version, name) VALUES (?, ?)
+    ON CONFLICT(version) DO UPDATE SET name = excluded.name, applied_at = datetime('now')
+  `);
 
   for (const m of MIGRATIONS) {
-    if (m.version <= current) continue;
+    if (appliedNames.has(m.name)) continue;
     m.up(db);
     record.run(m.version, m.name);
   }

@@ -449,13 +449,18 @@ export function getAtomLinks(db, atomId) {
   `).all(atomId, atomId);
 }
 /**
- * Get all diagnostics, optionally filtered by type.
+ * Get diagnostics, optionally filtered by type and capped at `limit` rows
+ * (most recent first). Omit `limit` for the full set — callers that render
+ * over a size-bounded transport (MCP) must pass one; a live corpus can carry
+ * 100k+ diagnostic rows, so an unbounded fetch there both stalls the query
+ * and produces a response too large for the transport.
  */
-export function getDiagnostics(db, type) {
+export function getDiagnostics(db, type, limit) {
+    const limitClause = limit !== undefined ? ` LIMIT ${Number(limit)}` : '';
     if (type) {
-        return db.prepare(`SELECT * FROM diagnostics WHERE type = ? ORDER BY created_at DESC`).all(type);
+        return db.prepare(`SELECT * FROM diagnostics WHERE type = ? ORDER BY created_at DESC${limitClause}`).all(type);
     }
-    return db.prepare(`SELECT * FROM diagnostics ORDER BY type, created_at DESC`).all();
+    return db.prepare(`SELECT * FROM diagnostics ORDER BY type, created_at DESC${limitClause}`).all();
 }
 /**
  * Get all sessions, optionally filtered.

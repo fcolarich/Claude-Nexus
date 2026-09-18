@@ -352,6 +352,38 @@ describe('schema migrations', () => {
         expect(db.prepare(`SELECT * FROM session_search_log LIMIT 0`).all()).toEqual([]);
         db.close();
     });
+    it('recovers from a mid-array migration insert that shifted later version numbers', () => {
+        // Reproduces the real bug: a DB whose schema_version rows were recorded
+        // under the OLD numbering, before vcc-shrunk-path/session-search-log were
+        // inserted at versions 12-13 and shifted everything after them down by two.
+        const db = openDatabase(':memory:');
+        db.exec(`
+      CREATE TABLE schema_version (
+        version    INTEGER PRIMARY KEY,
+        name       TEXT NOT NULL,
+        applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+        for (const [version, name] of [
+            [1, 'baseline-v1-schema'], [2, 'memories-tables'], [3, 'session-reflection-cursor'],
+            [4, 'import-legacy-memory-atoms'], [5, 'session-messages-fts'], [6, 'corpus-expansion'],
+            [7, 'remove-task-support'], [8, 'project-aliases'], [9, 'promotion-classification'],
+            [10, 'vcc-shrunk-at'], [11, 'distill-cursor'],
+            [12, 'memory-identifiers'], [13, 'claims-table'], [14, 'claims-vec-dedup-only'],
+            [15, 'claims-extraction-cursor'], [16, 'claims-vec-dedup-only'], [17, 'claims-extraction-cursor'],
+            [18, 'embed-input-hash'], [19, 'memories-fts-context'],
+        ]) {
+            db.prepare(`INSERT INTO schema_version (version, name) VALUES (?, ?)`).run(version, name);
+        }
+        // sessions must pre-exist for migrateVccShrunkPath's ALTER TABLE to apply —
+        // every other migration is marked already-applied above, so none of them run.
+        db.exec(`CREATE TABLE sessions (session_id TEXT PRIMARY KEY);`);
+        initializeSchema(db);
+        // The two migrations skipped under the old numbering must now have run.
+        expect(tableExists(db, 'session_search_log')).toBe(true);
+        expect(columnExists(db, 'sessions', 'vcc_shrunk_path')).toBe(true);
+        db.close();
+    });
     it('migration v18: embed_input_hash column exists after initializeSchema', () => {
         const db = openDatabase(':memory:');
         initializeSchema(db);

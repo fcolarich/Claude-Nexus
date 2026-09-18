@@ -50,10 +50,6 @@ const MIGRATIONS = [
     { version: 19, name: 'memories-fts-context', up: migrateMemoriesFtsContext },
 ];
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
-function getSchemaVersion(db) {
-    const row = db.prepare(`SELECT MAX(version) AS v FROM schema_version`).get();
-    return row?.v ?? 0;
-}
 export function initializeSchema(db) {
     db.exec(`
     CREATE TABLE IF NOT EXISTS schema_version (
@@ -62,10 +58,16 @@ export function initializeSchema(db) {
       applied_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
-    const current = getSchemaVersion(db);
-    const record = db.prepare(`INSERT INTO schema_version (version, name) VALUES (?, ?)`);
+    const appliedNames = new Set(db.prepare(`SELECT name FROM schema_version`).all().map((r) => r.name));
+    // ON CONFLICT(version) because a version number can already be taken by a
+    // stale row from before a mid-array insert renumbered everything after it —
+    // that row's content already ran under its old name, so it's fine to relabel.
+    const record = db.prepare(`
+    INSERT INTO schema_version (version, name) VALUES (?, ?)
+    ON CONFLICT(version) DO UPDATE SET name = excluded.name, applied_at = datetime('now')
+  `);
     for (const m of MIGRATIONS) {
-        if (m.version <= current)
+        if (appliedNames.has(m.name))
             continue;
         m.up(db);
         record.run(m.version, m.name);

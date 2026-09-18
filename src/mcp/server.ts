@@ -309,6 +309,11 @@ server.tool(
 
 // ── nexus_health ─────────────────────────────────────────────────────
 
+// A live corpus can carry 100k+ diagnostic rows (mostly broken_reference).
+// Rendering them all over MCP stdio blows past the transport's message size
+// and kills the connection — cap detail rows and say how many were omitted.
+const HEALTH_DETAIL_LIMIT = 50;
+
 server.tool(
   'nexus_health',
   'Show diagnostics: broken references, duplicates, orphan atoms, missing frontmatter. Use to audit knowledge graph health.',
@@ -316,8 +321,10 @@ server.tool(
     type: z.string().optional().describe('Filter: broken_reference, missing_frontmatter, duplicate, orphan, stale'),
   },
   async ({ type }) => {
-    const diags = getDiagnostics(db, type);
+    const diags = getDiagnostics(db, type, HEALTH_DETAIL_LIMIT);
     const stats = getStats(db);
+    const totalForType = type ? (stats.diagnosticsByType[type] ?? 0) : stats.totalDiagnostics;
+    const omitted = totalForType - diags.length;
 
     const summary = `# Nexus Health Report
 
@@ -326,9 +333,9 @@ server.tool(
 
 ${Object.entries(stats.diagnosticsByType).map(([t, c]) => `- ${t}: ${c}`).join('\n')}
 
-## Details
+## Details${type ? ` (${type})` : ''} — showing ${diags.length} of ${totalForType}
 
-${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}` : ''}`).join('\n')}`;
+${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}` : ''}`).join('\n')}${omitted > 0 ? `\n- ...and ${omitted} more (pass \`type\` to narrow, or query the diagnostics table directly)` : ''}`;
 
     return { content: [{ type: 'text', text: summary }] };
   }

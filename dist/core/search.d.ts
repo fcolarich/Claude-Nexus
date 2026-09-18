@@ -94,9 +94,13 @@ export declare function listAtoms(db: Database.Database, options?: {
  */
 export declare function getAtomLinks(db: Database.Database, atomId: string): AtomLink[];
 /**
- * Get all diagnostics, optionally filtered by type.
+ * Get diagnostics, optionally filtered by type and capped at `limit` rows
+ * (most recent first). Omit `limit` for the full set — callers that render
+ * over a size-bounded transport (MCP) must pass one; a live corpus can carry
+ * 100k+ diagnostic rows, so an unbounded fetch there both stalls the query
+ * and produces a response too large for the transport.
  */
-export declare function getDiagnostics(db: Database.Database, type?: string): Diagnostic[];
+export declare function getDiagnostics(db: Database.Database, type?: string, limit?: number): Diagnostic[];
 /**
  * Get all sessions, optionally filtered.
  */
