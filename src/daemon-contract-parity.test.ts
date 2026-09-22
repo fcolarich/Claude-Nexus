@@ -114,24 +114,36 @@ beforeAll(async () => {
 }, 20_000);
 
 afterAll(async () => {
-  daemonChild?.kill();
+  if (daemonChild && !daemonChild.killed) {
+    const exited = new Promise<void>(resolve => daemonChild!.once('exit', () => resolve()));
+    daemonChild.kill();
+    await Promise.race([exited, new Promise(r => setTimeout(r, 3000))]);
+  }
   // Belt-and-suspenders retry — spawned child processes (the daemon and any
   // degraded-mode mcp/server.js instances) can briefly hold their DB file
-  // open on Windows after exiting.
-  for (let attempt = 0; attempt < 6; attempt++) {
+  // (or even the directory itself, via daemon.log's fs.openSync append
+  // handle) open on Windows after exiting, worse under full-suite
+  // concurrency where process teardown is slower.
+  for (let attempt = 0; attempt < 10; attempt++) {
     try {
       rmSync(homeDir, { recursive: true, force: true });
       return;
     } catch (err) {
-      if (attempt === 5) throw err;
-      await new Promise(r => setTimeout(r, 300));
+      if (attempt === 9) throw err;
+      await new Promise(r => setTimeout(r, 500));
     }
   }
 });
 
 describeMaybe('daemon-contract-parity', () => {
   const proxyEnv = () => ({ ...process.env, USERPROFILE: homeDir, HOME: homeDir });
-  const degradedEnv = () => ({ ...process.env, USERPROFILE: join(homeDir, 'no-daemon-here'), HOME: join(homeDir, 'no-daemon-here') });
+  // NEXUS_DAEMON_AUTOSPAWN=0 keeps this genuinely degraded — without it the
+  // client would transparently spawn its own daemon on first use and the
+  // "degraded" run would silently become a second proxy run instead.
+  const degradedEnv = () => ({
+    ...process.env, USERPROFILE: join(homeDir, 'no-daemon-here'), HOME: join(homeDir, 'no-daemon-here'),
+    NEXUS_DAEMON_AUTOSPAWN: '0',
+  });
 
   it('nexus_stats is byte-identical between proxy and degraded mode', async () => {
     // Degraded mode needs its OWN seeded DB at a different home, since no

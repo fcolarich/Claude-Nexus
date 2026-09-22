@@ -35,7 +35,10 @@ function nexusMemDir(): string {
 
 describe('ensureDaemonReady', () => {
   it('returns null (not throw) when nothing is listening and autoSpawn is false', async () => {
-    const client = await ensureDaemonReady(cfg, { autoSpawn: false });
+    // Isolated port — a real daemon may legitimately already be running on
+    // the configured default port on this machine.
+    const isolatedCfg: NexusConfig = { ...cfg, daemon: { ...cfg.daemon, port: 40000 + (process.pid % 10000) } };
+    const client = await ensureDaemonReady(isolatedCfg, { autoSpawn: false });
     expect(client).toBeNull();
   });
 
@@ -46,7 +49,15 @@ describe('ensureDaemonReady', () => {
     // autoSpawn:true but no daemon ever comes up (spawnFn is a no-op stub) —
     // ensureDaemonReady will poll until startup_timeout_ms then give up and
     // return null. Use a short timeout override via cfg mutation for speed.
-    const fastCfg: NexusConfig = { ...cfg, daemon: { ...cfg.daemon, startup_timeout_ms: 300, poll_interval_ms: 50 } };
+    // Also isolate the port — a real daemon may legitimately already be
+    // running on the configured default port on this machine (that's the
+    // whole point of the feature), which would make ensureDaemonReady find
+    // it and skip spawning, failing this test for a reason unrelated to
+    // what it's checking.
+    const fastCfg: NexusConfig = {
+      ...cfg,
+      daemon: { ...cfg.daemon, port: 40000 + (process.pid % 10000), startup_timeout_ms: 300, poll_interval_ms: 50 },
+    };
 
     await ensureDaemonReady(fastCfg, { spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn, autoSpawn: true });
 

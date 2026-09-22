@@ -18,7 +18,13 @@ import type { MemoryType, DecayClass } from '../core/types.js';
 
 let daemonClientPromise: Promise<DaemonClient | null> | null = null;
 function getDaemonClient(): Promise<DaemonClient | null> {
-  if (!daemonClientPromise) daemonClientPromise = ensureDaemonReady(getNexusConfig());
+  if (!daemonClientPromise) {
+    // NEXUS_DAEMON_AUTOSPAWN=0 is an explicit opt-out (also used by tests
+    // that need a genuinely degraded run, not one that transparently
+    // self-spawns a fresh daemon and gets the same result a different way).
+    const autoSpawn = process.env.NEXUS_DAEMON_AUTOSPAWN !== '0';
+    daemonClientPromise = ensureDaemonReady(getNexusConfig(), { autoSpawn });
+  }
   return daemonClientPromise;
 }
 
