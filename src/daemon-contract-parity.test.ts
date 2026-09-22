@@ -1,0 +1,178 @@
+/**
+ * End-to-end parity check: spawns the real dist/mcp/server.js child process
+ * twice against the same seeded DB — once with a live daemon reachable
+ * (proxy mode), once with none (degraded mode) — and asserts each tool's
+ * JSON-RPC response text is byte-identical between the two. This is the
+ * actual black-box contract the design relies on: daemon-server.ts and
+ * mcp/server.ts's degraded branch are two hand-duplicated copies of the
+ * same rendering logic for most tools (only search/crossref/promotions
+ * share code via core/*+format.ts), so only a real end-to-end run can catch
+ * drift between them.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+import { initializeSchema } from './core/database.js';
+import { insertMemory } from './core/memories.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const distMcpServer = join(__dirname, '..', 'dist', 'mcp', 'server.js');
+const distDaemonServer = join(__dirname, '..', 'dist', 'daemon-server.js');
+
+const shouldRun = existsSync(distMcpServer) && existsSync(distDaemonServer);
+const describeMaybe = shouldRun ? describe : describe.skip;
+
+let homeDir: string;
+let daemonChild: ChildProcess | undefined;
+let testPort: number;
+
+function seedDb(dbPath: string): void {
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const db = new Database(dbPath);
+  initializeSchema(db);
+  insertMemory(db, {
+    title: 'Parity fixture memory',
+    body: 'A deterministic memory used only by daemon-contract-parity.test.ts.',
+    memory_type: 'insight',
+    scope: 'global',
+    project: null,
+    confidence: 0.9,
+    decay_class: 'implementation',
+    review_status: 'approved',
+    source_session_id: null,
+    discovered_from: null,
+    tags: ['parity-fixture'],
+    promotion_target: 'none',
+    load_at_init: false,
+  });
+  // A mangled-cwd project row so resolveProjectFromCwd's skeleton-match
+  // fallback (project-root.ts:79-93) has something real to exercise.
+  db.prepare(
+    `INSERT INTO sessions (session_id, project, status, jsonl_path) VALUES (?, ?, ?, ?)`
+  ).run('parity-fixture-session', 'C--Voodoo-Paper2', 'idle', '/dev/null');
+  db.close();
+}
+
+/** Spawns dist/mcp/server.js, sends one JSON-RPC tools/call, returns its response text. */
+function callTool(env: NodeJS.ProcessEnv, name: string, args: Record<string, unknown>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [distMcpServer], { stdio: ['pipe', 'pipe', 'pipe'], env });
+    let buf = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`timeout calling ${name}`)); }, 15_000);
+
+    child.stdout.on('data', (d: Buffer) => {
+      buf += d.toString();
+      const lines = buf.split('\n').filter(Boolean);
+      for (const line of lines) {
+        try {
+          const msg = JSON.parse(line);
+          if (msg.id === 2 && msg.result) {
+            clearTimeout(timer);
+            child.kill();
+            resolve(msg.result.content?.[0]?.text ?? JSON.stringify(msg.result));
+            return;
+          }
+        } catch { /* partial line, keep buffering */ }
+      }
+    });
+    child.on('error', reject);
+
+    child.stdin.write(JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'parity-test', version: '1' } },
+    }) + '\n');
+    setTimeout(() => {
+      child.stdin.write(JSON.stringify({
+        jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args },
+      }) + '\n');
+    }, 300);
+  });
+}
+
+beforeAll(async () => {
+  homeDir = mkdtempSync(join(tmpdir(), 'nexus-parity-test-'));
+  const dbPath = join(homeDir, '.claude', 'memories', 'nexus.db');
+  seedDb(dbPath);
+
+  testPort = 45000 + (process.pid % 5000);
+  const daemonEnv = { ...process.env, USERPROFILE: homeDir, HOME: homeDir, NEXUS_DAEMON_PORT: String(testPort) };
+  daemonChild = spawn(process.execPath, [distDaemonServer], { stdio: 'ignore', env: daemonEnv });
+
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${testPort}/health`, { signal: AbortSignal.timeout(500) });
+      if (res.ok) return;
+    } catch { /* not up yet */ }
+    await new Promise(r => setTimeout(r, 150));
+  }
+  throw new Error('parity-test daemon did not become healthy in time');
+}, 20_000);
+
+afterAll(async () => {
+  daemonChild?.kill();
+  // Belt-and-suspenders retry — spawned child processes (the daemon and any
+  // degraded-mode mcp/server.js instances) can briefly hold their DB file
+  // open on Windows after exiting.
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      rmSync(homeDir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (attempt === 5) throw err;
+      await new Promise(r => setTimeout(r, 300));
+    }
+  }
+});
+
+describeMaybe('daemon-contract-parity', () => {
+  const proxyEnv = () => ({ ...process.env, USERPROFILE: homeDir, HOME: homeDir });
+  const degradedEnv = () => ({ ...process.env, USERPROFILE: join(homeDir, 'no-daemon-here'), HOME: join(homeDir, 'no-daemon-here') });
+
+  it('nexus_stats is byte-identical between proxy and degraded mode', async () => {
+    // Degraded mode needs its OWN seeded DB at a different home, since no
+    // daemon is reachable there and it must open its own connection.
+    const degradedHome = join(homeDir, 'no-daemon-here');
+    seedDb(join(degradedHome, '.claude', 'memories', 'nexus.db'));
+
+    const [proxyText, degradedText] = await Promise.all([
+      callTool(proxyEnv(), 'nexus_stats', {}),
+      callTool(degradedEnv(), 'nexus_stats', {}),
+    ]);
+    expect(proxyText).toBe(degradedText);
+  });
+
+  it('nexus_sessions is byte-identical between proxy and degraded mode', async () => {
+    const [proxyText, degradedText] = await Promise.all([
+      callTool(proxyEnv(), 'nexus_sessions', {}),
+      callTool(degradedEnv(), 'nexus_sessions', {}),
+    ]);
+    expect(proxyText).toBe(degradedText);
+  });
+
+  it('nexus_project resolves a mangled cwd via the skeleton-match fallback identically in both modes', async () => {
+    // "C:VoodooPaper2" collapses to the same alphanumeric skeleton as the
+    // seeded "C--Voodoo-Paper2" project (project-root.ts's fuzzy-recovery
+    // branch) — exercises the exact path the design review flagged as
+    // needing parity coverage.
+    const args = { cwd: 'C:VoodooPaper2' };
+    const [proxyText, degradedText] = await Promise.all([
+      callTool(proxyEnv(), 'nexus_project', args),
+      callTool(degradedEnv(), 'nexus_project', args),
+    ]);
+    expect(proxyText).toBe(degradedText);
+  });
+
+  it('nexus_search (shared core/crossref.ts+format.ts path) is byte-identical', async () => {
+    const args = { query: 'parity fixture' };
+    const [proxyText, degradedText] = await Promise.all([
+      callTool(proxyEnv(), 'nexus_search', args),
+      callTool(degradedEnv(), 'nexus_search', args),
+    ]);
+    expect(proxyText).toBe(degradedText);
+  });
+});
