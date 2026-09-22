@@ -110,4 +110,50 @@ describe('ensureDaemonReady', () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
     void token;
   });
+
+  // A daemon left behind by a test run squats the default port serving a
+  // temp-dir DB. Its token doesn't match, so every real call 401s and
+  // silently degrades forever. The dbPath identity check is what catches it.
+  async function startFakeDaemon(dbPath: string): Promise<{ port: number; close: () => Promise<void> }> {
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://internal');
+      if (url.pathname === ROUTES.health && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true, pid: 4242, protocolVersion: DAEMON_PROTOCOL_VERSION, buildStamp: 'x',
+          dbPath, port: 0, uptimeMs: 0,
+        }));
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    return { port, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
+  }
+
+  it('refuses a daemon serving a different database and does not spawn over it', async () => {
+    const foreign = await startFakeDaemon(join(tmpdir(), 'nexus-parity-test-xxxx', '.claude', 'memories', 'nexus.db'));
+    const spawnFn = vi.fn(() => ({ on: vi.fn(), unref: vi.fn() }));
+    const foreignCfg: NexusConfig = { ...cfg, daemon: { ...cfg.daemon, port: foreign.port } };
+
+    const client = await ensureDaemonReady(foreignCfg, {
+      spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
+      autoSpawn: true,
+    });
+
+    expect(client).toBeNull();
+    expect(spawnFn).not.toHaveBeenCalled(); // spawning would just fail to bind the squatted port
+    await foreign.close();
+  });
+
+  it('accepts a daemon serving this home directory\'s database', async () => {
+    const own = await startFakeDaemon(join(nexusMemDir(), 'nexus.db'));
+    const ownCfg: NexusConfig = { ...cfg, daemon: { ...cfg.daemon, port: own.port } };
+
+    const client = await ensureDaemonReady(ownCfg, { autoSpawn: false });
+
+    expect(client).not.toBeNull();
+    await own.close();
+  });
 });

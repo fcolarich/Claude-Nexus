@@ -140,9 +140,12 @@ describeMaybe('daemon-contract-parity', () => {
   // NEXUS_DAEMON_AUTOSPAWN=0 keeps this genuinely degraded — without it the
   // client would transparently spawn its own daemon on first use and the
   // "degraded" run would silently become a second proxy run instead.
+  // NEXUS_DAEMON_PORT is pinned as well: without it this env resolves to the
+  // real default port, so any daemon it does spawn squats the port a
+  // production session expects — serving this test's temp DB.
   const degradedEnv = () => ({
     ...process.env, USERPROFILE: join(homeDir, 'no-daemon-here'), HOME: join(homeDir, 'no-daemon-here'),
-    NEXUS_DAEMON_AUTOSPAWN: '0',
+    NEXUS_DAEMON_AUTOSPAWN: '0', NEXUS_DAEMON_PORT: String(testPort + 1),
   });
 
   it('nexus_stats is byte-identical between proxy and degraded mode', async () => {

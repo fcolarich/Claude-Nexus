@@ -66,6 +66,13 @@ function nexusDir(): string {
   return path.join(os.homedir(), '.claude', 'memories');
 }
 
+// Mirrors core/database.ts's DB_PATH. Duplicated deliberately: this module is
+// loaded by the per-prompt hook, which must not pay for better-sqlite3 and
+// sqlite-vec just to compare a path.
+function expectedDbPath(): string {
+  return path.join(nexusDir(), 'nexus.db');
+}
+
 type DaemonRecord = {
   pid: number;
   port: number;
@@ -307,10 +314,20 @@ export async function ensureDaemonReady(cfg: NexusConfig, deps?: EnsureDaemonRea
   const record = readDaemonRecord(dir);
   const port = record?.port ?? cfg.daemon.port;
 
-  async function tryConnect(): Promise<DaemonClient | 'skew' | null> {
+  async function tryConnect(): Promise<DaemonClient | 'skew' | 'foreign' | null> {
     try {
       const h = await health(cfg, port);
       if (!h.ok) return null;
+      // A daemon left over from a test run serves a temp-dir DB on this port.
+      // Its token won't match ours, so every call would 401 and degrade —
+      // silently, forever. Refuse it loudly instead.
+      if (h.dbPath && path.resolve(h.dbPath) !== path.resolve(expectedDbPath())) {
+        console.warn(
+          `[daemon-client] port ${port} is held by a foreign daemon (pid ${h.pid}) serving ${h.dbPath} — ` +
+          `expected ${expectedDbPath()}. Kill that process; running degraded until then.`,
+        );
+        return 'foreign';
+      }
       const token = readToken(dir) ?? '';
       if (h.protocolVersion !== DAEMON_PROTOCOL_VERSION) {
         await shutdownStaleDaemon(cfg, port, token);
@@ -324,6 +341,12 @@ export async function ensureDaemonReady(cfg: NexusConfig, deps?: EnsureDaemonRea
   }
 
   const first = await tryConnect();
+  if (first === 'foreign') {
+    // Spawning would only fail to bind the squatted port. Degrade for the
+    // cooldown window instead of paying that cost on every call.
+    markDead();
+    return null;
+  }
   if (first === 'skew') {
     // Stale daemon shut down above — fall through to the spawn path below,
     // same as the cold-start case, instead of giving up.
@@ -366,6 +389,7 @@ export async function ensureDaemonReady(cfg: NexusConfig, deps?: EnsureDaemonRea
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, cfg.daemon.poll_interval_ms));
     const result = await tryConnect();
+    if (result === 'foreign') { markDead(); return null; }
     if (result === 'skew') continue; // shut down again if it's still stale — keep polling
     if (result) return result;
   }
