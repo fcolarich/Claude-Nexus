@@ -235,7 +235,7 @@ function makeClient(cfg: NexusConfig, port: number, token: string): DaemonClient
 
 const SPAWN_ENV_ALLOWLIST = [
   'PATH', 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'TEMP', 'TMP',
-  'LLAMA_SWAP_BASE_URL', 'PYTHON_BIN', 'VCC_COMPACT_MODULES_PATH', 'NEXUS_DB',
+  'LLAMA_SWAP_BASE_URL', 'PYTHON_BIN', 'VCC_COMPACT_MODULES_PATH', 'NEXUS_DB', 'NEXUS_DAEMON_PORT',
 ];
 
 function buildSpawnEnv(): NodeJS.ProcessEnv {

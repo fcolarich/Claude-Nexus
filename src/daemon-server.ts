@@ -279,7 +279,12 @@ export class DaemonListenError extends Error {
 
 export async function startDaemon(overrides?: { port?: number; host?: string }, deps?: DaemonDeps): Promise<DaemonHandle> {
   const cfg = getNexusConfig();
-  const port = overrides?.port ?? cfg.daemon.port;
+  // NEXUS_DAEMON_PORT lets a spawned child (which always calls startDaemon()
+  // with no overrides from main()) still bind an ephemeral port — needed so
+  // tests can spawn a real daemon without colliding with a real one already
+  // running on the configured default port.
+  const envPort = process.env.NEXUS_DAEMON_PORT ? Number(process.env.NEXUS_DAEMON_PORT) : undefined;
+  const port = overrides?.port ?? envPort ?? cfg.daemon.port;
   const host = overrides?.host ?? cfg.daemon.host;
 
   const db = deps?.db ?? openDatabase();
