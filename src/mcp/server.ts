@@ -9,6 +9,7 @@ import { openDatabase, initializeSchema } from '../core/database.js';
 import { runFullIndex } from '../indexer/indexer.js';
 import { resolveProjectFromCwd } from '../core/project-root.js';
 import { crossref } from '../core/crossref.js';
+import { getPromotionCandidates } from '../core/promotions.js';
 import { extractIdentifiers, unionIdentifiers } from '../core/identifiers.js';
 import { computeAtomId, computeHash } from '../indexer/parser.js';
 import type { Atom } from '../core/types.js';
@@ -660,51 +661,24 @@ server.tool(
   },
   async ({ project, cwd, target }) => {
     const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
-
-    let sql = `SELECT id, title, body, confidence, source_session_id, promotion_target
-               FROM memories
-               WHERE promotion_target != 'none'
-                 AND promoted_to IS NULL
-                 AND review_status != 'rejected'
-                 AND superseded_by IS NULL`;
-    const params: (string)[] = [];
-
-    if (effectiveProject) {
-      sql += ` AND project = ?`;
-      params.push(effectiveProject);
-    }
-    if (target) {
-      sql += ` AND promotion_target = ?`;
-      params.push(target);
-    }
-
-    sql += ` ORDER BY promotion_target, confidence DESC`;
-
-    const rows = db.prepare(sql).all(...params) as {
-      id: string;
-      title: string;
-      body: string;
-      confidence: number;
-      source_session_id: string | null;
-      promotion_target: string;
-    }[];
+    const rows = getPromotionCandidates(db, { project: effectiveProject, target });
 
     if (rows.length === 0) {
       return { content: [{ type: 'text', text: 'No promotion candidates found.' }] };
     }
 
-    // Group by promotion_target
+    // Group by promotion target
     const grouped = new Map<string, typeof rows>();
     for (const row of rows) {
-      const bucket = grouped.get(row.promotion_target) ?? [];
+      const bucket = grouped.get(row.promotionTarget) ?? [];
       bucket.push(row);
-      grouped.set(row.promotion_target, bucket);
+      grouped.set(row.promotionTarget, bucket);
     }
 
     const sections: string[] = [];
     for (const [tgt, candidates] of grouped) {
       const lines = candidates.map(c => {
-        const session = c.source_session_id ? ` session:${c.source_session_id.slice(0, 8)}` : '';
+        const session = c.sourceSessionId ? ` session:${c.sourceSessionId.slice(0, 8)}` : '';
         const conf = (c.confidence * 100).toFixed(0);
         return `- **${c.title}** (${conf}%${session})\n  ${c.body.slice(0, 200).replace(/\n/g, ' ')}\n  _id: ${c.id}_`;
       });
