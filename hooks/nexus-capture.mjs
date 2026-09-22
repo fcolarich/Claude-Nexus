@@ -52,7 +52,8 @@ try {
     } catch { /* unwritable log — fall back to ignore rather than lose capture */ }
 
     try {
-      const child = spawn(process.execPath, [runner, sessionId, transcriptPath, cwd], {
+      // The event name decides whether the runner may defer a small window.
+      const child = spawn(process.execPath, [runner, sessionId, transcriptPath, cwd, payload.hook_event_name ?? ''], {
         detached: true,
         stdio,
       });

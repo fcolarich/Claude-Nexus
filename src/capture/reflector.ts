@@ -30,7 +30,30 @@ export interface ReflectOptions {
   transcript_path: string;
   project: string | null;
   cwd?: string;
+  /** Wait for at least this many new transcript lines before spending a model call. */
+  minNewLines?: number;
+  /** Ignore minNewLines — the session is ending or compacting, so there is no "later". */
+  force?: boolean;
 }
+
+/**
+ * reflect() itself never throttles — the caller decides, because only the
+ * caller knows which hook event fired. The runner passes RUNNER_MIN_NEW_LINES
+ * on a Stop and forces on SessionEnd/PreCompact.
+ */
+const DEFAULT_MIN_NEW_LINES = 0;
+
+/** Lease length for the per-session reflect lock — longer than any single extraction. */
+const LOCK_MINUTES = 10;
+
+/**
+ * Scopes a memory type may claim. Everything else is clamped to the project
+ * it came from: the extraction prompt reads "only meaningful inside this
+ * project" strictly, so general observations defaulted to global and 1,287
+ * of them — book notes, philosophy, business asides — now pollute recall for
+ * every other project.
+ */
+const GLOBAL_ELIGIBLE_TYPES = new Set(['preference', 'correction', 'tool_quirk']);
 
 export interface ReflectDeps {
   extract?: Extractor;
@@ -59,6 +82,8 @@ export interface ReflectResult {
   upgraded: number;
   touchedIds: string[]; // every memory id inserted/reconfirmed/superseded this run — for scoped export
   skipped: boolean;     // Observer gate skipped the LLM call
+  deferred?: boolean;                // too few new lines yet — cursor held, retried next firing
+  busy?: boolean;                    // another runner holds this session's lock
   extraction_failed?: boolean;       // the model call failed — cursor deliberately NOT advanced
   excluded_reason?: string | null;   // set when the origin gate refused the session
   redactions?: number;               // raw redacted-span count across both gates (D-007/D-008)
@@ -161,6 +186,31 @@ export async function reflect(
     return { session_id: opts.session_id, project: opts.project, newLines: window.newLines, extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true };
   }
 
+  // Throttle: wait for a few turns' worth of material rather than paying for
+  // a model call per assistant turn. The cursor is held, so nothing is lost.
+  const minNewLines = opts.minNewLines ?? DEFAULT_MIN_NEW_LINES;
+  if (!opts.force && window.newLines < minNewLines) {
+    return {
+      session_id: opts.session_id, project: opts.project, newLines: window.newLines,
+      extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true, deferred: true,
+    };
+  }
+
+  // Per-session lock. A conditional UPDATE is the whole mechanism: whoever
+  // flips the lease from expired/NULL owns the session until it expires.
+  const claimed = db.prepare(
+    `UPDATE sessions SET reflecting_until = datetime('now', '+${LOCK_MINUTES} minutes')
+     WHERE session_id = ? AND (reflecting_until IS NULL OR reflecting_until < datetime('now'))`
+  ).run(opts.session_id).changes;
+  if (claimed === 0) {
+    return {
+      session_id: opts.session_id, project: opts.project, newLines: window.newLines,
+      extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true, busy: true,
+    };
+  }
+  const releaseLock = () =>
+    db.prepare(`UPDATE sessions SET reflecting_until = NULL WHERE session_id = ?`).run(opts.session_id);
+
   // Pre-extraction compaction — feed the Haiku extractor compacted text when
   // available; fail-open to the raw condensed window text on any error.
   let extractionText = window.text;
@@ -188,6 +238,7 @@ export async function reflect(
     const message = (err as Error).message;
     console.error(`[claude-nexus] extraction failed for session ${opts.session_id}, cursor held at ${fromIndex}:`, message);
     db.prepare(`UPDATE sessions SET last_reflect_error = ? WHERE session_id = ?`).run(message, opts.session_id);
+    releaseLock();
     return {
       session_id: opts.session_id, project: opts.project, newLines: window.newLines,
       extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true,
@@ -215,7 +266,12 @@ export async function reflect(
   let upgraded = 0;
   const touchedIds: string[] = [];
 
-  for (const c of candidates) {
+  for (const rawCandidate of candidates) {
+    // Clamp scope by type before anything consumes it — dedup, insert and
+    // export all key off scope/project.
+    const c = rawCandidate.scope === 'global' && !GLOBAL_ELIGIBLE_TYPES.has(rawCandidate.memory_type)
+      ? { ...rawCandidate, scope: 'project' as const }
+      : rawCandidate;
     const memProject = c.scope === 'project' ? opts.project : null;
 
     // Semantic dedup — a near-identical memory already exists -> reconfirm it.
@@ -302,6 +358,7 @@ export async function reflect(
   }
 
   advanceCursor(window.totalLines);
+  releaseLock();
 
   if (allRedactions.length > 0) {
     const kinds = [...new Set(allRedactions)].sort();

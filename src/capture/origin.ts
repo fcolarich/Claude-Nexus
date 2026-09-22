@@ -24,6 +24,8 @@ export interface OriginVerdict {
 export interface ExcludeConfig {
   commands: string[];
   scheduled_tasks: string[];
+  /** Case-insensitive substrings of the session cwd. */
+  cwd_patterns?: string[];
 }
 
 const NOT_EXCLUDED: OriginVerdict = { excluded: false, reason: null };
@@ -80,6 +82,17 @@ export function classifyOrigin(
   const optOut = env.NEXUS_NO_CAPTURE;
   if (optOut && optOut !== '0' && optOut.toLowerCase() !== 'false') {
     return { excluded: true, reason: 'NEXUS_NO_CAPTURE' };
+  }
+
+  // Where the session runs is as good a signal as which command started it,
+  // and it needs no transcript. Book work reached Nexus through the Skill
+  // tool and through plain sessions in the vault, neither of which writes a
+  // <command-name> marker the denylist could match.
+  const cwdLower = (cwd ?? '').toLowerCase();
+  for (const pattern of cfg.cwd_patterns ?? []) {
+    if (pattern && cwdLower.includes(pattern.toLowerCase())) {
+      return { excluded: true, reason: `cwd:${pattern}` };
+    }
   }
 
   let head: string;

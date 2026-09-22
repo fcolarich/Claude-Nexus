@@ -72,6 +72,13 @@ exclude:
     - book-encyclopedia-batch
   scheduled_tasks:
     - nexus-memory-distill
+  # Case-insensitive substrings of the session cwd. Book/vault work reached
+  # Nexus through the Skill tool and through plain sessions in the vault,
+  # neither of which writes a <command-name> marker the denylist could match.
+  cwd_patterns:
+    - BookVault
+    - epub_zettelkasten
+    - Automatic Encyclopedias
 
 # Daemon — shared background process serving the MCP server's tools + the
 # UserPromptSubmit hook, so concurrent Claude Code sessions don't each open

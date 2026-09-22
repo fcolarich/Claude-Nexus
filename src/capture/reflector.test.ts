@@ -142,6 +142,85 @@ describe('reflect', () => {
     db.close();
   });
 
+  // Stop fires after every assistant turn, so capture ran up to 2 Haiku calls
+  // per turn on near-identical windows. Small windows wait for more material
+  // unless the caller forces (SessionEnd/PreCompact), and the cursor is held
+  // so nothing is lost by waiting.
+  it('defers a small window on a Stop firing, without advancing the cursor', async () => {
+    const db = freshDb();
+    const p = makeTranscript(SIGNAL_TRANSCRIPT);
+    const extract = vi.fn(async () => [candA]);
+    const r = await reflect(db, { session_id: 's-throttle', transcript_path: p, project: 'proj', minNewLines: 100 },
+      { extract, embed: async (t) => vecFromText(t) });
+
+    expect(r.skipped).toBe(true);
+    expect(r.deferred).toBe(true);
+    expect(extract).not.toHaveBeenCalled();
+    const cursor = (db.prepare(`SELECT last_reflected_index FROM sessions WHERE session_id='s-throttle'`).get() as { last_reflected_index: number }).last_reflected_index;
+    expect(cursor).toBe(0);
+    db.close();
+  });
+
+  it('processes a small window anyway when the caller forces it', async () => {
+    const db = freshDb();
+    const p = makeTranscript(SIGNAL_TRANSCRIPT);
+    const r = await reflect(db, { session_id: 's-forced', transcript_path: p, project: 'proj', minNewLines: 100, force: true },
+      { extract: async () => [candA], embed: async (t) => vecFromText(t) });
+
+    expect(r.deferred).toBeFalsy();
+    expect(r.inserted).toBe(1);
+    db.close();
+  });
+
+  // Two runners on the same session paid for the same Haiku call twice, and
+  // the slower one could write back an older cursor.
+  it('refuses to run while another runner holds the session', async () => {
+    const db = freshDb();
+    const p = makeTranscript(SIGNAL_TRANSCRIPT);
+    const slowExtract = vi.fn(async () => {
+      await new Promise(r => setTimeout(r, 50));
+      return [candA];
+    });
+
+    const [first, second] = await Promise.all([
+      reflect(db, { session_id: 's-lock', transcript_path: p, project: 'proj' }, { extract: slowExtract, embed: async (t) => vecFromText(t) }),
+      reflect(db, { session_id: 's-lock', transcript_path: p, project: 'proj' }, { extract: slowExtract, embed: async (t) => vecFromText(t) }),
+    ]);
+
+    const busy = [first, second].filter(r => r.busy);
+    expect(busy).toHaveLength(1);
+    expect(slowExtract).toHaveBeenCalledTimes(1);
+    db.close();
+  });
+
+  // The corpus holds 1,287 live global memories, many of them book and
+  // philosophy notes: the extraction prompt sends anything not strictly
+  // project-specific to global, where it pollutes every other project.
+  it('keeps a global-scoped insight out of the global bank', async () => {
+    const db = freshDb();
+    const p = makeTranscript(SIGNAL_TRANSCRIPT);
+    const globalInsight = { ...candA, title: 'A general principle', body: 'Craftsman mindset beats passion mindset in career capital.', memory_type: 'insight' as const, scope: 'global' as const };
+    await reflect(db, { session_id: 's-scope', transcript_path: p, project: 'proj' },
+      { extract: async () => [globalInsight], embed: async (t) => vecFromText(t) });
+
+    const row = db.prepare(`SELECT scope, project FROM memories WHERE title = 'A general principle'`).get() as { scope: string; project: string };
+    expect(row.scope).toBe('project');
+    expect(row.project).toBe('proj');
+    db.close();
+  });
+
+  it('still allows global scope for the types that are genuinely cross-project', async () => {
+    const db = freshDb();
+    const p = makeTranscript(SIGNAL_TRANSCRIPT);
+    const pref = { ...candB, title: 'Commit style', body: 'Never add co-author trailers to commits.', memory_type: 'preference' as const, scope: 'global' as const };
+    await reflect(db, { session_id: 's-scope2', transcript_path: p, project: 'proj' },
+      { extract: async () => [pref], embed: async (t) => vecFromText(t) });
+
+    const row = db.prepare(`SELECT scope FROM memories WHERE title = 'Commit style'`).get() as { scope: string };
+    expect(row.scope).toBe('global');
+    db.close();
+  });
+
   it('skips a trivial window via the Observer gate', async () => {
     const db = freshDb();
     const p = makeTranscript([userMsg('hi')]);

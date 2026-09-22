@@ -95,8 +95,17 @@ export async function runFeedbackPass(
   writeStateFile(sessionId, stateDir, entries);
 }
 
+/**
+ * Stop fires after every assistant turn. Without a floor, capture spent a
+ * Haiku call per turn on near-identical windows; with one, the cursor simply
+ * waits for a few turns' worth of material. SessionEnd and PreCompact force,
+ * because for them there is no "next firing".
+ */
+const RUNNER_MIN_NEW_LINES = 40;
+const FORCING_EVENTS = new Set(['SessionEnd', 'PreCompact']);
+
 async function main(): Promise<void> {
-  const [sessionId, transcriptPath, cwd] = process.argv.slice(2);
+  const [sessionId, transcriptPath, cwd, hookEvent] = process.argv.slice(2);
   if (!sessionId || !transcriptPath) {
     console.error('[nexus-reflect] usage: runner.js <session_id> <transcript_path> [cwd]');
     process.exit(1);
@@ -114,6 +123,8 @@ async function main(): Promise<void> {
       transcript_path: transcriptPath,
       project,
       cwd,
+      minNewLines: RUNNER_MIN_NEW_LINES,
+      force: FORCING_EVENTS.has(hookEvent ?? ''),
     });
 
     if (result.excluded_reason) {

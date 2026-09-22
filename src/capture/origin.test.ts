@@ -42,6 +42,21 @@ const plainLine = JSON.stringify({
 });
 
 describe('classifyOrigin', () => {
+  // Book work reached Nexus through the Skill tool and through plain vault
+  // sessions — neither writes a <command-name> marker to match on, so the
+  // command denylist never saw them and the notes landed in global scope.
+  it('excludes a session whose cwd matches a denied pattern', () => {
+    const bookCfg = { ...cfg, cwd_patterns: ['BookVault'] };
+    const v = classifyOrigin(transcript(plainLine), 'C:\\Users\\me\\Obsidian\\bookvault\\Books', bookCfg, {});
+    expect(v.excluded).toBe(true);
+    expect(v.reason).toBe('cwd:BookVault');
+  });
+
+  it('leaves an ordinary project cwd alone', () => {
+    const bookCfg = { ...cfg, cwd_patterns: ['BookVault'] };
+    expect(classifyOrigin(transcript(plainLine), projectCwd, bookCfg, {}).excluded).toBe(false);
+  });
+
   it('excludes on NEXUS_NO_CAPTURE without needing a transcript', () => {
     const v = classifyOrigin('/does/not/exist.jsonl', projectCwd, cfg, { NEXUS_NO_CAPTURE: '1' });
     expect(v.excluded).toBe(true);

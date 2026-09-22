@@ -61,6 +61,7 @@ export interface NexusConfig {
   exclude: {
     commands: string[];         // slash-command / skill names, with or without leading '/'
     scheduled_tasks: string[];  // <scheduled-task name="..."> values
+    cwd_patterns: string[];     // substrings of the session cwd — book vaults, note stores
   };
   reranker: {
     enabled: boolean;
@@ -131,6 +132,11 @@ const DEFAULTS: NexusConfig = {
     ],
     scheduled_tasks: [
       'nexus-memory-distill',
+    ],
+    cwd_patterns: [
+      'bookvault',
+      'epub_zettelkasten',
+      'automatic encyclopedias',
     ],
   },
   reranker: {

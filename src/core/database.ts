@@ -74,6 +74,7 @@ const MIGRATIONS: Migration[] = [
   { version: 20, name: 'session-reflect-status', up: migrateSessionReflectStatus },
   { version: 21, name: 'recall-events', up: migrateRecallEvents },
   { version: 22, name: 'purge-superseded-vectors', up: migratePurgeSupersededVectors },
+  { version: 23, name: 'session-reflect-lock', up: migrateSessionReflectLock },
 ];
 
 // ── Migration 22: drop vectors of superseded memories ────────────────
@@ -96,6 +97,15 @@ function migratePurgeSupersededVectors(db: Database.Database): void {
       END;
     `);
   } catch { /* memories_vec absent — sqlite-vec not loaded on this machine */ }
+}
+
+// ── Migration 23: reflect lock ───────────────────────────────────────
+// Lease held by the runner currently reflecting this session. Stop fires
+// after every assistant turn, so overlapping runners were paying for the
+// same Haiku call twice and racing each other's cursor writes.
+
+function migrateSessionReflectLock(db: Database.Database): void {
+  try { db.exec(`ALTER TABLE sessions ADD COLUMN reflecting_until TEXT`); } catch {}
 }
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
