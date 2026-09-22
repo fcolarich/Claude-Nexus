@@ -83,6 +83,15 @@ const DEFAULTS = {
         executablePath: 'C:/Fran/tools/llama-swap/llama-swap.exe',
         configPath: 'C:/Fran/tools/llama-swap/config.yaml',
     },
+    daemon: {
+        port: 3211, // NOT 3210 — that's web/server.ts's Express port
+        host: '127.0.0.1',
+        auto_spawn: true,
+        request_timeout_ms: 1_800_000, // matches the MCP tool timeout this project already tolerates
+        startup_timeout_ms: 10_000,
+        poll_interval_ms: 200,
+        busy_timeout_ms: 5_000,
+    },
 };
 let cached = null;
 /**
@@ -111,6 +120,7 @@ export function getNexusConfig() {
         exclude: { ...DEFAULTS.exclude, ...loaded.exclude },
         reranker: { ...DEFAULTS.reranker, ...loaded.reranker },
         llamaSwap: { ...DEFAULTS.llamaSwap, ...loaded.llamaSwap },
+        daemon: { ...DEFAULTS.daemon, ...loaded.daemon },
     };
     cached.capture.export_dir = expandHome(cached.capture.export_dir);
     return cached;

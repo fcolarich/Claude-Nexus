@@ -44,6 +44,15 @@ export interface NexusConfig {
         executablePath: string;
         configPath: string;
     };
+    daemon: {
+        port: number;
+        host: string;
+        auto_spawn: boolean;
+        request_timeout_ms: number;
+        startup_timeout_ms: number;
+        poll_interval_ms: number;
+        busy_timeout_ms: number;
+    };
 }
 /**
  * Load extraction_models.yaml from the repo root. Cached after first read.

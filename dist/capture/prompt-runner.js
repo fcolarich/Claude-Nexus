@@ -12,10 +12,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
-import { openDatabase } from '../core/database.js';
-import { recallByQuery } from '../core/recall.js';
 import { getNexusConfig } from '../core/config.js';
 import { resolveProjectSlug } from '../core/project-root.js';
+import { ensureDaemonReady } from '../daemon-client.js';
 async function readStdin() {
     let input = '';
     process.stdin.setEncoding('utf-8');
@@ -72,26 +71,41 @@ async function main() {
         return;
     const project = resolveProjectSlug(payload.cwd || process.cwd()) ?? null;
     const injected = sessionId ? loadInjected(sessionId) : new Map();
-    const db = openDatabase(process.env.NEXUS_DB);
-    try {
-        const result = await recallByQuery(db, {
-            project,
-            query: prompt,
-            limit: 5,
-            excludeIds: [...injected.keys()],
-        });
-        if (result.items.length === 0 || !result.markdown.trim())
-            return;
-        for (const i of result.items)
-            injected.set(i.memory.id, false);
+    const excludeIds = [...injected.keys()];
+    function emit(markdown, itemIds) {
+        for (const id of itemIds)
+            injected.set(id, false);
         if (sessionId)
             saveInjected(sessionId, injected);
         process.stdout.write(JSON.stringify({
             hookSpecificOutput: {
                 hookEventName: 'UserPromptSubmit',
-                additionalContext: result.markdown,
+                additionalContext: markdown,
             },
         }));
+    }
+    // Never spawn the daemon from this hook — mcp/server.ts owns spawning at
+    // session start. A cold-spawn's ping+poll latency on every session's
+    // first prompt would be worse than just falling back inline this once.
+    const client = await ensureDaemonReady(getNexusConfig(), { autoSpawn: false });
+    if (client) {
+        try {
+            const result = await client.recallByQuery({ project, query: prompt, limit: 5, excludeIds });
+            if (result.itemIds.length > 0 && result.markdown.trim()) {
+                emit(result.markdown, result.itemIds);
+            }
+            return; // proxy path succeeded (even if empty) — skip the degraded fallback
+        }
+        catch { /* fall through to degraded */ }
+    }
+    const { openDatabase } = await import('../core/database.js');
+    const { recallByQuery } = await import('../core/recall.js');
+    const db = openDatabase(process.env.NEXUS_DB);
+    try {
+        const result = await recallByQuery(db, { project, query: prompt, limit: 5, excludeIds });
+        if (result.items.length === 0 || !result.markdown.trim())
+            return;
+        emit(result.markdown, result.items.map(i => i.memory.id));
     }
     finally {
         db.close();
