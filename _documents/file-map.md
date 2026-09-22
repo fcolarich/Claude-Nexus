@@ -7,8 +7,12 @@ Maintained via the `update-file-map` skill.
 
 | File | Role |
 | --- | --- |
-| `src/mcp/server.ts` | MCP server — 20 tools exposed over stdio transport (knowledge, recall, search, project/session management); see NOTE-002 for the full tool audit |
-| `src/web/server.ts` | Express REST API server, port 3210; serves built dashboard from dist-frontend/ |
+| `src/mcp/server.ts` | Thin stdio MCP proxy — 21 tools; 19 try the shared daemon (`daemon-client.ts`) first and fall back to lazy direct-DB "degraded mode" on any failure, `nexus_reindex`/`nexus_backfill` stay fully inline (both drive blocking work that would stall the daemon's event loop) (ADR-20260922184338-66) |
+| `src/daemon-server.ts` | Shared background daemon — single DB connection, owns the logic for 19 of the 21 MCP tools plus `capture/prompt-runner.ts`'s recall-by-query and `web/server.ts`'s consolidate/distill routes; serializes consolidate/distill via an in-process promise chain (no job queue — see ADR-20260922184338-66) |
+| `src/daemon-client.ts` | Daemon client — `ensureDaemonReady()` (ping→spawn→poll, never throws, degrades to null), allowlisted spawn env, build-stamp+protocol-version skew detection (shuts down and respawns a stale daemon), retry-breaker cooldown. `NEXUS_DAEMON_AUTOSPAWN=0` opts a caller out of ever spawning. |
+| `src/daemon-protocol.ts` | Shared wire contract between `daemon-server.ts` and `daemon-client.ts` — `ROUTES` map, `DAEMON_PROTOCOL_VERSION`, request/response types |
+| `src/daemon-auth.ts` | Daemon token auth — `~/.claude/memories/daemon-token`, `X-Nexus-Token` header, timing-safe compare, origin-header rejection |
+| `src/web/server.ts` | Express REST API server, port 3210; serves built dashboard from dist-frontend/; `/api/consolidate`+`/api/distill` proxy through the daemon with inline fallback |
 | `src/cli/index.ts` | CLI entry point — index, search, context, list, health, stats, sessions, watch, backfill, prune-narration, migrate-projects |
 | `hooks/hooks.json` | Claude Code hook manifest — wires UserPromptSubmit (recall) and Stop/PreCompact/SessionEnd (capture) |
 
@@ -17,6 +21,10 @@ Maintained via the `update-file-map` skill.
 | File | Role |
 | --- | --- |
 | `src/core/database.ts` | SQLite init, migrations, schema_version management |
+| `src/core/schema-lock.ts` | Cross-process migration lock (`withSchemaLock`) — heartbeated file lock with stale-holder detection (EPERM treated as alive, a Windows quirk), serializes `initializeSchema()` across the daemon/web/degraded-mode processes |
+| `src/core/db-retry.ts` | `runWithBusyRetry` — busy-retry wrapper for single-statement daemon writes (remember/feedback/set_init/verify/mark_promoted); never used inside a `db.transaction()` callback |
+| `src/core/crossref.ts` | `crossref()` — hybrid dense+BM25 cross-reference query over atoms, extracted from the `nexus_crossref` handler so proxy and degraded MCP modes call the same function |
+| `src/core/promotions.ts` | `getPromotionCandidates()` — promotion-candidate query, extracted from the `nexus_promotions` handler for the same proxy/degraded-parity reason |
 | `src/core/recall.ts` | Memory retrieval — bulk decay-ranked recall (recallMemories, for MCP/web) + prompt-driven semantic recall (recallByQuery) |
 | `src/core/embeddings.ts` | Embedding generation via llama-swap (mxbai-embed-large, `--pooling cls --embd-normalize 2`; OpenAI-compat `/v1/embeddings`); readiness delegates to `llama-swap.ts` |
 | `src/core/reranker.ts` | Cross-encoder reranking client for jina-reranker-v2-base-multilingual, proxied through llama-swap's `/upstream/{model}/rerank` passthrough (standalone Python daemon retired); wired into recallByQuery's KNN floor (ADR-012); readiness delegates to `llama-swap.ts` |
@@ -35,6 +43,7 @@ Maintained via the `update-file-map` skill.
 | `src/capture/prompt-runner.ts` | UserPromptSubmit hook — embeds prompt, injects relevance-floored recall (top 3-5, per-session dedup) |
 | `src/capture/secrets.ts` | Secret detection and in-place redaction — pure, dependency-free |
 | `src/capture/secrets.fixtures.ts` | Shared positive/negative corpus for `secrets.test.ts` and `reflector.test.ts` |
+| `src/mcp/format.ts` | Shared MCP response formatters (`formatSearchResults`/`formatCrossrefResults`/`formatPromotionCandidates`) — both proxy and degraded modes render via these, guaranteeing byte-identical output |
 | `src/core/identifiers.ts` | Deterministic code-like identifier extraction (`extractIdentifiers`, `unionIdentifiers`) — Phase 1 structured-memory: identifiers live in their own column, set-unioned in code during merge, never touched by a model (ADR: Phase 1 zero-loss gate) |
 | `src/core/claims.ts` | Claims data layer — CRUD for the immutable `claims` table (content-addressed ids, `markClaimInvalid`/`embedClaim`), Phase 2 structured-memory |
 | `src/core/claim-dedup.ts` | Claim dedup cascade — `classifyDedupBand` (auto_merge/flag/new), `combinedSimilarity` (embedding+fuzzy blend), `identifiersDisjoint` (any-difference precision veto, ADR-20260820230120-e1) |
@@ -66,7 +75,7 @@ Maintained via the `update-file-map` skill.
 | --- | --- |
 | `src/capture/` | All capture-side modules: transcript reading, extraction, reflector, export, prompt-runner |
 | `src/core/` | Shared core: database, embeddings, recall, decay, consolidation, config, types, links |
-| `src/mcp/` | MCP server and tool implementations |
+| `src/mcp/` | MCP server (thin daemon-proxy) and shared response formatters (`format.ts`) |
 | `src/web/` | Express REST API and route handlers |
 | `src/frontend/` | Svelte 5 SPA dashboard — Dashboard, Memories, Review, Sessions, Search, Plans, Agents, Skills views |
 | `src/cli/` | CLI commands: index, search, context, list, health, stats, sessions, watch, backfill, prune-narration, migrate-projects |
