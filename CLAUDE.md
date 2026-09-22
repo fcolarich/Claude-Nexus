@@ -65,7 +65,11 @@ Or run `/update-project-docs` after a change and let the doc-sync agent route it
 
 | File | Role |
 |------|------|
-| `src/mcp/server.ts` | MCP server — 20 tools exposed over stdio transport |
+| `src/mcp/server.ts` | Thin stdio MCP proxy — 21 tools; 19 try the shared daemon first, fall back to direct-DB "degraded mode" (ADR-20260922184338-66) |
+| `src/daemon-server.ts` | Shared background daemon — single DB connection, owns the logic behind most MCP tools plus recall-by-query and consolidate/distill for the dashboard |
+| `src/daemon-client.ts` | Daemon client — ping-spawn-poll, never throws, allowlisted spawn env, skew-shutdown, retry-breaker. `NEXUS_DAEMON_AUTOSPAWN=0` opts out of spawning. |
+| `src/daemon-protocol.ts` | Shared wire contract (routes, types, protocol version) between daemon-server.ts and daemon-client.ts |
+| `src/daemon-auth.ts` | Daemon token auth — `~/.claude/memories/daemon-token`, `X-Nexus-Token` header |
 | `src/web/server.ts` | Express REST API server, port 3210; serves built dashboard from dist-frontend/ |
 | `src/cli/index.ts` | CLI entry point — index, search, context, list, health, stats, sessions, watch, backfill, prune-narration, migrate-projects |
 | `src/capture/origin.ts` | Origin classifier — decides whether a session may capture at all (scheduled-task + command denylists, `NEXUS_NO_CAPTURE`). Used by `reflect()` and by `scripts/purge-origin.mjs` (ADR-20260802200851-8e) |
