@@ -1,55 +1,36 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { writeFile, readFile } from 'fs/promises';
-import { join } from 'path';
-import { createHash } from 'crypto';
-import matter from 'gray-matter';
-import { openDatabase, initializeSchema } from '../core/database.js';
-import { runFullIndex } from '../indexer/indexer.js';
-import { resolveProjectFromCwd } from '../core/project-root.js';
-import { crossref } from '../core/crossref.js';
-import { getPromotionCandidates } from '../core/promotions.js';
+import type Database from 'better-sqlite3';
+import { getNexusConfig } from '../core/config.js';
+import { ensureDaemonReady, type DaemonClient } from '../daemon-client.js';
 import { formatSearchResults, formatCrossrefResults, formatPromotionCandidates } from './format.js';
-import { extractIdentifiers, unionIdentifiers } from '../core/identifiers.js';
-import { computeAtomId, computeHash } from '../indexer/parser.js';
-import type { Atom } from '../core/types.js';
-import {
-  search,
-  hybridSearch,
-  hybridSearchMemories,
-  fetchContext,
-  fetchMemoryContext,
-  getSharedKnowledge,
-  getProjectContext,
-  listSessions,
-  searchSession,
-  getDiagnostics,
-  getStats,
-  listAtoms,
-} from '../core/search.js';
-import type { SessionSearchResult } from '../core/search.js';
-import { recallMemories } from '../core/recall.js';
-import { verifyMemory, recordFeedback, insertMemory, embedMemory, rememberBatch, getMemory } from '../core/memories.js';
 import type { MemoryType, DecayClass } from '../core/types.js';
-import { consolidateMemories } from '../core/consolidate.js';
-import { confirmMemoryDuplicate } from '../core/memory-dedup-confirm.js';
-import { callModel } from '../core/llm.js';
-import { distillMemories } from '../core/distill.js';
-import { backfillSessions } from '../capture/backfill.js';
 
-// Initialize database and index on startup
-const db = openDatabase();
-initializeSchema(db);
-// NOTE: the MCP server intentionally does NOT run a full index on startup.
-// runFullIndex executes large *synchronous* better-sqlite3 transactions that block the
-// single event-loop thread for tens of seconds on a large DB — long past the client's
-// connect timeout, so the `initialize` handshake never lands and the client reports
-// "Failed to connect". It also contends the DB write lock (SQLITE_BUSY).
-// Indexing is owned by the web/api server (src/web/server.ts: startup + periodic + watcher).
-// This server writes memories directly via insertMemory, and exposes an on-demand
-// full-index tool for manual refresh.
+// ── Daemon proxy / degraded-mode plumbing ───────────────────────────────
+//
+// mcp/server.ts is a thin stdio proxy: every tool tries the shared daemon
+// first (one DB connection, one reranker/LLM path, shared across every
+// concurrent Claude Code session) and falls back to today's direct-DB
+// behavior on any failure. No module-scope DB open or heavy import here —
+// both are deferred until the FIRST degraded-mode call actually needs them,
+// so a session that never falls back never pays that cost.
 
+let daemonClientPromise: Promise<DaemonClient | null> | null = null;
+function getDaemonClient(): Promise<DaemonClient | null> {
+  if (!daemonClientPromise) daemonClientPromise = ensureDaemonReady(getNexusConfig());
+  return daemonClientPromise;
+}
+
+let degradedDb: Database.Database | null = null;
+async function getDegradedDb(): Promise<Database.Database> {
+  if (!degradedDb) {
+    const { openDatabase, initializeSchema } = await import('../core/database.js');
+    degradedDb = openDatabase();
+    initializeSchema(degradedDb);
+  }
+  return degradedDb;
+}
 
 const server = new McpServer({
   name: 'claude-nexus',
@@ -70,14 +51,23 @@ server.tool(
     limit:   z.coerce.number().optional().describe('Max results per store (default: 10)'),
   },
   async ({ query, project, cwd, type, scope, limit }) => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const { atomResults, memResults } = await client.search({ query, project, cwd, type, scope, limit });
+        return { content: [{ type: 'text', text: formatSearchResults(atomResults, memResults) }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { resolveProjectFromCwd } = await import('../core/project-root.js');
+    const { hybridSearch, hybridSearchMemories } = await import('../core/search.js');
     const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
     const cap = limit ?? 10;
-
     const [atomResults, memResults] = await Promise.all([
       hybridSearch(db, query, { project: effectiveProject, type, scope, limit: cap }),
       hybridSearchMemories(db, query, { project: effectiveProject, scope, limit: cap }),
     ]);
-
     return { content: [{ type: 'text', text: formatSearchResults(atomResults, memResults) }] };
   }
 );
@@ -93,19 +83,26 @@ server.tool(
     cwd:     z.string().optional().describe('Caller working directory — derives the project slug automatically. Use instead of project when scoping to the current project.'),
   },
   async ({ topics, project, cwd }) => {
-    const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.context({ topics, project, cwd });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
 
+    const db = await getDegradedDb();
+    const { resolveProjectFromCwd } = await import('../core/project-root.js');
+    const { fetchContext, fetchMemoryContext } = await import('../core/search.js');
+    const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
     const memMerged = fetchMemoryContext(db, topics, { project: effectiveProject });
     const atomMerged = fetchContext(db, topics, { project: effectiveProject });
-
     if (!memMerged && !atomMerged) {
       return { content: [{ type: 'text', text: 'No knowledge found for the given topics.' }] };
     }
-
     const parts: string[] = [];
     if (memMerged) parts.push(memMerged);
     if (atomMerged) parts.push(atomMerged);
-
     return { content: [{ type: 'text', text: parts.join('\n\n---\n\n') }] };
   }
 );
@@ -122,9 +119,19 @@ server.tool(
     max_tokens: z.coerce.number().optional().describe('Token budget for injected memory (default from extraction_models.yaml).'),
   },
   async ({ project, cwd, query, max_tokens }) => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.recall({ project, cwd, query, maxTokens: max_tokens });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { resolveProjectFromCwd } = await import('../core/project-root.js');
+    const { recallMemories } = await import('../core/recall.js');
     const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : null);
     const result = recallMemories(db, { project: effectiveProject, query, maxTokens: max_tokens });
-
     if (result.items.length === 0) {
       return { content: [{ type: 'text', text: 'No memories recalled.' }] };
     }
@@ -139,13 +146,18 @@ server.tool(
   'Get global/shared knowledge for session start. Returns full content for atoms flagged load_at_init=true, plus a compact titles-only index of all other global/shared atoms. Use nexus_set_init to flag atoms for full loading.',
   {},
   async () => {
-    const merged = getSharedKnowledge(db);
-
-    if (!merged) {
-      return { content: [{ type: 'text', text: 'No shared knowledge atoms found.' }] };
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.shared();
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
     }
 
-    return { content: [{ type: 'text', text: merged }] };
+    const db = await getDegradedDb();
+    const { getSharedKnowledge } = await import('../core/search.js');
+    const merged = getSharedKnowledge(db);
+    return { content: [{ type: 'text', text: merged ?? 'No shared knowledge atoms found.' }] };
   }
 );
 
@@ -159,7 +171,19 @@ server.tool(
     load_at_init: z.boolean().describe('true = load full content at session start; false = titles-only index'),
   },
   async ({ id, load_at_init }) => {
-    const atom = db.prepare(`SELECT * FROM atoms WHERE id = ?`).get(id) as Atom | undefined;
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.setInit({ id, loadAtInit: load_at_init });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { readFile, writeFile } = await import('fs/promises');
+    const matter = (await import('gray-matter')).default;
+    const atom = db.prepare(`SELECT * FROM atoms WHERE id = ?`).get(id) as
+      { id: string; title: string; scope: string; source_path: string } | undefined;
     if (!atom) {
       return { content: [{ type: 'text', text: `Error: atom not found with id ${id}` }] };
     }
@@ -174,9 +198,7 @@ server.tool(
 
     db.prepare(`UPDATE atoms SET load_at_init = ? WHERE id = ?`).run(load_at_init ? 1 : 0, id);
 
-    return {
-      content: [{ type: 'text', text: `"${atom.title}" — load_at_init set to ${load_at_init}` }],
-    };
+    return { content: [{ type: 'text', text: `"${atom.title}" — load_at_init set to ${load_at_init}` }] };
   }
 );
 
@@ -190,19 +212,23 @@ server.tool(
     cwd:     z.string().optional().describe('Caller working directory — derives the project slug automatically.'),
   },
   async ({ project, cwd }) => {
-    const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.project({ project, cwd });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
 
+    const db = await getDegradedDb();
+    const { resolveProjectFromCwd } = await import('../core/project-root.js');
+    const { getProjectContext } = await import('../core/search.js');
+    const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
     if (!effectiveProject) {
       return { content: [{ type: 'text', text: 'Error: provide project or cwd.' }] };
     }
-
     const merged = getProjectContext(db, effectiveProject);
-
-    if (!merged) {
-      return { content: [{ type: 'text', text: `No atoms found for project: ${effectiveProject}` }] };
-    }
-
-    return { content: [{ type: 'text', text: merged }] };
+    return { content: [{ type: 'text', text: merged ?? `No atoms found for project: ${effectiveProject}` }] };
   }
 );
 
@@ -216,49 +242,31 @@ server.tool(
     status: z.string().optional().describe('Filter by status: active, waiting_input, processing, idle, dead'),
   },
   async ({ project, status }) => {
-    const sessions = listSessions(db, { project, status });
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.sessions({ project, status });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
 
+    const db = await getDegradedDb();
+    const { listSessions } = await import('../core/search.js');
+    const sessions = listSessions(db, { project, status });
     if (sessions.length === 0) {
       return { content: [{ type: 'text', text: 'No sessions found.' }] };
     }
-
     const lines = sessions.slice(0, 20).map(s => {
       const branch = s.git_branch ? ` (${s.git_branch})` : '';
       const date = s.last_active ? new Date(s.last_active).toLocaleDateString() : 'unknown';
       const transcriptPath = s.jsonl_path ? s.jsonl_path : '(none)';
       return `- **[${s.status}]** ${s.project}${branch} — ${date}, ${s.message_count} msgs, ${s.subagent_count} subagents\n  transcript_path: ${transcriptPath}${s.summary ? `\n  ${s.summary.slice(0, 120)}` : ''}`;
     });
-
-    return {
-      content: [{ type: 'text', text: `# Sessions (${sessions.length} total)\n\n${lines.join('\n')}` }],
-    };
+    return { content: [{ type: 'text', text: `# Sessions (${sessions.length} total)\n\n${lines.join('\n')}` }] };
   }
 );
 
 // ── nexus_search_session ─────────────────────────────────────────────
-
-/**
- * Render a SessionSearchResult as tool-response text: source line, one
- * bullet per snippet (line number + occurrences + text), and clear
- * no-matches/session-not-found/no-content messages.
- */
-function renderSessionSearch(r: SessionSearchResult): string {
-  if (r.status === 'session-not-found') {
-    return r.detail ?? `No session found for session_id "${r.sessionId}"`;
-  }
-  if (r.status === 'no-content') {
-    return r.detail ?? `No content available for session ${r.sessionId}.`;
-  }
-  if (r.status === 'no-matches') {
-    const searched = r.sourcesChecked.length > 0 ? r.sourcesChecked.join(', ') : 'nothing';
-    return `No matches for "${r.query}" in session ${r.sessionId}. Searched: ${searched}.`;
-  }
-
-  // status === 'ok'
-  const lines = r.matches.map(m => `- line ${m.line} (${m.occurrences} occurrence${m.occurrences === 1 ? '' : 's'}): ${m.snippet}`);
-  const truncNote = r.truncated ? `\n(truncated — ${r.totalMatches} total matches, showing ${r.matches.length})` : '';
-  return `Source: ${r.source} (${r.totalMatches} match${r.totalMatches === 1 ? '' : 'es'})\n\n${lines.join('\n')}${truncNote}`;
-}
 
 server.tool(
   'nexus_search_session',
@@ -274,16 +282,31 @@ server.tool(
       return { content: [{ type: 'text', text: 'Error: query must not be empty.' }] };
     }
 
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.searchSession({ sessionId: session_id, query: trimmed, maxMatches: max_matches });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { searchSession } = await import('../core/search.js');
     const result = searchSession(db, session_id, trimmed, { maxMatches: max_matches });
-    return { content: [{ type: 'text', text: renderSessionSearch(result) }] };
+    const text = result.status === 'session-not-found' ? (result.detail ?? `No session found for session_id "${result.sessionId}"`)
+      : result.status === 'no-content' ? (result.detail ?? `No content available for session ${result.sessionId}.`)
+      : result.status === 'no-matches' ? `No matches for "${result.query}" in session ${result.sessionId}. Searched: ${result.sourcesChecked.length > 0 ? result.sourcesChecked.join(', ') : 'nothing'}.`
+      : (() => {
+          const lines = result.matches.map(m => `- line ${m.line} (${m.occurrences} occurrence${m.occurrences === 1 ? '' : 's'}): ${m.snippet}`);
+          const truncNote = result.truncated ? `\n(truncated — ${result.totalMatches} total matches, showing ${result.matches.length})` : '';
+          return `Source: ${result.source} (${result.totalMatches} match${result.totalMatches === 1 ? '' : 'es'})\n\n${lines.join('\n')}${truncNote}`;
+        })();
+    return { content: [{ type: 'text', text }] };
   }
 );
 
 // ── nexus_health ─────────────────────────────────────────────────────
 
-// A live corpus can carry 100k+ diagnostic rows (mostly broken_reference).
-// Rendering them all over MCP stdio blows past the transport's message size
-// and kills the connection — cap detail rows and say how many were omitted.
 const HEALTH_DETAIL_LIMIT = 50;
 
 server.tool(
@@ -293,11 +316,20 @@ server.tool(
     type: z.string().optional().describe('Filter: broken_reference, missing_frontmatter, duplicate, orphan, stale'),
   },
   async ({ type }) => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.diagnostics({ type });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { getDiagnostics, getStats } = await import('../core/search.js');
     const diags = getDiagnostics(db, type, HEALTH_DETAIL_LIMIT);
     const stats = getStats(db);
     const totalForType = type ? (stats.diagnosticsByType[type] ?? 0) : stats.totalDiagnostics;
     const omitted = totalForType - diags.length;
-
     const summary = `# Nexus Health Report
 
 **Atoms:** ${stats.totalAtoms} | **Links:** ${stats.totalLinks} | **Sessions:** ${stats.totalSessions}
@@ -308,14 +340,12 @@ ${Object.entries(stats.diagnosticsByType).map(([t, c]) => `- ${t}: ${c}`).join('
 ## Details${type ? ` (${type})` : ''} — showing ${diags.length} of ${totalForType}
 
 ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}` : ''}`).join('\n')}${omitted > 0 ? `\n- ...and ${omitted} more (pass \`type\` to narrow, or query the diagnostics table directly)` : ''}`;
-
     return { content: [{ type: 'text', text: summary }] };
   }
 );
 
 // ── nexus_remember ───────────────────────────────────────────────────
 
-// Maps legacy atom_type values to memory_type for the memories store.
 const ATOM_TYPE_TO_MEMORY_TYPE: Record<string, MemoryType> = {
   memory: 'insight',
   feedback: 'correction',
@@ -324,7 +354,6 @@ const ATOM_TYPE_TO_MEMORY_TYPE: Record<string, MemoryType> = {
   architecture: 'decision',
 };
 
-// Default decay class per memory type.
 const MEMORY_TYPE_DECAY: Record<MemoryType, DecayClass> = {
   preference: 'stable',
   convention: 'stable',
@@ -355,9 +384,20 @@ server.tool(
     load_at_init: z.boolean().optional().default(false).describe('If true, always recalled at session start regardless of decay'),
   },
   async ({ title, content, scope, memory_type, atom_type, tags, project, cwd, confidence, load_at_init }) => {
-    const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.remember({
+          title, content, scope, memoryType: memory_type, atomType: atom_type, tags, project, cwd, confidence, loadAtInit: load_at_init,
+        });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
 
-    // ── Knowledge path (memories table) ───────────────────────────────
+    const db = await getDegradedDb();
+    const { resolveProjectFromCwd } = await import('../core/project-root.js');
+    const { insertMemory, embedMemory } = await import('../core/memories.js');
+    const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
     const resolvedMemType: MemoryType =
       memory_type ?? (atom_type ? ATOM_TYPE_TO_MEMORY_TYPE[atom_type] ?? 'insight' : 'insight');
 
@@ -377,7 +417,6 @@ server.tool(
       load_at_init: load_at_init ?? false,
     });
 
-    // Embed in background — best effort, non-blocking for the caller
     embedMemory(db, id).catch(() => {});
 
     const status_msg = inserted ? 'Memory stored' : 'Memory already exists (content-addressed dedup)';
@@ -401,7 +440,6 @@ server.tool(
       load_at_init: z.boolean().optional().describe('Overrides the top-level load_at_init default'),
       project:      z.string().optional().describe('Project slug — overrides the top-level/cwd-derived project for this item'),
     })).min(1).max(50).describe('1–50 memories to write in one transaction'),
-    // Top-level defaults applied to any item that omits the field.
     scope:        z.enum(['global', 'shared', 'project']).optional().describe('Default scope for all items (default: project)'),
     memory_type:  z.enum(['preference', 'convention', 'failure', 'correction', 'decision', 'insight', 'tool_quirk', 'reference', 'handoff']).optional().describe('Default memory_type for all items (default: insight)'),
     tags:         z.array(z.string()).optional().describe('Default tags for all items'),
@@ -411,6 +449,23 @@ server.tool(
     cwd:          z.string().optional().describe('Caller working directory — derives the default project slug automatically'),
   },
   async ({ memories, scope, memory_type, tags, confidence, load_at_init, project, cwd }) => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.rememberBatch({
+          memories: memories.map(m => ({
+            title: m.title, content: m.content, scope: m.scope, memoryType: m.memory_type,
+            tags: m.tags, confidence: m.confidence, loadAtInit: m.load_at_init, project: m.project,
+          })),
+          scope, memoryType: memory_type, tags, confidence, loadAtInit: load_at_init, project, cwd,
+        });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { resolveProjectFromCwd } = await import('../core/project-root.js');
+    const { rememberBatch } = await import('../core/memories.js');
     const defaultProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
 
     const items = memories.map((m) => {
@@ -434,17 +489,14 @@ server.tool(
     });
 
     const { results } = await rememberBatch(db, items);
-
     const written = results.filter(r => r.status === 'written').length;
     const duplicates = results.filter(r => r.status === 'duplicate').length;
     const errors = results.filter(r => r.status === 'error').length;
-
     const lines = results.map((r) => {
       const label = memories[r.index].title;
       if (r.status === 'error') return `  [${r.index}] ERROR: ${label} — ${r.reason}`;
       return `  [${r.index}] ${r.status}: ${label} (${r.id})`;
     });
-
     return { content: [{ type: 'text', text: `Batch: ${written} written, ${duplicates} duplicates, ${errors} errors\n${lines.join('\n')}` }] };
   }
 );
@@ -456,10 +508,18 @@ server.tool(
   'Get database statistics: atom counts by type/scope/project, link counts, session counts.',
   {},
   async () => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.stats();
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { getStats } = await import('../core/search.js');
     const stats = getStats(db);
-
     const reviewSummary = Object.entries(stats.memoriesByReview).map(([s, c]) => `${s}(${c})`).join(', ') || 'none';
-
     const text = `# Nexus Stats
 
 **Total Atoms:** ${stats.totalAtoms} (${stats.embeddedAtoms} embedded)
@@ -471,7 +531,6 @@ server.tool(
 **Sessions:** ${stats.totalSessions}
 **Diagnostics:** ${stats.totalDiagnostics}
 **Session searches:** ${stats.totalSessionSearches} total (compacted: ${stats.sessionSearchesBySource.compacted}, full: ${stats.sessionSearchesBySource.full}, none: ${stats.sessionSearchesBySource.none})`;
-
     return { content: [{ type: 'text', text }] };
   }
 );
@@ -485,6 +544,16 @@ server.tool(
     id: z.string().describe('Memory id (from the dashboard or nexus_health diagnostics)'),
   },
   async ({ id }) => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.verify({ id });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { verifyMemory } = await import('../core/memories.js');
     const ok = verifyMemory(db, id);
     return { content: [{ type: 'text', text: ok ? `Memory ${id} reverified — decay clock reset.` : `Error: memory not found: ${id}` }] };
   }
@@ -500,6 +569,16 @@ server.tool(
     helped: z.boolean().describe('true if the memory was useful this session, false if not'),
   },
   async ({ id, helped }) => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.feedback({ id, helped });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { recordFeedback } = await import('../core/memories.js');
     const ok = recordFeedback(db, id, helped);
     return { content: [{ type: 'text', text: ok ? `Feedback recorded for ${id} (helped=${helped}).` : `Error: memory not found: ${id}` }] };
   }
@@ -512,6 +591,18 @@ server.tool(
   'Run a memory cleanup sweep: backfill missing embeddings, prune rejected memories, merge near-duplicates, govern confidence by help-rate trend, and surface candidate contradictions. Safe — decayed memories are never deleted, only superseded duplicates and rejected memories.',
   {},
   async () => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.consolidate();
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { consolidateMemories } = await import('../core/consolidate.js');
+    const { confirmMemoryDuplicate } = await import('../core/memory-dedup-confirm.js');
+    const { callModel } = await import('../core/llm.js');
     const r = await consolidateMemories(db, undefined, undefined, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel));
     return {
       content: [{
@@ -535,6 +626,18 @@ server.tool(
     since:   z.string().optional().describe('Timestamp cutoff ("YYYY-MM-DD HH:MM:SS" UTC). Re-opens memories already distilled before it — use to start a fresh sweep over a scope already swept once. Omit to only examine never-distilled memories.'),
   },
   async ({ project, cwd, limit, dry_run, since }) => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.distill({ project, cwd, limit, dryRun: dry_run, since });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { distillMemories } = await import('../core/distill.js');
+    const { confirmMemoryDuplicate } = await import('../core/memory-dedup-confirm.js');
+    const { callModel } = await import('../core/llm.js');
     const r = await distillMemories(
       db, { project, cwd, limit, dryRun: dry_run, since }, undefined, callModel,
       (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel)
@@ -542,16 +645,21 @@ server.tool(
     const remainingNote = r.eligibleRemaining > 0
       ? ` ${r.eligibleRemaining} memories under this scope have not been examined yet — re-invoke to continue (even if this run found 0 clusters).`
       : ' Sweep complete for this scope — nothing left un-examined.';
-
     const text = r.dryRun
       ? `Dry run: ${r.processed} memor${r.processed === 1 ? 'y' : 'ies'} would be processed under scope '${r.scope}'.${remainingNote}`
       : `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${remainingNote}`;
-
     return { content: [{ type: 'text', text }] };
   }
 );
 
 // ── nexus_backfill ───────────────────────────────────────────────────
+//
+// Always inline — NOT daemon-routed. backfillSessions() calls reflect() in a
+// loop, which drives reflector.ts's blocking spawnSync-based VCC compaction
+// (10-25s per call). Routing this through the daemon would pin its single
+// event loop for the same reason nexus_reindex and capture/runner.js stay
+// out of the daemon (see design review — this bug was independently
+// reintroduced and reverted three times before landing here).
 
 server.tool(
   'nexus_backfill',
@@ -563,6 +671,9 @@ server.tool(
     dry_run: z.boolean().optional().describe('Report how many sessions would be processed, run nothing'),
   },
   async ({ project, cwd, limit, dry_run }) => {
+    const db = await getDegradedDb();
+    const { resolveProjectFromCwd } = await import('../core/project-root.js');
+    const { backfillSessions } = await import('../capture/backfill.js');
     const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
     const r = await backfillSessions(db, {
       project: effectiveProject,
@@ -577,14 +688,21 @@ server.tool(
 );
 
 // ── nexus_reindex ───────────────────────────────────────────────────
+//
+// Always inline — NOT daemon-routed. runFullIndex is five synchronous
+// db.transaction blocks that block the event loop for tens of seconds on a
+// large DB (see the comment this file used to carry before the daemon
+// split). Routing it through the daemon would stall every session's tool
+// calls for the sweep's duration.
 
 server.tool(
   'nexus_reindex',
   'Force a full re-index of all Claude knowledge files. Call after saving new memory files via the Write tool, or if search results seem stale.',
   {},
   async () => {
+    const db = await getDegradedDb();
+    const { runFullIndex } = await import('../indexer/indexer.js');
     const stats = await runFullIndex(db);
-
     return {
       content: [{
         type: 'text',
@@ -606,6 +724,17 @@ server.tool(
     limit:   z.coerce.number().optional().describe('Max results to return (default 10)'),
   },
   async ({ query, project, cwd, limit }) => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const { entries } = await client.crossref({ query, project, cwd, limit });
+        return { content: [{ type: 'text', text: formatCrossrefResults(entries) }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { resolveProjectFromCwd } = await import('../core/project-root.js');
+    const { crossref } = await import('../core/crossref.js');
     const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
     const entries = await crossref(db, query, { project: effectiveProject, limit });
     return { content: [{ type: 'text', text: formatCrossrefResults(entries) }] };
@@ -623,6 +752,17 @@ server.tool(
     target:  z.enum(['adr', 'ddr', 'best_practice', 'recipe', 'note']).optional().describe('Filter by promotion target type'),
   },
   async ({ project, cwd, target }) => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const { rows } = await client.promotions({ project, cwd, target });
+        return { content: [{ type: 'text', text: formatPromotionCandidates(rows) }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { resolveProjectFromCwd } = await import('../core/project-root.js');
+    const { getPromotionCandidates } = await import('../core/promotions.js');
     const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
     const rows = getPromotionCandidates(db, { project: effectiveProject, target });
     return { content: [{ type: 'text', text: formatPromotionCandidates(rows) }] };
@@ -639,34 +779,34 @@ server.tool(
     artifact_ref: z.string().describe('Reference to the promoted artifact (e.g. "ADR-013", "ddr-005-promotion-classification.md")'),
   },
   async ({ id, artifact_ref }) => {
+    const client = await getDaemonClient();
+    if (client) {
+      try {
+        const text = await client.markPromoted({ id, artifactRef: artifact_ref });
+        return { content: [{ type: 'text', text }] };
+      } catch { /* fall through to degraded */ }
+    }
+
+    const db = await getDegradedDb();
+    const { getMemory, embedMemory } = await import('../core/memories.js');
+    const { extractIdentifiers, unionIdentifiers } = await import('../core/identifiers.js');
     const memory = getMemory(db, id);
     if (!memory) {
       return { content: [{ type: 'text', text: `Error: memory not found with id ${id}` }] };
     }
-
-    // D-006: rewrite body to thin pointer — first sentence → artifact_ref,
-    // appending the ref only if it is not already present.
     const firstSentence = memory.body.split(/(?<=[.!?])\s/)[0].trim();
     const newBody = firstSentence && !firstSentence.includes(artifact_ref)
       ? `${firstSentence} → ${artifact_ref}`
       : firstSentence;
-
-    // Same identifier guarantee as distill's merge/sanitize paths: this rewrites
-    // body to a thin pointer, so the full identifier set the original body named
-    // must be carried forward explicitly rather than re-derived from the (much
-    // shorter) pointer text alone.
     const newIdentifiers = unionIdentifiers(memory.identifiers, extractIdentifiers(newBody));
 
     db.prepare(
       `UPDATE memories SET body = ?, promoted_to = ?, identifiers = ?, updated_at = datetime('now') WHERE id = ?`
     ).run(newBody, artifact_ref, JSON.stringify(newIdentifiers), id);
 
-    // D-005: re-embed the rewritten body — best-effort, failure does not fail the tool
     embedMemory(db, id).catch(() => {});
 
-    return {
-      content: [{ type: 'text', text: `"${memory.title}" marked promoted → ${artifact_ref}` }],
-    };
+    return { content: [{ type: 'text', text: `"${memory.title}" marked promoted → ${artifact_ref}` }] };
   }
 );
 
