@@ -141,6 +141,39 @@ describe('recallMemories', () => {
     expect(r.items.map(i => i.memory.title)).toEqual(['Tabs rule']);
     db.close();
   });
+
+  // The review's headline symptom: a multi-word query OR-expands to hundreds
+  // of weak matches, and ranking by confidence alone put book notes and other
+  // projects' memories above the one memory that actually matched.
+  it('ranks a query by how well each memory matches, not by confidence alone', () => {
+    const db = freshDb();
+    add(db, {
+      title: 'Daemon token auth', body: 'the daemon authenticates with an X-Nexus-Token header',
+      confidence: 0.6,
+    });
+    for (let i = 0; i < 20; i++) {
+      add(db, {
+        title: `Unrelated global ${i}`, body: `a maximally confident aside about the header of a book chapter ${i}`,
+        scope: 'global', project: null, confidence: 1.0,
+      });
+    }
+
+    const r = recallMemories(db, { project: 'projA', query: 'daemon token auth header' });
+    expect(r.items[0].memory.title).toBe('Daemon token auth');
+    db.close();
+  });
+
+  it('prefers the current project over an equally matching global memory', () => {
+    const db = freshDb();
+    // Bodies must differ — memories are content-addressed, so identical text
+    // collapses to a single row.
+    add(db, { title: 'Global note', body: 'pipeline retries use exponential backoff everywhere', scope: 'global', project: null });
+    add(db, { title: 'Project note', body: 'pipeline retries use exponential backoff here' });
+
+    const r = recallMemories(db, { project: 'projA', query: 'pipeline retries backoff' });
+    expect(r.items[0].memory.title).toBe('Project note');
+    db.close();
+  });
 });
 
 describe('recallByQuery', () => {

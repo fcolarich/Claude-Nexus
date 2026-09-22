@@ -58,6 +58,21 @@ export function saveInjected(sessionId: string, ids: Map<string, boolean>, state
 	} catch { /* best-effort */ }
 }
 
+/**
+ * Hard ceiling on the whole hook. Every step downstream has its own timeout,
+ * but they compose badly: daemon calls inherit request_timeout_ms (30 min),
+ * and a cold reranker can spend a 60s readiness budget. Measured hook runs
+ * were 6-12s. Recall is an optimisation — past this, ship the prompt without it.
+ */
+const DEADLINE_MS = 2000;
+
+function withDeadline<T>(work: Promise<T>): Promise<T | null> {
+  return Promise.race([
+    work,
+    new Promise<null>(resolve => setTimeout(() => resolve(null), DEADLINE_MS).unref?.()),
+  ]);
+}
+
 async function main(): Promise<void> {
 	let payload: { prompt?: string; session_id?: string; cwd?: string } = {};
 	try { payload = JSON.parse((await readStdin()) || '{}'); } catch { /* malformed */ }
@@ -87,11 +102,13 @@ async function main(): Promise<void> {
 	// Never spawn the daemon from this hook — mcp/server.ts owns spawning at
 	// session start. A cold-spawn's ping+poll latency on every session's
 	// first prompt would be worse than just falling back inline this once.
-	const client = await ensureDaemonReady(getNexusConfig(), { autoSpawn: false });
+	const client = await withDeadline(ensureDaemonReady(getNexusConfig(), { autoSpawn: false }));
 	if (client) {
 		try {
-			const result = await client.recallByQuery({ project, query: prompt, limit: 5, excludeIds, sessionId });
-			if (result.itemIds.length > 0 && result.markdown.trim()) {
+			const result = await withDeadline(
+				client.recallByQuery({ project, query: prompt, limit: 5, excludeIds, sessionId })
+			);
+			if (result && result.itemIds.length > 0 && result.markdown.trim()) {
 				emit(result.markdown, result.itemIds);
 			}
 			return; // proxy path succeeded (even if empty) — skip the degraded fallback
@@ -102,8 +119,10 @@ async function main(): Promise<void> {
 	const { recallByQuery } = await import('../core/recall.js');
 	const db = openDatabase(process.env.NEXUS_DB);
 	try {
-		const result = await recallByQuery(db, { project, query: prompt, limit: 5, excludeIds, sessionId });
-		if (result.items.length === 0 || !result.markdown.trim()) return;
+		const result = await withDeadline(
+			recallByQuery(db, { project, query: prompt, limit: 5, excludeIds, sessionId })
+		);
+		if (!result || result.items.length === 0 || !result.markdown.trim()) return;
 		emit(result.markdown, result.items.map(i => i.memory.id));
 	} finally {
 		db.close();

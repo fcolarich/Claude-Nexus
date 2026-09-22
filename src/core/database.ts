@@ -73,7 +73,30 @@ const MIGRATIONS: Migration[] = [
   { version: 19, name: 'memories-fts-context', up: migrateMemoriesFtsContext },
   { version: 20, name: 'session-reflect-status', up: migrateSessionReflectStatus },
   { version: 21, name: 'recall-events', up: migrateRecallEvents },
+  { version: 22, name: 'purge-superseded-vectors', up: migratePurgeSupersededVectors },
 ];
+
+// ── Migration 22: drop vectors of superseded memories ────────────────
+// KNN searches memories_vec and filters afterwards, so dead vectors crowd
+// live memories out of the top-k: 13,876 of 19,571 vectors belonged to
+// superseded rows, and a 30-neighbour search routinely returned 1-2 live
+// hits. Purge them once, then keep them out with a trigger.
+
+function migratePurgeSupersededVectors(db: Database.Database): void {
+  try {
+    db.exec(`
+      DELETE FROM memories_vec
+      WHERE rowid IN (SELECT rowid FROM memories WHERE superseded_by IS NOT NULL);
+
+      CREATE TRIGGER IF NOT EXISTS memories_vec_drop_superseded
+      AFTER UPDATE OF superseded_by ON memories
+      WHEN NEW.superseded_by IS NOT NULL AND OLD.superseded_by IS NULL
+      BEGIN
+        DELETE FROM memories_vec WHERE rowid = OLD.rowid;
+      END;
+    `);
+  } catch { /* memories_vec absent — sqlite-vec not loaded on this machine */ }
+}
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
 

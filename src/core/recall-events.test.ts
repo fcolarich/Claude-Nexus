@@ -103,6 +103,25 @@ describe('recall ledger', () => {
     db.close();
   });
 
+  // KNN filters superseded rows only AFTER taking the top-k, so dead vectors
+  // starve live memories out of the results entirely.
+  it('drops a superseded memory\'s vector so KNN stops returning it', async () => {
+    const db = freshDb();
+    const { embedMemory } = await import('./memories.js');
+    const survivor = insertMemory(db, { ...base, title: 'survivor', body: 'the surviving memory' });
+    const old = insertMemory(db, { ...base, title: 'old', body: 'the memory about to be superseded' });
+    const vec = new Float32Array(1024).fill(0.01);
+    await embedMemory(db, old.id, async () => vec);
+
+    const before = db.prepare(`SELECT COUNT(*) AS c FROM memories_vec`).get() as { c: number };
+    db.prepare(`UPDATE memories SET superseded_by = ? WHERE id = ?`).run(survivor.id, old.id);
+    const after = db.prepare(`SELECT COUNT(*) AS c FROM memories_vec`).get() as { c: number };
+
+    expect(before.c).toBe(1);
+    expect(after.c).toBe(0);
+    db.close();
+  });
+
   it('reports ledger totals', () => {
     const db = freshDb();
     recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: ['a', 'b'] });

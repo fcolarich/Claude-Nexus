@@ -32,6 +32,11 @@ export interface RecallResult {
   total: number;        // candidates considered before the budget walk
 }
 
+/** Candidate cap for a query-driven bulk recall — an OR-expanded query can match hundreds. */
+const QUERY_POOL = 50;
+const RRF_K = 60;          // matches rrf.ts
+const PROJECT_BOOST = 1.5;
+
 const _tokenMemo = new Map<string, number>();
 
 const estTokens = (s: string): number => {
@@ -98,6 +103,11 @@ export function recallMemories(
   const scopeClause = `(m.scope IN ('global','shared') OR (m.scope='project' AND m.project = @project))`;
 
   let rows: Record<string, unknown>[];
+  // Relevance rank per id, set only on the query path. A multi-word query
+  // OR-expands to hundreds of weak matches, so the match quality has to
+  // drive the ordering — ranking those by confidence alone is what buried
+  // the one relevant memory under unrelated high-confidence globals.
+  const relevanceRank = new Map<string, number>();
   if (opts.query && opts.query.trim()) {
     rows = db.prepare(`
       SELECT m.* FROM memories_fts f
@@ -105,7 +115,10 @@ export function recallMemories(
       WHERE memories_fts MATCH @q
         AND m.review_status = 'approved' AND m.superseded_by IS NULL
         AND ${scopeClause}
-    `).all({ q: sanitizeFts5Query(opts.query), project }) as Record<string, unknown>[];
+      ORDER BY f.rank
+      LIMIT @lim
+    `).all({ q: sanitizeFts5Query(opts.query), project, lim: QUERY_POOL }) as Record<string, unknown>[];
+    rows.forEach((r, i) => relevanceRank.set(r.id as string, i));
   } else {
     rows = db.prepare(`
       SELECT m.* FROM memories m
@@ -123,7 +136,16 @@ export function recallMemories(
 
   // Rank: load_at_init pinned first, then by score.
   const rates = loadHelpRates(db);
-  const scored = eligible.map(m => ({ m, score: scoreMemory(m, rates) }));
+  const scored = eligible.map(m => {
+    const quality = scoreMemory(m, rates);
+    const rank = relevanceRank.get(m.id);
+    if (rank === undefined) return { m, score: quality };
+    // RRF-shaped relevance weight (same k as rrf.ts) times quality, with a
+    // boost for the project actually being worked in — an off-project global
+    // needs to match better than a local memory to outrank it.
+    const projectBoost = m.project && m.project === project ? PROJECT_BOOST : 1;
+    return { m, score: (1 / (RRF_K + rank)) * quality * projectBoost };
+  });
   scored.sort((a, b) => {
     if (a.m.load_at_init !== b.m.load_at_init) return b.m.load_at_init - a.m.load_at_init;
     return b.score - a.score;
@@ -295,7 +317,11 @@ export async function recallByQuery(
       m = rowToMemory(row);
     }
     if (exclude.has(m.id)) continue;
-    // Vector-only candidates must clear the cosine floor
+    // Vector-only candidates must clear the cosine floor; FTS5-matched ids
+    // bypass it by design (spec § "Floor vs FTS5"). The junk that floor
+    // would have caught — an OR-expanded prompt matching one common word —
+    // is now dropped by the reranker instead, which no longer treats an
+    // empty result as "no opinion".
     if (!ftsSet.has(rowid)) {
       const sim = vecSimMap.get(rowid) ?? 0;
       if (sim < minSimilarity) continue;
@@ -335,13 +361,17 @@ export async function recallByQuery(
   if (useReranker && rerankHead.length >= 1) {
     try {
       const rrResult = await doRerank(opts.query, rerankHead.map(c => c.m.body), rerankerCfg.threshold);
-      if (rrResult && rrResult.length > 0) {
+      if (rrResult) {
+        // An empty result means the cross-encoder scored everything below the
+        // threshold — that is a verdict ("none of these are relevant"), not a
+        // missing answer. Falling back to the fused order here is what made
+        // the threshold decorative.
         reranked = [
           ...rrResult.map(r => ({ m: rerankHead[r.index].m, score: r.score })),
           ...rerankTail.map(c => ({ m: c.m, score: c.rrfScore })),
         ];
       }
-    } catch { /* reranker unavailable — fall back to fused order */ }
+    } catch { /* reranker unreachable — fall back to fused order */ }
   }
 
   // Relevance decides who is in the running; quality (decayed confidence x
