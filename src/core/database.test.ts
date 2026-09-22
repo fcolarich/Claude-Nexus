@@ -8,6 +8,11 @@ function schemaVersion(db: DatabaseType.Database): number {
   return row?.v ?? 0;
 }
 
+/** Prefer this over a version number: migration numbers shift as new ones land. */
+function migrationApplied(db: DatabaseType.Database, name: string): boolean {
+  return !!db.prepare(`SELECT name FROM schema_version WHERE name = ?`).get(name);
+}
+
 function tableExists(db: DatabaseType.Database, name: string): boolean {
   return !!db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`).get(name);
 }
@@ -541,11 +546,11 @@ describe('schema migrations', () => {
     db.close();
   });
 
-  it('migration v19: schema_version reaches 19 (latest)', () => {
+  it('migration v19: applied, and schema_version reaches the latest migration', () => {
     const db = openDatabase(':memory:');
     initializeSchema(db);
-    expect(schemaVersion(db)).toBe(19);
-    expect(LATEST_SCHEMA_VERSION).toBe(19);
+    expect(migrationApplied(db, 'memories-fts-context')).toBe(true);
+    expect(schemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
     db.close();
   });
 
@@ -695,14 +700,14 @@ describe('schema migrations', () => {
       VALUES ('pre-v19-b', 'Pre B', 'Body B', 'insight', 'hash-pre-b', NULL, 'architecture')
     `).run();
 
-    expect(schemaVersion(db)).toBe(18);
-    const rowidA = (db.prepare(`SELECT rowid AS r FROM memories WHERE id = 'pre-v19-a'`).get() as { r: number }).r;
+    expect(migrationApplied(db, 'memories-fts-context')).toBe(false);
+    const rowidA =(db.prepare(`SELECT rowid AS r FROM memories WHERE id = 'pre-v19-a'`).get() as { r: number }).r;
     const rowidB = (db.prepare(`SELECT rowid AS r FROM memories WHERE id = 'pre-v19-b'`).get() as { r: number }).r;
 
     // Run migration 19 against a memories table that already has data —
     // this is what exercises the INSERT…SELECT backfill line.
     initializeSchema(db);
-    expect(schemaVersion(db)).toBe(19);
+    expect(migrationApplied(db, 'memories-fts-context')).toBe(true);
 
     const memCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories`).get() as { c: number }).c;
     const ftsCount = (db.prepare(`SELECT COUNT(*) AS c FROM memories_fts`).get() as { c: number }).c;

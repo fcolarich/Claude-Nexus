@@ -7,6 +7,7 @@
 import type { hybridSearch, hybridSearchMemories, getStats } from '../core/search.js';
 import type { CrossrefEntry } from '../core/crossref.js';
 import type { PromotionCandidate } from '../core/promotions.js';
+import type { RecallLedgerStats } from '../core/recall-events.js';
 
 type AtomResult = Awaited<ReturnType<typeof hybridSearch>>[number];
 type MemoryResult = Awaited<ReturnType<typeof hybridSearchMemories>>[number];
@@ -24,6 +25,13 @@ export function formatCaptureStatus(stats: ReturnType<typeof getStats>): string 
     ? ` | **${stats.sessionsWithCaptureError} session(s) with a held cursor after a failed extraction**`
     : '';
   return `**Capture:** last success ${stats.lastCaptureOkAt} (${ageDays}d ago)${stale}${failing}`;
+}
+
+/** Recall hit rate, from the ledger. The number the whole feedback loop exists to move. */
+export function formatRecallLedger(l: RecallLedgerStats): string {
+  const hitRate = l.judged > 0 ? `${Math.round((l.helped / l.judged) * 100)}%` : 'n/a';
+  const judgedPct = l.injections30d > 0 ? `${Math.round((l.judged / l.injections30d) * 100)}%` : 'n/a';
+  return `**Recall:** ${l.injections7d} injections (7d), ${l.injections30d} (30d) across ${l.distinctMemories30d} memories — judged ${judgedPct}, helped ${hitRate}`;
 }
 
 export function formatSearchResults(atomResults: AtomResult[], memResults: MemoryResult[]): string {

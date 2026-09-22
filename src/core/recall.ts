@@ -16,6 +16,7 @@ import { generateEmbedding } from './embeddings.js';
 import { rerank as rerankDocuments } from './reranker.js';
 import { normalize } from './memories.js';
 import { rrfFuse } from './rrf.js';
+import { loadHelpRates, helpMultiplier, recordRecallEvents, type HelpRate } from './recall-events.js';
 import type { Memory } from './types.js';
 
 export interface RecalledItem {
@@ -54,11 +55,13 @@ function rowToMemory(r: Record<string, unknown>): Memory {
   return { ...(r as unknown as Memory), tags: JSON.parse((r.tags as string) || '[]') };
 }
 
-function scoreMemory(m: Memory): number {
-  const helpRate = m.use_count > 0
-    ? Math.max(0.5, Math.min(1.5, 0.5 + m.help_count / m.use_count))
-    : 1.0;
-  return effectiveConfidence(m) * helpRate;
+/**
+ * Ranking score. The help-rate multiplier comes from the recall ledger, not
+ * from memories.use_count/help_count: governance resets those counters to 0
+ * after acting on them, which would erase the signal it is supposed to feed.
+ */
+function scoreMemory(m: Memory, rates: Map<string, HelpRate>): number {
+  return effectiveConfidence(m) * helpMultiplier(rates.get(m.id));
 }
 
 function renderFull(m: Memory): string {
@@ -77,7 +80,7 @@ function titleLine(m: Memory): string {
  */
 export function recallMemories(
   db: Database.Database,
-  opts: { project?: string | null; query?: string; maxTokens?: number }
+  opts: { project?: string | null; query?: string; maxTokens?: number; sessionId?: string | null }
 ): RecallResult {
   const empty: RecallResult = { items: [], markdown: '', tokenEstimate: 0, total: 0 };
 
@@ -119,7 +122,8 @@ export function recallMemories(
   if (eligible.length === 0) return empty;
 
   // Rank: load_at_init pinned first, then by score.
-  const scored = eligible.map(m => ({ m, score: scoreMemory(m) }));
+  const rates = loadHelpRates(db);
+  const scored = eligible.map(m => ({ m, score: scoreMemory(m, rates) }));
   scored.sort((a, b) => {
     if (a.m.load_at_init !== b.m.load_at_init) return b.m.load_at_init - a.m.load_at_init;
     return b.score - a.score;
@@ -164,6 +168,15 @@ export function recallMemories(
   }
   const markdown = parts.join('\n\n');
 
+  // Ledger only the full-body items — a title in the overflow list is a
+  // pointer, not a memory the session was actually given.
+  recordRecallEvents(db, {
+    sessionId: opts.sessionId ?? null,
+    source: 'mcp',
+    memoryIds: fullItems.map(i => i.memory.id),
+    scores: fullItems.map(i => i.score),
+  });
+
   return { items, markdown, tokenEstimate: estTokens(markdown), total: eligible.length };
 }
 
@@ -181,7 +194,7 @@ export async function recallByQuery(
   db: Database.Database,
   opts: {
     project?: string | null; query: string; limit?: number; minSimilarity?: number;
-    excludeIds?: string[]; rerankFn?: typeof rerankDocuments;
+    excludeIds?: string[]; rerankFn?: typeof rerankDocuments; sessionId?: string | null;
   }
 ): Promise<RecallResult> {
   const empty: RecallResult = { items: [], markdown: '', tokenEstimate: 0, total: 0 };
@@ -287,6 +300,10 @@ export async function recallByQuery(
       const sim = vecSimMap.get(rowid) ?? 0;
       if (sim < minSimilarity) continue;
     }
+    // Decay applies here too. Without it, per-prompt injection ignored
+    // min_confidence entirely, so a decayed memory the bulk path would never
+    // surface still got injected on every matching prompt.
+    if (m.load_at_init !== 1 && effectiveConfidence(m) < cfg.min_confidence) continue;
     hydrated.push({ m, rrfScore });
   }
 
@@ -327,7 +344,13 @@ export async function recallByQuery(
     } catch { /* reranker unavailable — fall back to fused order */ }
   }
 
-  const finalCandidates = reranked ?? bounded.map(c => ({ m: c.m, score: c.rrfScore }));
+  // Relevance decides who is in the running; quality (decayed confidence x
+  // judged help rate) breaks ties among them. Applied to both the reranked
+  // head and the fused tail so one ordering governs the whole list.
+  const rates = loadHelpRates(db);
+  const finalCandidates = (reranked ?? bounded.map(c => ({ m: c.m, score: c.rrfScore })))
+    .map(({ m, score }) => ({ m, score: score * effectiveConfidence(m) * helpMultiplier(rates.get(m.id)) }))
+    .sort((a, b) => b.score - a.score);
   const top = finalCandidates.slice(0, limit);
 
   const items: RecalledItem[] = top.map(({ m, score }) => ({ memory: m, score, mode: 'full' as const }));
@@ -335,6 +358,13 @@ export async function recallByQuery(
   const parts: string[] = [HEADER.trim()];
   for (const i of items) parts.push(renderFull(i.memory).trim());
   const markdown = parts.join('\n\n');
+
+  recordRecallEvents(db, {
+    sessionId: opts.sessionId ?? null,
+    source: 'prompt',
+    memoryIds: items.map(i => i.memory.id),
+    scores: items.map(i => i.score),
+  });
 
   return { items, markdown, tokenEstimate: estTokens(markdown), total: hydrated.length };
 }

@@ -4,7 +4,8 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import { getNexusConfig } from '../core/config.js';
 import { ensureDaemonReady, type DaemonClient } from '../daemon-client.js';
-import { formatSearchResults, formatCrossrefResults, formatPromotionCandidates, formatCaptureStatus } from './format.js';
+import { formatSearchResults, formatCrossrefResults, formatPromotionCandidates, formatCaptureStatus, formatRecallLedger } from './format.js';
+import { getRecallLedgerStats } from '../core/recall-events.js';
 import type { MemoryType, DecayClass } from '../core/types.js';
 
 // ── Daemon proxy / degraded-mode plumbing ───────────────────────────────
@@ -537,7 +538,8 @@ server.tool(
 **Links:** ${stats.totalLinks}
 **Sessions:** ${stats.totalSessions}
 **Diagnostics:** ${stats.totalDiagnostics}
-**Session searches:** ${stats.totalSessionSearches} total (compacted: ${stats.sessionSearchesBySource.compacted}, full: ${stats.sessionSearchesBySource.full}, none: ${stats.sessionSearchesBySource.none})`;
+**Session searches:** ${stats.totalSessionSearches} total (compacted: ${stats.sessionSearchesBySource.compacted}, full: ${stats.sessionSearchesBySource.full}, none: ${stats.sessionSearchesBySource.none})
+${formatRecallLedger(getRecallLedgerStats(db))}`;
     return { content: [{ type: 'text', text }] };
   }
 );

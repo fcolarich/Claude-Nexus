@@ -614,6 +614,8 @@ describe('getStats — session-search counts', () => {
 		expect(typeof stats.totalDiagnostics).toBe('number')
 		expect(typeof stats.diagnosticsByType).toBe('object')
 
+		expect(typeof stats.sessionsWithCaptureError).toBe('number')
+
 		expect(Object.keys(stats).sort()).toEqual([
 			'atomsByProject',
 			'atomsByScope',
@@ -621,8 +623,10 @@ describe('getStats — session-search counts', () => {
 			'diagnosticsByType',
 			'embeddedAtoms',
 			'embeddedMemories',
+			'lastCaptureOkAt',
 			'memoriesByReview',
 			'sessionSearchesBySource',
+			'sessionsWithCaptureError',
 			'totalAtoms',
 			'totalDiagnostics',
 			'totalLinks',

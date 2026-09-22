@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { callModelMock } = vi.hoisted(() => ({ callModelMock: vi.fn() }));
-vi.mock('../core/llm.js', () => ({ callModel: callModelMock }));
+vi.mock('../core/llm.js', () => ({ callModel: callModelMock, callModelStrict: callModelMock }));
 
 import { parseCandidates, refineCandidates, extractMemories, type MemoryCandidate } from './extract.js';
 

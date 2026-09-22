@@ -72,6 +72,7 @@ const MIGRATIONS: Migration[] = [
   { version: 18, name: 'embed-input-hash', up: migrateEmbedInputHash },
   { version: 19, name: 'memories-fts-context', up: migrateMemoriesFtsContext },
   { version: 20, name: 'session-reflect-status', up: migrateSessionReflectStatus },
+  { version: 21, name: 'recall-events', up: migrateRecallEvents },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -583,6 +584,52 @@ function migrateVccShrunkPath(db: Database.Database): void {
 function migrateSessionReflectStatus(db: Database.Database): void {
   try { db.exec(`ALTER TABLE sessions ADD COLUMN last_reflect_ok_at TEXT`); } catch {}
   try { db.exec(`ALTER TABLE sessions ADD COLUMN last_reflect_error TEXT`); } catch {}
+}
+
+// ── Migration 21: recall_events ──────────────────────────────────────
+// One row per memory actually injected, plus the judge's verdict. The
+// durable ledger behind hit rate and help-rate ranking — see
+// core/recall-events.ts. No FK on memory_id: a distilled-away memory's
+// history is repointed at its survivor, not deleted.
+
+function migrateRecallEvents(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS recall_events (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT,
+      memory_id  TEXT NOT NULL,
+      ts         TEXT NOT NULL DEFAULT (datetime('now')),
+      source     TEXT NOT NULL CHECK(source IN ('prompt', 'mcp')),
+      rank       INTEGER,
+      score      REAL,
+      helped     INTEGER,
+      judged_at  TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_recall_events_memory ON recall_events(memory_id);
+    CREATE INDEX IF NOT EXISTS idx_recall_events_pending ON recall_events(session_id, memory_id) WHERE helped IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_recall_events_ts ON recall_events(ts);
+
+  `);
+
+  // The trigger needs `memories`, which a DB with mis-numbered schema_version
+  // rows can have skipped (see the mid-array-insert recovery path). The
+  // ledger above is still useful without it, so don't fail the whole run.
+  const hasMemories = db.prepare(
+    `SELECT name FROM sqlite_master WHERE type='table' AND name='memories'`
+  ).get();
+  if (!hasMemories) return;
+
+  db.exec(`
+    -- Distill and consolidate supersede memories constantly (58% of every id
+    -- ever injected is already superseded). Repointing in a trigger keeps the
+    -- history attached to the survivor no matter which code path merges them.
+    CREATE TRIGGER IF NOT EXISTS recall_events_follow_supersede
+    AFTER UPDATE OF superseded_by ON memories
+    WHEN NEW.superseded_by IS NOT NULL AND OLD.superseded_by IS NULL
+    BEGIN
+      UPDATE recall_events SET memory_id = NEW.superseded_by WHERE memory_id = OLD.id;
+    END;
+  `);
 }
 
 // ── Migration 14: memory identifiers ─────────────────────────────────

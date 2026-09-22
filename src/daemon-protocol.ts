@@ -97,6 +97,7 @@ export interface RecallByQueryRequest {
   query: string;
   limit?: number;
   excludeIds?: string[];
+  sessionId?: string | null; // for the recall ledger — additive, no version bump
 }
 export interface RecallByQueryResponse {
   markdown: string;

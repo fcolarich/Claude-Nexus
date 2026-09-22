@@ -1,0 +1,119 @@
+import { describe, it, expect } from 'vitest';
+import { openDatabase, initializeSchema } from './database.js';
+import { insertMemory, type MemoryInput } from './memories.js';
+import {
+  recordRecallEvents, recordRecallVerdict, loadHelpRates, helpMultiplier,
+  repointRecallEvents, getRecallLedgerStats,
+} from './recall-events.js';
+
+function freshDb() {
+  const db = openDatabase(':memory:');
+  initializeSchema(db);
+  return db;
+}
+
+const base: Omit<MemoryInput, 'title' | 'body'> = {
+  memory_type: 'convention', scope: 'project', project: 'projA', confidence: 0.9,
+  decay_class: 'stable', review_status: 'approved', source_session_id: null,
+  discovered_from: null, tags: [], promotion_target: 'none',
+};
+
+const countEvents = (db: ReturnType<typeof freshDb>) =>
+  (db.prepare(`SELECT COUNT(*) AS c FROM recall_events`).get() as { c: number }).c;
+
+describe('recall ledger', () => {
+  it('records one row per injected memory, in rank order', () => {
+    const db = freshDb();
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: ['a', 'b'], scores: [0.9, 0.4] });
+
+    const rows = db.prepare(`SELECT memory_id, rank, score, source, helped FROM recall_events ORDER BY rank`).all();
+    expect(rows).toEqual([
+      { memory_id: 'a', rank: 0, score: 0.9, source: 'prompt', helped: null },
+      { memory_id: 'b', rank: 1, score: 0.4, source: 'prompt', helped: null },
+    ]);
+    db.close();
+  });
+
+  it('writes nothing for an empty injection', () => {
+    const db = freshDb();
+    recordRecallEvents(db, { sessionId: 's1', source: 'mcp', memoryIds: [] });
+    expect(countEvents(db)).toBe(0);
+    db.close();
+  });
+
+  it('attaches a verdict only to this session\'s unjudged rows', () => {
+    const db = freshDb();
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: ['a'] });
+    recordRecallEvents(db, { sessionId: 's2', source: 'prompt', memoryIds: ['a'] });
+
+    expect(recordRecallVerdict(db, 's1', 'a', true)).toBe(1);
+    expect(recordRecallVerdict(db, 's1', 'a', true)).toBe(0); // already judged
+
+    const rows = db.prepare(`SELECT session_id, helped FROM recall_events ORDER BY session_id`).all();
+    expect(rows).toEqual([{ session_id: 's1', helped: 1 }, { session_id: 's2', helped: null }]);
+    db.close();
+  });
+
+  it('counts only judged events in help rates', () => {
+    const db = freshDb();
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: ['a'] });
+    recordRecallEvents(db, { sessionId: 's2', source: 'prompt', memoryIds: ['a'] });
+    recordRecallEvents(db, { sessionId: 's3', source: 'prompt', memoryIds: ['a'] }); // never judged
+    recordRecallVerdict(db, 's1', 'a', true);
+    recordRecallVerdict(db, 's2', 'a', false);
+
+    const rates = loadHelpRates(db);
+    expect(rates.get('a')).toEqual({ uses: 2, helps: 1 });
+    db.close();
+  });
+
+  it('scores an unjudged memory neutrally, a helpful one above it, an unhelpful one below', () => {
+    expect(helpMultiplier(undefined)).toBe(1.0);
+    expect(helpMultiplier({ uses: 0, helps: 0 })).toBe(1.0);
+    expect(helpMultiplier({ uses: 4, helps: 4 })).toBeGreaterThan(1.0);
+    expect(helpMultiplier({ uses: 4, helps: 0 })).toBeLessThan(1.0);
+    // Smoothing keeps a single sample from swinging the score to the extremes.
+    expect(helpMultiplier({ uses: 1, helps: 1 })).toBeLessThan(helpMultiplier({ uses: 10, helps: 10 }));
+  });
+
+  // 58% of every id ever injected is already superseded — without repointing,
+  // distill throws the evidence away every time it merges.
+  it('repoints a superseded memory\'s history onto its survivor', () => {
+    const db = freshDb();
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: ['old'] });
+    recordRecallVerdict(db, 's1', 'old', true);
+
+    repointRecallEvents(db, 'old', 'new');
+
+    expect(loadHelpRates(db).get('new')).toEqual({ uses: 1, helps: 1 });
+    expect(loadHelpRates(db).has('old')).toBe(false);
+    db.close();
+  });
+
+  it('follows a supersede automatically, whatever code path did the merge', () => {
+    const db = freshDb();
+    const survivor = insertMemory(db, { ...base, title: 'survivor', body: 'the merged memory body' });
+    const old = insertMemory(db, { ...base, title: 'old', body: 'the memory that got merged away' });
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: [old.id] });
+    recordRecallVerdict(db, 's1', old.id, true);
+
+    db.prepare(`UPDATE memories SET superseded_by = ? WHERE id = ?`).run(survivor.id, old.id);
+
+    expect(loadHelpRates(db).get(survivor.id)).toEqual({ uses: 1, helps: 1 });
+    db.close();
+  });
+
+  it('reports ledger totals', () => {
+    const db = freshDb();
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: ['a', 'b'] });
+    recordRecallVerdict(db, 's1', 'a', true);
+
+    const stats = getRecallLedgerStats(db);
+    expect(stats.injections7d).toBe(2);
+    expect(stats.injections30d).toBe(2);
+    expect(stats.judged).toBe(1);
+    expect(stats.helped).toBe(1);
+    expect(stats.distinctMemories30d).toBe(2);
+    db.close();
+  });
+});

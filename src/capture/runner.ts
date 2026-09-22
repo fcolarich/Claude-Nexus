@@ -16,6 +16,7 @@ import { reflect } from './reflector.js';
 import { exportAll } from './export.js';
 import { readTranscriptWindow } from './transcript.js';
 import { getMemory, recordFeedback } from '../core/memories.js';
+import { recordRecallVerdict } from '../core/recall-events.js';
 import { judgeMemoryUsefulness } from './feedback-judge.js';
 import type { HaikuFn } from './feedback-judge.js';
 
@@ -80,6 +81,7 @@ export async function runFeedbackPass(
     const helped = verdictById.get(entry.id);
     if (helped !== undefined) {
       recordFeedback(db, entry.id, helped);
+      recordRecallVerdict(db, sessionId, entry.id, helped);
       entry.evaluated = true;
     } else if (!judgeMemories.some((m) => m.id === entry.id)) {
       // No memory row (deleted/pruned) — mark evaluated so it's never retried

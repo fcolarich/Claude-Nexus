@@ -90,7 +90,7 @@ async function main(): Promise<void> {
 	const client = await ensureDaemonReady(getNexusConfig(), { autoSpawn: false });
 	if (client) {
 		try {
-			const result = await client.recallByQuery({ project, query: prompt, limit: 5, excludeIds });
+			const result = await client.recallByQuery({ project, query: prompt, limit: 5, excludeIds, sessionId });
 			if (result.itemIds.length > 0 && result.markdown.trim()) {
 				emit(result.markdown, result.itemIds);
 			}
@@ -102,7 +102,7 @@ async function main(): Promise<void> {
 	const { recallByQuery } = await import('../core/recall.js');
 	const db = openDatabase(process.env.NEXUS_DB);
 	try {
-		const result = await recallByQuery(db, { project, query: prompt, limit: 5, excludeIds });
+		const result = await recallByQuery(db, { project, query: prompt, limit: 5, excludeIds, sessionId });
 		if (result.items.length === 0 || !result.markdown.trim()) return;
 		emit(result.markdown, result.items.map(i => i.memory.id));
 	} finally {

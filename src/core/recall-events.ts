@@ -1,0 +1,126 @@
+/**
+ * Recall ledger — one row per memory actually injected into a session, plus
+ * the judge's later verdict on whether it helped.
+ *
+ * This is the only durable record of what recall delivered. Before it, the
+ * per-session .recall-state files were the sole trace: no timestamps, never
+ * pruned, and unreadable by any ranking code — so hit rate was unmeasurable
+ * and use_count/help_count sat at 0 on all 19,571 memories.
+ *
+ * Counters on `memories` are still written by recordFeedback (the dashboard
+ * shows them and governance resets them); ranking reads THIS table instead,
+ * so a governance reset can't erase the ranking signal.
+ */
+
+import Database from 'better-sqlite3';
+
+export type RecallSource = 'prompt' | 'mcp';
+
+export interface RecallEventInput {
+  sessionId: string | null;
+  source: RecallSource;
+  memoryIds: string[];   // in the order they were injected — index becomes rank
+  scores?: number[];
+}
+
+/** Record one injection batch. Best-effort: never throws into a recall path. */
+export function recordRecallEvents(db: Database.Database, input: RecallEventInput): void {
+  if (input.memoryIds.length === 0) return;
+  try {
+    const stmt = db.prepare(
+      `INSERT INTO recall_events (session_id, memory_id, source, rank, score) VALUES (?, ?, ?, ?, ?)`
+    );
+    db.transaction(() => {
+      input.memoryIds.forEach((id, i) => {
+        stmt.run(input.sessionId, id, input.source, i, input.scores?.[i] ?? null);
+      });
+    })();
+  } catch { /* the ledger must never break recall */ }
+}
+
+/**
+ * Attach a verdict to this session's unjudged events for one memory. Returns
+ * the number of rows judged (0 = nothing was pending, so the caller can tell
+ * a real verdict from a no-op).
+ */
+export function recordRecallVerdict(
+  db: Database.Database, sessionId: string, memoryId: string, helped: boolean
+): number {
+  try {
+    const res = db.prepare(
+      `UPDATE recall_events SET helped = ?, judged_at = datetime('now')
+       WHERE session_id = ? AND memory_id = ? AND helped IS NULL`
+    ).run(helped ? 1 : 0, sessionId, memoryId);
+    return res.changes;
+  } catch { return 0; }
+}
+
+export interface HelpRate { uses: number; helps: number }
+
+/**
+ * Judged-event totals per memory. Only judged rows count — an injection the
+ * judge never got to says nothing about usefulness either way.
+ */
+export function loadHelpRates(db: Database.Database): Map<string, HelpRate> {
+  const out = new Map<string, HelpRate>();
+  try {
+    const rows = db.prepare(
+      `SELECT memory_id, COUNT(*) AS uses, SUM(helped) AS helps
+       FROM recall_events WHERE helped IS NOT NULL GROUP BY memory_id`
+    ).all() as { memory_id: string; uses: number; helps: number | null }[];
+    for (const r of rows) out.set(r.memory_id, { uses: r.uses, helps: r.helps ?? 0 });
+  } catch { /* table absent on an old DB — every memory then scores neutral */ }
+  return out;
+}
+
+/**
+ * Laplace-smoothed help rate mapped to a [0.5, 1.5] ranking multiplier.
+ * Unjudged memories land at 1.0, so a memory is never buried for lack of
+ * evidence — only for evidence that it didn't help.
+ */
+export function helpMultiplier(rate: HelpRate | undefined): number {
+  if (!rate || rate.uses === 0) return 1.0;
+  const smoothed = (rate.helps + 1) / (rate.uses + 2);
+  return 0.5 + smoothed;
+}
+
+/**
+ * Point a superseded memory's history at the memory that replaced it. Without
+ * this, distill and consolidate throw away the evidence: 58% of every id ever
+ * injected is already superseded.
+ */
+export function repointRecallEvents(db: Database.Database, fromId: string, toId: string): void {
+  try {
+    db.prepare(`UPDATE recall_events SET memory_id = ? WHERE memory_id = ?`).run(toId, fromId);
+  } catch { /* best-effort */ }
+}
+
+export interface RecallLedgerStats {
+  injections7d: number;
+  injections30d: number;
+  judged: number;
+  helped: number;
+  distinctMemories30d: number;
+}
+
+export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {
+  const zero: RecallLedgerStats = { injections7d: 0, injections30d: 0, judged: 0, helped: 0, distinctMemories30d: 0 };
+  try {
+    const row = db.prepare(`
+      SELECT
+        SUM(CASE WHEN ts >= datetime('now','-7 days') THEN 1 ELSE 0 END) AS i7,
+        SUM(CASE WHEN ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS i30,
+        SUM(CASE WHEN helped IS NOT NULL THEN 1 ELSE 0 END) AS judged,
+        SUM(CASE WHEN helped = 1 THEN 1 ELSE 0 END) AS helped,
+        COUNT(DISTINCT CASE WHEN ts >= datetime('now','-30 days') THEN memory_id END) AS d30
+      FROM recall_events
+    `).get() as { i7: number | null; i30: number | null; judged: number | null; helped: number | null; d30: number | null };
+    return {
+      injections7d: row?.i7 ?? 0,
+      injections30d: row?.i30 ?? 0,
+      judged: row?.judged ?? 0,
+      helped: row?.helped ?? 0,
+      distinctMemories30d: row?.d30 ?? 0,
+    };
+  } catch { return zero; }
+}

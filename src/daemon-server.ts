@@ -44,7 +44,8 @@ import { verifyMemory, recordFeedback, insertMemory, embedMemory, rememberBatch,
 import { consolidateMemories } from './core/consolidate.js';
 import { confirmMemoryDuplicate } from './core/memory-dedup-confirm.js';
 import { callModel } from './core/llm.js';
-import { formatCaptureStatus } from './mcp/format.js';
+import { formatCaptureStatus, formatRecallLedger } from './mcp/format.js';
+import { getRecallLedgerStats } from './core/recall-events.js';
 import { distillMemories } from './core/distill.js';
 import {
   DAEMON_PROTOCOL_VERSION,
@@ -395,6 +396,7 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
       query: body.query,
       limit: body.limit,
       excludeIds: body.excludeIds,
+      sessionId: body.sessionId ?? null,
     });
     const responseBody: RecallByQueryResponse = {
       markdown: result.markdown,
@@ -582,7 +584,8 @@ ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}`
 **Links:** ${stats.totalLinks}
 **Sessions:** ${stats.totalSessions}
 **Diagnostics:** ${stats.totalDiagnostics}
-**Session searches:** ${stats.totalSessionSearches} total (compacted: ${stats.sessionSearchesBySource.compacted}, full: ${stats.sessionSearchesBySource.full}, none: ${stats.sessionSearchesBySource.none})`;
+**Session searches:** ${stats.totalSessionSearches} total (compacted: ${stats.sessionSearchesBySource.compacted}, full: ${stats.sessionSearchesBySource.full}, none: ${stats.sessionSearchesBySource.none})
+${formatRecallLedger(getRecallLedgerStats(db))}`;
     writeJson(res, 200, { text } satisfies TextResponse);
   }
 
