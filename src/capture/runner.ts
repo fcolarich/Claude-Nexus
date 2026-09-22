@@ -141,8 +141,12 @@ async function main(): Promise<void> {
     // never surface past this try block.
     try {
       const window = readTranscriptWindow(transcriptPath, 0);
-      if (window.text) {
-        await runFeedbackPass(db, sessionId, window.text);
+      // window.text is now the whole session, so bound the judge explicitly:
+      // it needs the most recent stretch (where an injected memory would have
+      // been used), not the entire history at whatever length it happens to be.
+      const judgeText = window.chunks.at(-1) ?? window.text;
+      if (judgeText) {
+        await runFeedbackPass(db, sessionId, judgeText);
       }
     } catch (err) {
       console.error('[nexus-feedback] error:', err);

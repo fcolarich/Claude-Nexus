@@ -106,6 +106,44 @@ describe('readTranscriptWindow', () => {
   });
 });
 
+describe('oversized windows are chunked, not cropped', () => {
+  // The old behaviour kept the LAST 60k characters and threw the front away,
+  // while reflect() still advanced the cursor past all of it — so the start of
+  // any long session was lost permanently.
+  const bigEntry = (marker: string) => ({
+    type: 'user',
+    message: { role: 'user', content: `${marker} ${'x'.repeat(20_000)}` },
+  });
+
+  it('covers the whole window across chunks, keeping the oldest content', () => {
+    const p = makeTranscript([
+      bigEntry('OLDEST_MARKER'),
+      bigEntry('MIDDLE_MARKER'),
+      bigEntry('NEWEST_MARKER'),
+      bigEntry('FINAL_MARKER'),
+    ]);
+
+    const w = readTranscriptWindow(p, 0);
+    const joined = w.chunks.join('');
+
+    expect(w.chunks.length).toBeGreaterThan(1);
+    expect(joined).toContain('OLDEST_MARKER');
+    expect(joined).toContain('MIDDLE_MARKER');
+    expect(joined).toContain('FINAL_MARKER');
+    for (const chunk of w.chunks) expect(chunk.length).toBeLessThanOrEqual(60_000);
+    expect(w.truncated).toBe(true); // now means "needed more than one chunk"
+  });
+
+  it('gives a small window exactly one chunk equal to its text', () => {
+    const p = makeTranscript([
+      { type: 'user', message: { role: 'user', content: 'short and sweet' } },
+    ]);
+    const w = readTranscriptWindow(p, 0);
+    expect(w.chunks).toEqual([w.text]);
+    expect(w.truncated).toBe(false);
+  });
+});
+
 describe('content-tool result scrubbing', () => {
   const mk = (blocks: unknown[], role = 'assistant') => ({ type: role, message: { role, content: blocks } });
 

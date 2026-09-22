@@ -17,7 +17,7 @@ import {
   insertMemory, getMemory, touchMemory, embedMemory, findSimilarMemory, normalize,
 } from '../core/memories.js';
 import { linkMemory } from '../core/links.js';
-import { readTranscriptWindow } from './transcript.js';
+import { readTranscriptWindow, chunkText } from './transcript.js';
 import { classifyOrigin } from './origin.js';
 import { extractMemories, ADR_REF_RE, type Extractor, type MemoryCandidate } from './extract.js';
 import { readDecisionIndex } from './docspine.js';
@@ -228,12 +228,20 @@ export async function reflect(
 
   const decisions = readDecisionIndex(opts.cwd);
   const validIds = new Set(decisions.map((d) => d.split(':')[0].trim().toUpperCase()));
+  // Extract the WHOLE window, chunk by chunk. Cropping to the most recent
+  // chunk while advancing the cursor past the rest is exactly how the front
+  // of a long session used to disappear.
+  //
   // A failed extraction must NOT advance the cursor — those lines would be
-  // skipped permanently. Only a successful call (even one yielding nothing)
-  // means "this window has been processed".
+  // skipped permanently. Only a successful pass over every chunk (even one
+  // yielding nothing) means "this window has been processed".
+  const extractionChunks = chunkText(extractionText);
   let rawCandidates: MemoryCandidate[];
   try {
-    rawCandidates = await extract(extractionText, { project: opts.project, decisions, source });
+    rawCandidates = [];
+    for (const chunk of extractionChunks) {
+      rawCandidates.push(...await extract(chunk, { project: opts.project, decisions, source }));
+    }
   } catch (err) {
     const message = (err as Error).message;
     console.error(`[claude-nexus] extraction failed for session ${opts.session_id}, cursor held at ${fromIndex}:`, message);

@@ -15,12 +15,48 @@ const TOOL_RESULT_CAP = 200;
 const TOOL_INPUT_CAP = 160;
 
 export interface TranscriptWindow {
-  text: string;          // condensed, LLM-ready
+  text: string;          // condensed, LLM-ready — the WHOLE window, uncropped
+  chunks: string[];      // text split into extractor-sized pieces, in order
   rawLines: string[];    // raw JSONL lines sliced from fromIndex (uncondensed)
   totalLines: number;    // total lines in the file (the next cursor value)
   newLines: number;      // lines read in this window
   hasSignal: boolean;    // false => trivial window, skip extraction
-  truncated: boolean;    // condensed text exceeded MAX_CHARS
+  truncated: boolean;    // window needed more than one chunk
+}
+
+/**
+ * Split condensed text into <=maxChars pieces on paragraph, then line,
+ * boundaries. A single line longer than maxChars is hard-split rather than
+ * dropped — losing it is worse than cutting it.
+ */
+export function chunkText(text: string, maxChars: number = MAX_CHARS): string[] {
+  if (text.length <= maxChars) return [text];
+
+  const chunks: string[] = [];
+  let current = '';
+
+  const flush = () => {
+    if (current.length > 0) { chunks.push(current); current = ''; }
+  };
+
+  for (const block of text.split('\n\n')) {
+    for (const piece of block.length > maxChars ? block.split('\n') : [block]) {
+      if (piece.length > maxChars) {
+        flush();
+        for (let i = 0; i < piece.length; i += maxChars) chunks.push(piece.slice(i, i + maxChars));
+        continue;
+      }
+      const candidate = current.length === 0 ? piece : `${current}\n\n${piece}`;
+      if (candidate.length > maxChars) {
+        flush();
+        current = piece;
+      } else {
+        current = candidate;
+      }
+    }
+  }
+  flush();
+  return chunks;
 }
 
 interface RawEntry {
@@ -132,7 +168,7 @@ const PREFERENCE_RE = /\b(I prefer|always |never |from now on|going forward|in f
  */
 export function readTranscriptWindow(jsonlPath: string, fromIndex: number): TranscriptWindow {
   if (!existsSync(jsonlPath)) {
-    return { text: '', rawLines: [], totalLines: 0, newLines: 0, hasSignal: false, truncated: false };
+    return { text: '', chunks: [], rawLines: [], totalLines: 0, newLines: 0, hasSignal: false, truncated: false };
   }
 
   const lines = readFileSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim());
@@ -172,15 +208,16 @@ export function readTranscriptWindow(jsonlPath: string, fromIndex: number): Tran
     rendered.push(parts.join('\n'));
   }
 
-  let text = rendered.join('\n\n');
-  let truncated = false;
-  if (text.length > MAX_CHARS) {
-    text = text.slice(text.length - MAX_CHARS); // keep most recent
-    truncated = true;
-  }
+  // The whole window, uncropped. It used to be cropped to the most recent
+  // MAX_CHARS while reflect() advanced the cursor past all of it, so the
+  // start of every long window was discarded and never revisited. Chunking
+  // costs one model call per chunk and loses nothing.
+  const text = rendered.join('\n\n');
+  const chunks = chunkText(text, MAX_CHARS);
+  const truncated = chunks.length > 1;
 
   // Observer gate: extract when there is a real exchange or an explicit marker.
   const hasSignal = markerSignal || toolErrors > 0 || (userMessages >= 1 && exchanges >= 4);
 
-  return { text, rawLines: scrubbed, totalLines, newLines: scrubbed.length, hasSignal, truncated };
+  return { text, chunks, rawLines: scrubbed, totalLines, newLines: scrubbed.length, hasSignal, truncated };
 }

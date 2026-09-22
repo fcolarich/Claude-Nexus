@@ -221,6 +221,57 @@ describe('reflect', () => {
     db.close();
   });
 
+  // A window bigger than one extractor chunk must be extracted in full. The
+  // old path cropped to the most recent 60k characters and advanced the
+  // cursor past the rest, so the front of every long session was dropped.
+  it('extracts every chunk of an oversized window, including the oldest', async () => {
+    const db = freshDb();
+    const bulky = (marker: string) => userMsg(`${marker} ${'x'.repeat(20_000)}`);
+    const p = makeTranscript([
+      bulky('OLDEST_MARKER'),
+      ...SIGNAL_TRANSCRIPT,
+      bulky('MIDDLE_MARKER'),
+      bulky('NEWEST_MARKER'),
+    ]);
+
+    const seen = new Set<string>();
+    const extract = vi.fn(async (text: string) => {
+      const markers = ['OLDEST_MARKER', 'MIDDLE_MARKER', 'NEWEST_MARKER'].filter(m => text.includes(m));
+      for (const m of markers) seen.add(m);
+      return markers.includes('OLDEST_MARKER') ? [candA] : [];
+    });
+
+    const r = await reflect(db, { session_id: 's-chunked', transcript_path: p, project: 'proj' },
+      { extract, embed: async (t) => vecFromText(t) });
+
+    expect(extract.mock.calls.length).toBeGreaterThan(1);
+    expect([...seen].sort()).toEqual(['MIDDLE_MARKER', 'NEWEST_MARKER', 'OLDEST_MARKER']);
+    // The memory that only existed in the oldest chunk survived.
+    expect(r.inserted).toBe(1);
+    db.close();
+  });
+
+  it('holds the cursor when a later chunk fails, so no chunk is silently skipped', async () => {
+    const db = freshDb();
+    const bulky = (marker: string) => userMsg(`${marker} ${'x'.repeat(20_000)}`);
+    const p = makeTranscript([bulky('A'), ...SIGNAL_TRANSCRIPT, bulky('B'), bulky('C')]);
+
+    let call = 0;
+    const extract = vi.fn(async () => {
+      call++;
+      if (call === 2) throw new Error('model unavailable mid-window');
+      return [candA];
+    });
+
+    const r = await reflect(db, { session_id: 's-chunk-fail', transcript_path: p, project: 'proj' },
+      { extract, embed: async (t) => vecFromText(t) });
+
+    expect(r.extraction_failed).toBe(true);
+    const cursor = (db.prepare(`SELECT last_reflected_index FROM sessions WHERE session_id='s-chunk-fail'`).get() as { last_reflected_index: number }).last_reflected_index;
+    expect(cursor).toBe(0);
+    db.close();
+  });
+
   it('skips a trivial window via the Observer gate', async () => {
     const db = freshDb();
     const p = makeTranscript([userMsg('hi')]);
