@@ -594,7 +594,7 @@ server.tool(
     const client = await getDaemonClient();
     if (client) {
       try {
-        const text = await client.consolidate();
+        const { text } = await client.consolidate();
         return { content: [{ type: 'text', text }] };
       } catch { /* fall through to degraded */ }
     }
@@ -629,7 +629,7 @@ server.tool(
     const client = await getDaemonClient();
     if (client) {
       try {
-        const text = await client.distill({ project, cwd, limit, dryRun: dry_run, since });
+        const { text } = await client.distill({ project, cwd, limit, dryRun: dry_run, since });
         return { content: [{ type: 'text', text }] };
       } catch { /* fall through to degraded */ }
     }

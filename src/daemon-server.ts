@@ -66,6 +66,8 @@ import {
   type VerifyRequest,
   type FeedbackRequest,
   type DistillRequest,
+  type ConsolidateResponse,
+  type DistillResponse,
   type CrossrefRequest,
   type CrossrefResponse,
   type PromotionsRequest,
@@ -607,7 +609,7 @@ ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}`
       consolidateMemoriesFn(db, undefined, undefined, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel))
     );
     const text = `Consolidation complete: ${r.embedded} embedded, ${r.merged} merged, ${r.pruned} pruned, ${r.demoted} demoted, ${r.reinforced} reinforced, ${r.contradictionPairsChecked} contradiction pair(s) checked (${r.contradictionsFlagged} flagged).`;
-    writeJson(res, 200, { text } satisfies TextResponse);
+    writeJson(res, 200, { ...r, text } satisfies ConsolidateResponse);
   }
 
   async function handleDistill(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -624,7 +626,7 @@ ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}`
     const text = r.dryRun
       ? `Dry run: ${r.processed} memor${r.processed === 1 ? 'y' : 'ies'} would be processed under scope '${r.scope}'.${remainingNote}`
       : `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${remainingNote}`;
-    writeJson(res, 200, { text } satisfies TextResponse);
+    writeJson(res, 200, { ...r, text } satisfies DistillResponse);
   }
 
   async function handleCrossref(req: IncomingMessage, res: ServerResponse): Promise<void> {

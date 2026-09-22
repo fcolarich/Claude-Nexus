@@ -19,6 +19,8 @@ import type { CrossrefEntry } from './core/crossref.js';
 import type { PromotionCandidate } from './core/promotions.js';
 import type { hybridSearch, hybridSearchMemories } from './core/search.js';
 import type { MemoryType } from './core/types.js';
+import type { ConsolidateResult } from './core/consolidate.js';
+import type { DistillResult } from './core/distill.js';
 
 export const DAEMON_PROTOCOL_VERSION = 1;
 
@@ -163,7 +165,11 @@ export interface VerifyRequest { id: string }
 export interface FeedbackRequest { id: string; helped: boolean }
 
 // ── /consolidate ─────────────────────────────────────────────────────
+// Response carries the raw ConsolidateResult (web/server.ts's dashboard
+// needs the structured fields) plus the rendered `text` the MCP tool
+// returns — one route, two consumers, no reduced projection either way.
 export type ConsolidateRequest = Record<string, never>;
+export type ConsolidateResponse = ConsolidateResult & TextResponse;
 
 // ── /distill ─────────────────────────────────────────────────────────
 export interface DistillRequest {
@@ -173,6 +179,7 @@ export interface DistillRequest {
   dryRun?: boolean;
   since?: string;
 }
+export type DistillResponse = DistillResult & TextResponse;
 
 // ── /crossref ────────────────────────────────────────────────────────
 export interface CrossrefRequest {

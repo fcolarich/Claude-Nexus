@@ -32,6 +32,8 @@ import {
   type VerifyRequest,
   type FeedbackRequest,
   type DistillRequest,
+  type ConsolidateResponse,
+  type DistillResponse,
   type CrossrefRequest,
   type CrossrefResponse,
   type PromotionsRequest,
@@ -189,8 +191,8 @@ export interface DaemonClient {
   stats(): Promise<string>;
   verify(req: VerifyRequest): Promise<string>;
   feedback(req: FeedbackRequest): Promise<string>;
-  consolidate(): Promise<string>;
-  distill(req: DistillRequest): Promise<string>;
+  consolidate(): Promise<ConsolidateResponse>;
+  distill(req: DistillRequest): Promise<DistillResponse>;
   crossref(req: CrossrefRequest): Promise<CrossrefResponse>;
   promotions(req: PromotionsRequest): Promise<PromotionsResponse>;
   markPromoted(req: MarkPromotedRequest): Promise<string>;
@@ -219,8 +221,8 @@ function makeClient(cfg: NexusConfig, port: number, token: string): DaemonClient
     stats: () => text(ROUTES.stats, {}),
     verify: (req) => text(ROUTES.verify, req),
     feedback: (req) => text(ROUTES.feedback, req),
-    consolidate: () => text(ROUTES.consolidate, {}),
-    distill: (req) => text(ROUTES.distill, req),
+    consolidate: () => callJson<ConsolidateResponse>(cfg, port, 'POST', ROUTES.consolidate, token, {}),
+    distill: (req) => callJson<DistillResponse>(cfg, port, 'POST', ROUTES.distill, token, req),
     crossref: (req) => callJson<CrossrefResponse>(cfg, port, 'POST', ROUTES.crossref, token, req),
     promotions: (req) => callJson<PromotionsResponse>(cfg, port, 'POST', ROUTES.promotions, token, req),
     markPromoted: (req) => text(ROUTES.markPromoted, req),

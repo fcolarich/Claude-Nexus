@@ -27,6 +27,7 @@ import { consolidateMemories } from '../core/consolidate.js';
 import { confirmMemoryDuplicate } from '../core/memory-dedup-confirm.js';
 import { callModel } from '../core/llm.js';
 import { distillMemories } from '../core/distill.js';
+import { ensureDaemonReady } from '../daemon-client.js';
 import type { Atom, AtomLink, Session } from '../core/types.js';
 
 const PORT = parseInt(process.env.NEXUS_PORT ?? '3210', 10);
@@ -119,15 +120,37 @@ app.post('/api/memories/:id/verify', (req, res) => {
 app.post('/api/memories/:id/feedback', (req, res) => {
   res.json({ ok: recordFeedback(db, req.params.id, !!(req.body?.helped)) });
 });
-app.post('/api/consolidate', (_req, res) => {
-  consolidateMemories(db, undefined, undefined, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel))
-    .then(r => res.json(r))
-    .catch(err => res.status(500).json({ error: (err as Error).message }));
+app.post('/api/consolidate', async (_req, res) => {
+  try {
+    const client = await ensureDaemonReady(getNexusConfig());
+    if (client) {
+      try {
+        const r = await client.consolidate();
+        res.json(r);
+        return;
+      } catch { /* fall through to degraded */ }
+    }
+    const r = await consolidateMemories(db, undefined, undefined, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel));
+    res.json(r);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
 });
-app.post('/api/distill', (_req, res) => {
-  distillMemories(db, undefined, undefined, callModel, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel))
-    .then(r => res.json(r))
-    .catch(err => res.status(500).json({ error: (err as Error).message }));
+app.post('/api/distill', async (_req, res) => {
+  try {
+    const client = await ensureDaemonReady(getNexusConfig());
+    if (client) {
+      try {
+        const r = await client.distill({});
+        res.json(r);
+        return;
+      } catch { /* fall through to degraded */ }
+    }
+    const r = await distillMemories(db, undefined, undefined, callModel, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel));
+    res.json(r);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
 });
 
 // --- Dashboard ---
