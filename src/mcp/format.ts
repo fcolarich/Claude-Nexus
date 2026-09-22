@@ -4,12 +4,27 @@
  * functions, so their rendered text is guaranteed identical — never
  * duplicate markdown-building logic inline in a tool handler.
  */
-import type { hybridSearch, hybridSearchMemories } from '../core/search.js';
+import type { hybridSearch, hybridSearchMemories, getStats } from '../core/search.js';
 import type { CrossrefEntry } from '../core/crossref.js';
 import type { PromotionCandidate } from '../core/promotions.js';
 
 type AtomResult = Awaited<ReturnType<typeof hybridSearch>>[number];
 type MemoryResult = Awaited<ReturnType<typeof hybridSearchMemories>>[number];
+
+/**
+ * Capture-liveness line for the health report. Silence here is what let the
+ * 2026-09 extraction outage run for two weeks unnoticed, so a stale
+ * timestamp or any held cursor is stated outright.
+ */
+export function formatCaptureStatus(stats: ReturnType<typeof getStats>): string {
+  if (!stats.lastCaptureOkAt) return '**Capture:** no successful extraction on record';
+  const ageDays = Math.floor((Date.now() - Date.parse(stats.lastCaptureOkAt + 'Z')) / 86_400_000);
+  const stale = ageDays >= 2 ? ` — STALE, check ~/.claude/memories/capture.log` : '';
+  const failing = stats.sessionsWithCaptureError > 0
+    ? ` | **${stats.sessionsWithCaptureError} session(s) with a held cursor after a failed extraction**`
+    : '';
+  return `**Capture:** last success ${stats.lastCaptureOkAt} (${ageDays}d ago)${stale}${failing}`;
+}
 
 export function formatSearchResults(atomResults: AtomResult[], memResults: MemoryResult[]): string {
   if (atomResults.length === 0 && memResults.length === 0) return 'No results found.';

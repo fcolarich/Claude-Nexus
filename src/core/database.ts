@@ -71,6 +71,7 @@ const MIGRATIONS: Migration[] = [
   { version: 17, name: 'claims-extraction-cursor', up: migrateClaimsExtractionCursor },
   { version: 18, name: 'embed-input-hash', up: migrateEmbedInputHash },
   { version: 19, name: 'memories-fts-context', up: migrateMemoriesFtsContext },
+  { version: 20, name: 'session-reflect-status', up: migrateSessionReflectStatus },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -571,6 +572,17 @@ function migrateDistillCursor(db: Database.Database): void {
 
 function migrateVccShrunkPath(db: Database.Database): void {
   try { db.exec(`ALTER TABLE sessions ADD COLUMN vcc_shrunk_path TEXT`); } catch {}
+}
+
+// ── Migration 20: reflect status ─────────────────────────────────────
+// last_reflect_ok_at: when extraction last SUCCEEDED for this session (an
+// empty-but-valid result counts). last_reflect_error: the message from the
+// most recent failure, cleared on the next success. Together they make a
+// capture outage visible in nexus_health instead of silent (2026-09).
+
+function migrateSessionReflectStatus(db: Database.Database): void {
+  try { db.exec(`ALTER TABLE sessions ADD COLUMN last_reflect_ok_at TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE sessions ADD COLUMN last_reflect_error TEXT`); } catch {}
 }
 
 // ── Migration 14: memory identifiers ─────────────────────────────────

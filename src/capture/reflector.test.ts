@@ -113,6 +113,35 @@ describe('reflect', () => {
     db.close();
   });
 
+  // The 2026-09 capture outage: an expired `claude` login made every model
+  // call fail, callModel swallowed it into '', extract returned [], and the
+  // cursor advanced anyway — so every window processed during the outage was
+  // skipped permanently. A failed call must leave the cursor where it was.
+  it('leaves the cursor untouched when the extractor fails', async () => {
+    const db = freshDb();
+    const p = makeTranscript(SIGNAL_TRANSCRIPT);
+    const r = await reflect(db, { session_id: 's-fail', transcript_path: p, project: 'proj' },
+      { extract: async () => { throw new Error('Not logged in · Please run /login'); }, embed: async (t) => vecFromText(t) });
+
+    expect(r.extraction_failed).toBe(true);
+    expect(r.inserted).toBe(0);
+    const cursor = (db.prepare(`SELECT last_reflected_index FROM sessions WHERE session_id='s-fail'`).get() as { last_reflected_index: number }).last_reflected_index;
+    expect(cursor).toBe(0);
+    db.close();
+  });
+
+  it('advances the cursor when the extractor legitimately finds nothing', async () => {
+    const db = freshDb();
+    const p = makeTranscript(SIGNAL_TRANSCRIPT);
+    const r = await reflect(db, { session_id: 's-empty', transcript_path: p, project: 'proj' },
+      { extract: async () => [], embed: async (t) => vecFromText(t) });
+
+    expect(r.extraction_failed).toBeFalsy();
+    const cursor = (db.prepare(`SELECT last_reflected_index FROM sessions WHERE session_id='s-empty'`).get() as { last_reflected_index: number }).last_reflected_index;
+    expect(cursor).toBe(SIGNAL_TRANSCRIPT.length);
+    db.close();
+  });
+
   it('skips a trivial window via the Observer gate', async () => {
     const db = freshDb();
     const p = makeTranscript([userMsg('hi')]);

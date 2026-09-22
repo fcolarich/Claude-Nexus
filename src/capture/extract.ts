@@ -6,7 +6,7 @@
  * endpoint). Provider + model come from extraction_models.yaml.
  */
 
-import { callModel } from '../core/llm.js';
+import { callModelStrict } from '../core/llm.js';
 import type { MemoryType, DecayClass, AtomScope, PromotionTarget } from '../core/types.js';
 
 export interface MemoryCandidate {
@@ -183,7 +183,9 @@ export async function extractMemories(condensed: string, ctx: { project: string 
     ? `\n\nExisting canonical decisions (already recorded as ADR/DDR — do NOT restate these; emit a reference pointer if relevant):\n${ctx.decisions.map(d => `- ${d}`).join('\n')}`
     : '';
   const userPrompt = `Project: ${ctx.project ?? '(none)'}${decisionsBlock}\n\nTranscript:\n${condensed}\n\nExtract the durable memories as a JSON array.`;
-  const raw = await callModel(SYSTEM_PROMPT, userPrompt);
+  // Strict: reflect() advances the transcript cursor on a successful return,
+  // so a model failure must propagate rather than look like an empty result.
+  const raw = await callModelStrict(SYSTEM_PROMPT, userPrompt);
   const maxCandidates = ctx.source === 'vcc' ? MAX_CANDIDATES_VCC : MAX_CANDIDATES_GENERIC;
   return refineCandidates(parseCandidates(raw, maxCandidates));
 }

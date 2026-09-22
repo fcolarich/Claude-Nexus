@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import { getNexusConfig } from '../core/config.js';
 import { ensureDaemonReady, type DaemonClient } from '../daemon-client.js';
-import { formatSearchResults, formatCrossrefResults, formatPromotionCandidates } from './format.js';
+import { formatSearchResults, formatCrossrefResults, formatPromotionCandidates, formatCaptureStatus } from './format.js';
 import type { MemoryType, DecayClass } from '../core/types.js';
 
 // ── Daemon proxy / degraded-mode plumbing ───────────────────────────────
@@ -340,6 +340,7 @@ server.tool(
 
 **Atoms:** ${stats.totalAtoms} | **Links:** ${stats.totalLinks} | **Sessions:** ${stats.totalSessions}
 **Issues:** ${stats.totalDiagnostics}
+${formatCaptureStatus(stats)}
 
 ${Object.entries(stats.diagnosticsByType).map(([t, c]) => `- ${t}: ${c}`).join('\n')}
 

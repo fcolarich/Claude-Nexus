@@ -59,6 +59,7 @@ export interface ReflectResult {
   upgraded: number;
   touchedIds: string[]; // every memory id inserted/reconfirmed/superseded this run — for scoped export
   skipped: boolean;     // Observer gate skipped the LLM call
+  extraction_failed?: boolean;       // the model call failed — cursor deliberately NOT advanced
   excluded_reason?: string | null;   // set when the origin gate refused the session
   redactions?: number;               // raw redacted-span count across both gates (D-007/D-008)
   redaction_kinds?: string[];        // deduped, sorted kind set across both gates (D-007/D-008)
@@ -145,8 +146,14 @@ export async function reflect(
 
   const window = readTranscriptWindow(opts.transcript_path, fromIndex);
 
+  // Only ever move forward: two runners racing on the same session must not
+  // let the slower one rewind the cursor and re-process lines.
   const advanceCursor = (to: number) =>
-    db.prepare(`UPDATE sessions SET last_reflected_index = ? WHERE session_id = ?`).run(to, opts.session_id);
+    db.prepare(
+      `UPDATE sessions SET last_reflected_index = MAX(last_reflected_index, ?),
+         last_reflect_ok_at = datetime('now'), last_reflect_error = NULL
+       WHERE session_id = ?`
+    ).run(to, opts.session_id);
 
   // Observer gate — nothing worth an LLM call. Advance past these lines anyway.
   if (window.newLines === 0 || !window.hasSignal) {
@@ -171,7 +178,22 @@ export async function reflect(
 
   const decisions = readDecisionIndex(opts.cwd);
   const validIds = new Set(decisions.map((d) => d.split(':')[0].trim().toUpperCase()));
-  const rawCandidates = await extract(extractionText, { project: opts.project, decisions, source });
+  // A failed extraction must NOT advance the cursor — those lines would be
+  // skipped permanently. Only a successful call (even one yielding nothing)
+  // means "this window has been processed".
+  let rawCandidates: MemoryCandidate[];
+  try {
+    rawCandidates = await extract(extractionText, { project: opts.project, decisions, source });
+  } catch (err) {
+    const message = (err as Error).message;
+    console.error(`[claude-nexus] extraction failed for session ${opts.session_id}, cursor held at ${fromIndex}:`, message);
+    db.prepare(`UPDATE sessions SET last_reflect_error = ? WHERE session_id = ?`).run(message, opts.session_id);
+    return {
+      session_id: opts.session_id, project: opts.project, newLines: window.newLines,
+      extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true,
+      extraction_failed: true,
+    };
+  }
 
   // Gate 2 (D-012): rewrite the candidate array before embed()/findSimilarMemory()/
   // insertMemory() consume it, so hashing, embedding, dedup and insert all see

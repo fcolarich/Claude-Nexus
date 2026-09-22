@@ -44,6 +44,7 @@ import { verifyMemory, recordFeedback, insertMemory, embedMemory, rememberBatch,
 import { consolidateMemories } from './core/consolidate.js';
 import { confirmMemoryDuplicate } from './core/memory-dedup-confirm.js';
 import { callModel } from './core/llm.js';
+import { formatCaptureStatus } from './mcp/format.js';
 import { distillMemories } from './core/distill.js';
 import {
   DAEMON_PROTOCOL_VERSION,
@@ -482,6 +483,7 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
 
 **Atoms:** ${stats.totalAtoms} | **Links:** ${stats.totalLinks} | **Sessions:** ${stats.totalSessions}
 **Issues:** ${stats.totalDiagnostics}
+${formatCaptureStatus(stats)}
 
 ${Object.entries(stats.diagnosticsByType).map(([t, c]) => `- ${t}: ${c}`).join('\n')}
 

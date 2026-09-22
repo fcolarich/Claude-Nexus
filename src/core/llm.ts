@@ -78,8 +78,15 @@ async function callOpenAICompatible(
   return data?.choices?.[0]?.message?.content ?? '';
 }
 
-/** Call the configured extraction model with a system + user prompt. */
-export async function callModel(systemPrompt: string, userPrompt: string): Promise<string> {
+/**
+ * Call the configured extraction model, throwing on failure.
+ *
+ * Callers that advance persistent state on the result MUST use this, not
+ * callModel: a swallowed failure is indistinguishable from "the model found
+ * nothing", and treating one as the other silently discards input (the
+ * 2026-09 capture outage — expired CLI login, cursor advanced anyway).
+ */
+export async function callModelStrict(systemPrompt: string, userPrompt: string): Promise<string> {
   const cfg = getNexusConfig().extraction;
   try {
     if (cfg.provider === 'openai-compatible') {
@@ -87,7 +94,16 @@ export async function callModel(systemPrompt: string, userPrompt: string): Promi
     }
     return await callAgentSdk(systemPrompt, userPrompt, cfg.model, cfg.timeout_ms);
   } catch (err) {
-    console.warn(`[llm] call failed (${cfg.provider}/${cfg.model}):`, (err as Error).message);
+    throw new Error(`[llm] call failed (${cfg.provider}/${cfg.model}): ${(err as Error).message}`);
+  }
+}
+
+/** Non-throwing variant — returns '' on failure, for callers that discard nothing. */
+export async function callModel(systemPrompt: string, userPrompt: string): Promise<string> {
+  try {
+    return await callModelStrict(systemPrompt, userPrompt);
+  } catch (err) {
+    console.warn((err as Error).message);
     return '';
   }
 }

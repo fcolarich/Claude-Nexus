@@ -791,6 +791,8 @@ export function getStats(db: Database.Database): {
   diagnosticsByType: Record<string, number>;
   totalSessionSearches: number;
   sessionSearchesBySource: Record<'compacted' | 'full' | 'none', number>;
+  lastCaptureOkAt: string | null;
+  sessionsWithCaptureError: number;
 } {
   const totalAtoms = (db.prepare(`SELECT COUNT(*) as c FROM atoms`).get() as { c: number }).c;
   const totalLinks = (db.prepare(`SELECT COUNT(*) as c FROM atom_links`).get() as { c: number }).c;
@@ -803,6 +805,12 @@ export function getStats(db: Database.Database): {
   const byProject = db.prepare(`SELECT COALESCE(project, 'global') as project, COUNT(*) as c FROM atoms GROUP BY project`).all() as { project: string; c: number }[];
   const diagByType = db.prepare(`SELECT type, COUNT(*) as c FROM diagnostics GROUP BY type`).all() as { type: string; c: number }[];
   const searchBySource = db.prepare(`SELECT source, COUNT(*) as c FROM session_search_log GROUP BY source`).all() as { source: string; c: number }[];
+
+  // Capture liveness — a stale lastCaptureOkAt is the only cheap signal that
+  // the extraction path has stopped working (2026-09 outage ran for 2 weeks).
+  const captureRow = db.prepare(
+    `SELECT MAX(last_reflect_ok_at) AS ok, SUM(CASE WHEN last_reflect_error IS NOT NULL THEN 1 ELSE 0 END) AS errs FROM sessions`
+  ).get() as { ok: string | null; errs: number | null };
 
   const totalMemories = countTable(db, 'memories');
   const memReview = totalMemories > 0
@@ -833,5 +841,7 @@ export function getStats(db: Database.Database): {
     diagnosticsByType: Object.fromEntries(diagByType.map(r => [r.type, r.c])),
     totalSessionSearches,
     sessionSearchesBySource,
+    lastCaptureOkAt: captureRow?.ok ?? null,
+    sessionsWithCaptureError: captureRow?.errs ?? 0,
   };
 }

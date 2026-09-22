@@ -12,7 +12,8 @@
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
-import { existsSync } from 'fs';
+import { existsSync, mkdirSync, openSync, closeSync } from 'fs';
+import { homedir } from 'os';
 
 async function readStdin() {
   let input = '';
@@ -38,11 +39,27 @@ try {
   const optedOut = existsSync(join(cwd, '.nexus-ignore'));
 
   if (sessionId && transcriptPath && existsSync(runner) && !optedOut) {
-    const child = spawn(process.execPath, [runner, sessionId, transcriptPath, cwd], {
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.unref();
+    // Runner output goes to a log file, not /dev/null. stdio:'ignore' is how
+    // the 2026-09 capture outage stayed invisible for two weeks: every
+    // "Not logged in" warning was written straight into the void.
+    const logDir = join(homedir(), '.claude', 'memories');
+    let stdio = 'ignore';
+    let logFd;
+    try {
+      mkdirSync(logDir, { recursive: true });
+      logFd = openSync(join(logDir, 'capture.log'), 'a');
+      stdio = ['ignore', logFd, logFd];
+    } catch { /* unwritable log — fall back to ignore rather than lose capture */ }
+
+    try {
+      const child = spawn(process.execPath, [runner, sessionId, transcriptPath, cwd], {
+        detached: true,
+        stdio,
+      });
+      child.unref();
+    } finally {
+      if (logFd !== undefined) closeSync(logFd);
+    }
   }
 } catch {
   // Capture is best-effort — never disrupt the session.
