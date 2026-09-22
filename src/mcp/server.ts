@@ -10,6 +10,7 @@ import { runFullIndex } from '../indexer/indexer.js';
 import { resolveProjectFromCwd } from '../core/project-root.js';
 import { crossref } from '../core/crossref.js';
 import { getPromotionCandidates } from '../core/promotions.js';
+import { formatSearchResults, formatCrossrefResults, formatPromotionCandidates } from './format.js';
 import { extractIdentifiers, unionIdentifiers } from '../core/identifiers.js';
 import { computeAtomId, computeHash } from '../indexer/parser.js';
 import type { Atom } from '../core/types.js';
@@ -77,34 +78,7 @@ server.tool(
       hybridSearchMemories(db, query, { project: effectiveProject, scope, limit: cap }),
     ]);
 
-    if (atomResults.length === 0 && memResults.length === 0) {
-      return { content: [{ type: 'text', text: 'No results found.' }] };
-    }
-
-    const parts: string[] = [];
-
-    if (memResults.length > 0) {
-      parts.push('## Captured Memories');
-      for (const r of memResults) {
-        const badge = r.memory.scope === 'global' ? ' [GLOBAL]' : r.memory.scope === 'shared' ? ' [SHARED]' : '';
-        const conf = (r.memory.confidence * 100).toFixed(0);
-        parts.push(`### [${r.memory.memory_type}] ${r.memory.title}${badge}\n_Confidence: ${conf}% | ${r.memory.decay_class}_\n\n${r.memory.body}`);
-      }
-    }
-
-    if (atomResults.length > 0) {
-      if (parts.length > 0) parts.push('---');
-      parts.push('## Knowledge Atoms (agents, skills, plans, notes)');
-      for (const r of atomResults) {
-        const badge = r.atom.scope === 'global' ? ' [GLOBAL]' : r.atom.scope === 'shared' ? ' [SHARED]' : '';
-        const source = r.atom.project || 'global';
-        parts.push(`### ${r.atom.title}${badge ? ' ' + badge : ''}\n_Source: ${source} | ${r.atom.atom_type}_\n\n${r.atom.body}`);
-      }
-    }
-
-    return {
-      content: [{ type: 'text', text: parts.join('\n\n') }],
-    };
+    return { content: [{ type: 'text', text: formatSearchResults(atomResults, memResults) }] };
   }
 );
 
@@ -634,18 +608,7 @@ server.tool(
   async ({ query, project, cwd, limit }) => {
     const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
     const entries = await crossref(db, query, { project: effectiveProject, limit });
-
-    if (entries.length === 0) {
-      return { content: [{ type: 'text', text: 'No cross-references found.' }] };
-    }
-
-    const parts: string[] = ['# Cross-References\n'];
-    for (const e of entries) {
-      const badge = e.linkType ? ` [${e.linkType}]` : '';
-      parts.push(`### ${e.title}${badge}\n_${e.atomType} | score: ${e.score.toFixed(2)}_\n\n${e.snippet}`);
-    }
-
-    return { content: [{ type: 'text', text: parts.join('\n\n') }] };
+    return { content: [{ type: 'text', text: formatCrossrefResults(entries) }] };
   }
 );
 
@@ -662,32 +625,7 @@ server.tool(
   async ({ project, cwd, target }) => {
     const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
     const rows = getPromotionCandidates(db, { project: effectiveProject, target });
-
-    if (rows.length === 0) {
-      return { content: [{ type: 'text', text: 'No promotion candidates found.' }] };
-    }
-
-    // Group by promotion target
-    const grouped = new Map<string, typeof rows>();
-    for (const row of rows) {
-      const bucket = grouped.get(row.promotionTarget) ?? [];
-      bucket.push(row);
-      grouped.set(row.promotionTarget, bucket);
-    }
-
-    const sections: string[] = [];
-    for (const [tgt, candidates] of grouped) {
-      const lines = candidates.map(c => {
-        const session = c.sourceSessionId ? ` session:${c.sourceSessionId.slice(0, 8)}` : '';
-        const conf = (c.confidence * 100).toFixed(0);
-        return `- **${c.title}** (${conf}%${session})\n  ${c.body.slice(0, 200).replace(/\n/g, ' ')}\n  _id: ${c.id}_`;
-      });
-      sections.push(`## ${tgt}\n\n${lines.join('\n')}`);
-    }
-
-    return {
-      content: [{ type: 'text', text: `# Promotion Candidates (${rows.length} total)\n\n${sections.join('\n\n')}` }],
-    };
+    return { content: [{ type: 'text', text: formatPromotionCandidates(rows) }] };
   }
 );
 
