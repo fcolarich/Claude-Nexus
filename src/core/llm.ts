@@ -11,6 +11,33 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { getNexusConfig } from './config.js';
 
+/**
+ * Parse a model response that is supposed to be JSON but may be wrapped in a
+ * markdown fence or surrounded by prose. Returns null if nothing parses.
+ *
+ * Every caller that asks a model for "strict JSON only" needs this: Haiku
+ * fences its output often enough that a bare JSON.parse silently discards
+ * real results (the feedback judge recorded zero verdicts for its entire
+ * lifetime because of exactly that).
+ */
+export function parseJsonLoose(raw: string): unknown {
+  const text = (raw ?? '').trim();
+  if (!text) return null;
+
+  try { return JSON.parse(text); } catch { /* fall through to extraction */ }
+
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fenced) {
+    try { return JSON.parse(fenced[1].trim()); } catch { /* fall through */ }
+  }
+
+  const span = text.match(/[[{][\s\S]*[\]}]/);
+  if (span) {
+    try { return JSON.parse(span[0]); } catch { /* give up */ }
+  }
+  return null;
+}
+
 async function callAgentSdk(system: string, user: string, model: string, timeoutMs: number): Promise<string> {
   const ac = new AbortController();
 

@@ -6,7 +6,7 @@
  */
 
 import Database from 'better-sqlite3';
-import { callModel } from './llm.js';
+import { callModel, parseJsonLoose } from './llm.js';
 
 export const MIN_EVALUATIONS = 5;
 export const LOW_THRESHOLD = 0.3;
@@ -210,12 +210,7 @@ export async function detectContradictions(
 
 			const response = await haikuFn(systemPrompt, userPrompt);
 
-			let parsed: unknown;
-			try {
-				parsed = JSON.parse(response);
-			} catch {
-				continue;
-			}
+			const parsed = parseJsonLoose(response);
 			if (
 				typeof parsed !== 'object' || parsed === null ||
 				typeof (parsed as { conflict?: unknown }).conflict !== 'boolean'

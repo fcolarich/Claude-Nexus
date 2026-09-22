@@ -8,7 +8,7 @@
  * this runs inside the same best-effort detached capture pipeline as reflect().
  */
 
-import { callModel } from '../core/llm.js';
+import { callModel, parseJsonLoose } from '../core/llm.js';
 
 export interface JudgeMemory {
 	id: string;
@@ -55,12 +55,7 @@ export async function judgeMemoryUsefulness(
 		return [];
 	}
 
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(response);
-	} catch {
-		return [];
-	}
+	const parsed = parseJsonLoose(response);
 	if (!Array.isArray(parsed)) return [];
 
 	const validIds = new Set(memories.map((m) => m.id));
