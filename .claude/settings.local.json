@@ -24,7 +24,17 @@
       "PowerShell(git branch -d feature/promotion-classification)",
       "mcp__plugin_claude-nexus_claude-nexus__nexus_promotions",
       "PowerShell(\"utc now: \" + \\(Get-Date\\).ToUniversalTime\\(\\).ToString\\('yyyy-MM-dd HH:mm:ss'\\); \"local now: \" + \\(Get-Date\\).ToString\\('yyyy-MM-dd HH:mm:ss'\\))",
-      "Bash(git reset *)"
+      "Bash(git reset *)",
+      "Bash(git merge *)",
+      "Bash(git show *)",
+      "Bash(python3 -c ' *)",
+      "Read(//c/tmp/**)",
+      "Bash(xxd)",
+      "Bash(python3 -c \"import sqlite3; print\\(sqlite3.sqlite_version\\)\")",
+      "Bash(mkdir -p /c/Users/Fran/AppData/Local/Temp/merge-db)",
+      "Bash(cp /c/Users/Fran/AppData/Local/Temp/merge-db/ours.db \"C:/Fran/claude-nexus/_documents/records.db\")",
+      "Bash(find \"/c/Fran/LLM_Workflow_Optimization\" -maxdepth 6 -iname \"rebuild_index.py\" 2>/dev/null | head -3 *)",
+      "Bash(python \"/c/Users/Fran/.claude/plugins/cache/local/flow-initialize-project/0.1.0/scripts/rebuild_index.py\")"
     ]
   }
 }

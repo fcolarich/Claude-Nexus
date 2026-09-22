@@ -1,1 +1,0 @@
-{"complexity": "complex", "reason": "Multi-file refactor, FTS5 drop+recreate, embedding composition, destructive CLI pass, eval corpus gate"}
