@@ -13,13 +13,9 @@
  * once per session, sequentially (the per-session lock would reject overlap,
  * and serial runs keep model load predictable).
  *
- * Note: reflect() condenses at most MAX_CHARS of a window, so a very long
- * session is re-read from its most recent 60k characters, not in full. Those
- * older lines were already skipped by the outage; this does not lose anything
- * that is currently recoverable.
- *
  *   node scripts/recapture-outage.mjs                 # report only
  *   node scripts/recapture-outage.mjs --apply         # re-capture all
+ *   node scripts/recapture-outage.mjs --apply --retry-failed   # sessions whose last run errored
  *   node scripts/recapture-outage.mjs --apply --limit 10
  *   node scripts/recapture-outage.mjs --since 2026-09-08
  */
@@ -41,6 +37,8 @@ const limitArg = args.indexOf('--limit');
 const limit = limitArg >= 0 ? Number(args[limitArg + 1]) : Infinity;
 const sinceArg = args.indexOf('--since');
 const since = Date.parse(sinceArg >= 0 ? args[sinceArg + 1] : '2026-09-08');
+// A failed run holds the cursor at 0, which the default selection skips.
+const retryFailed = args.includes('--retry-failed');
 
 if (!existsSync(RUNNER)) {
   console.error(`[recapture] runner not found at ${RUNNER} — run npm run build first`);
@@ -52,7 +50,7 @@ const db = new Database(DB_PATH);
 const candidates = db.prepare(`
   SELECT s.session_id, s.project, s.cwd, s.jsonl_path, s.last_reflected_index
   FROM sessions s
-  WHERE s.last_reflected_index > 0
+  WHERE ${retryFailed ? 's.last_reflect_error IS NOT NULL' : 's.last_reflected_index > 0'}
     AND (SELECT COUNT(*) FROM memories m WHERE m.source_session_id = s.session_id) = 0
   ORDER BY s.last_reflected_index DESC
 `).all().filter((r) => {
