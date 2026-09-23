@@ -48,7 +48,10 @@ async function callAgentSdk(system: string, user: string, model: string, timeout
       options: {
         model,
         systemPrompt: system,
-        allowedTools: [],
+        // tools, not allowedTools: allowedTools only pre-approves, so the
+        // built-ins stayed on offer and a tool call ended turn 1 as
+        // "Reached maximum number of turns (1)".
+        tools: [],
         maxTurns: 1,
         settingSources: [],
         abortController: ac,

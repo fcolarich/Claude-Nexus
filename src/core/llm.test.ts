@@ -57,6 +57,17 @@ describe('callModel — agent-sdk provider', () => {
     expect(elapsed).toBeLessThan(2000);    // budget is 150ms; generous for slow CI
   });
 
+  // allowedTools only pre-approves tools; it does not hide them. With the
+  // built-ins still offered, Haiku sometimes answered with a tool call, which
+  // ends turn 1 and fails the call with "Reached maximum number of turns (1)".
+  it('offers the model no tools at all', async () => {
+    h.query.mockReturnValue(yieldResult('ok'));
+    await callModel('sys', 'user');
+
+    const opts = h.query.mock.calls[0][0].options as { tools?: unknown };
+    expect(opts.tools).toEqual([]);
+  });
+
   it('still signals the abort controller so a responsive SDK can clean up', async () => {
     h.query.mockReturnValue(hangForever());
     await callModel('sys', 'user');
