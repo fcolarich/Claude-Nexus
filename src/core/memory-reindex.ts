@@ -48,6 +48,7 @@ export async function reindexMemories(
 	const rows = db.prepare(`
 		SELECT rowid, id, title, body, project, memory_type, decay_class, embed_input_hash
 		FROM memories
+		WHERE superseded_by IS NULL
 		ORDER BY rowid
 	`).all() as ReindexRow[];
 

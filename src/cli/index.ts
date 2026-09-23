@@ -468,6 +468,7 @@ program
       const rows = db.prepare(`
         SELECT rowid, id, title, body, project, memory_type, decay_class, embed_input_hash
         FROM memories
+        WHERE superseded_by IS NULL
       `).all() as (EmbedInputRow & { rowid: number; embed_input_hash: string | null })[];
 
       let unchanged = 0;
