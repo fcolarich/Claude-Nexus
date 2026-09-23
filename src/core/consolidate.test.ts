@@ -235,6 +235,58 @@ describe('consolidateMemories', () => {
 		db.close();
 	});
 
+	it('confirms up to 4 candidate pairs concurrently', async () => {
+		const db = freshDb();
+		// Six disjoint pairs: same vector, but each pair in its own project, so a
+		// memory only ever matches its own partner.
+		for (let i = 0; i < 6; i++) {
+			seedMemory(db, { id: `p${i}-a`, project: `proj${i}`, confidence: 0.9, title: `a ${i} ${DUP_MARKER}`, body: `a ${i} ${DUP_MARKER}` });
+			seedMemory(db, { id: `p${i}-b`, project: `proj${i}`, confidence: 0.5, title: `b ${i} ${DUP_MARKER}`, body: `b ${i} ${DUP_MARKER}` });
+		}
+
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const slowConfirm = async () => {
+			inFlight++;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			await new Promise((r) => setTimeout(r, 20));
+			inFlight--;
+			return 'confirmed' as const;
+		};
+
+		const result = await consolidateMemories(db, fakeEmbedFn, makeConflictFake(), slowConfirm);
+		expect(result.merged).toBe(6);
+		expect(maxInFlight).toBe(4);
+		db.close();
+	});
+
+	it('never puts one memory in two in-flight pairs', async () => {
+		const db = freshDb();
+		// Five mutual near-duplicates in one project: every memory is every other
+		// memory's candidate, so concurrent workers contend for the same ids.
+		for (let i = 0; i < 5; i++) {
+			seedMemory(db, { id: `c${i}`, project: 'projCluster', confidence: 0.9 - i * 0.1, title: `c ${i} ${DUP_MARKER}`, body: `c ${i} ${DUP_MARKER}` });
+		}
+
+		const busy = new Set<string>();
+		let overlap = false;
+		const guardedConfirm = async (_db: Database.Database, a: { id: string }, b: { id: string }) => {
+			if (busy.has(a.id) || busy.has(b.id)) overlap = true;
+			busy.add(a.id); busy.add(b.id);
+			await new Promise((r) => setTimeout(r, 20));
+			busy.delete(a.id); busy.delete(b.id);
+			return 'confirmed' as const;
+		};
+
+		const result = await consolidateMemories(db, fakeEmbedFn, makeConflictFake(), guardedConfirm);
+		expect(overlap).toBe(false);
+		// A memory superseded twice would count two merges but one superseded row.
+		const superseded = (db.prepare(`SELECT COUNT(*) AS c FROM memories WHERE superseded_by IS NOT NULL`).get() as { c: number }).c;
+		expect(result.merged).toBe(superseded);
+		expect(result.merged).toBeGreaterThanOrEqual(2);
+		db.close();
+	});
+
 	it('has no schema drift in the tables consolidateMemories touches', () => {
 		const db = freshDb();
 

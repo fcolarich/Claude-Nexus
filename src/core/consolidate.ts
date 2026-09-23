@@ -33,6 +33,8 @@ export type ConfirmDuplicateFn = (
   memoryB: { id: string; body: string; memory_type: MemoryType; confidence: number },
 ) => Promise<MemoryDuplicateVerdict>;
 
+const CONFIRM_CONCURRENCY = 4;
+
 export interface ConsolidateResult {
   embedded: number;   // memories given an embedding this run
   merged: number;     // near-duplicate pairs collapsed
@@ -111,37 +113,72 @@ export async function consolidateMemories(
   const gone = new Set<string>();
   let merged = 0;
 
-  for (const m of live) {
-    if (gone.has(m.id)) continue;
-    const cached = cachedVecs.get(m.id);
-    const vec = cached ?? await embedFn(m.body);
-    if (!vec) continue;
-    const normVec = cached ? vec : normalize(vec); // cached vectors are already normalized
+  // Each gate call is several sequential Haiku round-trips, so pairs are
+  // confirmed CONFIRM_CONCURRENCY at a time. A memory sits in at most one
+  // in-flight pair: otherwise two workers could each supersede it, or both
+  // decompose it into claims at once.
+  const busy = new Set<string>();
+  let wake = () => {};
+  let settled = new Promise<void>((r) => { wake = r; });
+  const signalSettled = () => {
+    wake();
+    settled = new Promise<void>((r) => { wake = r; });
+  };
 
-    const sim = findSimilarMemory(db, normVec, {
-      scope: m.scope,
-      project: m.project,
-      excludeId: m.id,
-      excludeSuperseded: true,
-    });
-    if (!sim || sim.similarity < threshold || gone.has(sim.memory.id)) continue;
+  let next = 0;
+  const worker = async () => {
+    while (next < live.length) {
+      const m = live[next++];
+      if (gone.has(m.id)) continue;
+      const cached = cachedVecs.get(m.id);
+      const vec = cached ?? await embedFn(m.body);
+      if (!vec) continue;
+      const normVec = cached ? vec : normalize(vec); // cached vectors are already normalized
 
-    const verdict = await confirmDuplicateFn(
-      db,
-      { id: m.id, body: m.body, memory_type: m.memory_type, confidence: m.confidence },
-      { id: sim.memory.id, body: sim.memory.body, memory_type: sim.memory.memory_type, confidence: sim.memory.confidence },
-    );
-    if (verdict !== 'confirmed') continue; // raw cosine similarity alone was not enough — skip, do not supersede
+      // No await between the lookup and reserving the pair, so no other worker
+      // can claim either memory in between.
+      for (;;) {
+        if (gone.has(m.id)) break;
+        if (busy.has(m.id)) { await settled; continue; }
+        const sim = findSimilarMemory(db, normVec, {
+          scope: m.scope,
+          project: m.project,
+          excludeId: m.id,
+          excludeSuperseded: true,
+        });
+        if (!sim || sim.similarity < threshold || gone.has(sim.memory.id)) break;
+        // Partner is mid-check elsewhere; that pair may supersede it, so
+        // redo the lookup once it settles.
+        if (busy.has(sim.memory.id)) { await settled; continue; }
 
-    const mWins = m.confidence >= sim.memory.confidence;
-    const winnerId = mWins ? m.id : sim.memory.id;
-    const loserId = mWins ? sim.memory.id : m.id;
+        busy.add(m.id);
+        busy.add(sim.memory.id);
+        try {
+          const verdict = await confirmDuplicateFn(
+            db,
+            { id: m.id, body: m.body, memory_type: m.memory_type, confidence: m.confidence },
+            { id: sim.memory.id, body: sim.memory.body, memory_type: sim.memory.memory_type, confidence: sim.memory.confidence },
+          );
+          if (verdict !== 'confirmed') break; // raw cosine similarity alone was not enough — skip, do not supersede
 
-    supersede.run(winnerId, loserId);
-    link.run(winnerId, loserId);
-    gone.add(loserId);
-    merged++;
-  }
+          const mWins = m.confidence >= sim.memory.confidence;
+          const winnerId = mWins ? m.id : sim.memory.id;
+          const loserId = mWins ? sim.memory.id : m.id;
+
+          supersede.run(winnerId, loserId);
+          link.run(winnerId, loserId);
+          gone.add(loserId);
+          merged++;
+          break;
+        } finally {
+          busy.delete(m.id);
+          busy.delete(sim.memory.id);
+          signalSettled();
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: CONFIRM_CONCURRENCY }, worker));
 
   // 4. Govern by help-rate: demote low performers, reinforce high performers.
   const { demoted, reinforced } = governByHelpRate(db);
