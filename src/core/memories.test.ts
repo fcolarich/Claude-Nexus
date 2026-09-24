@@ -1,7 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { z } from 'zod';
 import { openDatabase, initializeSchema } from './database.js';
-import { insertMemory, rememberBatch, getMemory, embedMemory, buildEmbedInput, embedInputHash, contextHeader, type BatchMemoryItem, type MemoryInput, type EmbedInputRow } from './memories.js';
+import { insertMemory, rememberBatch, getMemory, embedMemory, embedUnindexedMemories,buildEmbedInput, embedInputHash, contextHeader, type BatchMemoryItem, type MemoryInput, type EmbedInputRow } from './memories.js';
 
 /** Minimal in-memory DB with schema, no embedding (embed injected as no-op). */
 function freshDb() {
@@ -323,6 +323,31 @@ describe('embedMemory', () => {
 		const row = db.prepare(`SELECT rowid FROM memories WHERE id = ?`).get(id) as { rowid: number };
 		const count = db.prepare(`SELECT COUNT(*) as n FROM memories_vec WHERE rowid = ?`).get(row.rowid) as { n: number };
 		expect(count.n).toBe(1);
+		db.close();
+	});
+});
+
+describe('embedUnindexedMemories', () => {
+	afterEach(() => { vi.unstubAllGlobals(); });
+
+	// 2026-09-24: a wedged llama-swap timed out 40 stub-embedder tests because the
+	// readiness probe ran regardless of which embedFn was injected.
+	it('never probes llama-swap when a stub embedFn is injected', async () => {
+		const fetchSpy = vi.fn(async () => { throw new Error('llama-swap unreachable'); });
+		vi.stubGlobal('fetch', fetchSpy);
+		const db = freshDb();
+		for (const body of ['one', 'two']) {
+			insertMemory(db, {
+				title: 'T', body, memory_type: 'reference', scope: 'global', project: null,
+				confidence: 0.8, decay_class: 'stable', review_status: 'approved',
+				source_session_id: null, discovered_from: null, tags: [], promotion_target: 'none', load_at_init: false,
+			});
+		}
+		const started = Date.now();
+		const r = await embedUnindexedMemories(db, async () => fakeVec());
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(r).toEqual({ embedded: 2, skipped: 0 });
+		expect(fetchSpy).not.toHaveBeenCalled();
 		db.close();
 	});
 });

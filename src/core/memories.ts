@@ -287,11 +287,14 @@ export async function embedUnindexedMemories(
   if (rows.length === 0) return { embedded: 0, skipped: 0 };
 
   // Warm up the model once before the bulk pass — waits for cold load rather
-  // than flooding the loop with 500s while Ollama loads the model.
-  const ready = await ensureEmbeddingModelReady();
-  if (!ready) {
-    console.warn('[embedUnindexedMemories] embedding model unavailable, skipping');
-    return { embedded: 0, skipped: rows.length };
+  // than flooding the loop with 500s while llama-swap loads the model. Only for
+  // the real embedder: an injected embedFn has no dependency on llama-swap.
+  if (embedFn === generateEmbedding) {
+    const ready = await ensureEmbeddingModelReady();
+    if (!ready) {
+      console.warn('[embedUnindexedMemories] embedding model unavailable, skipping');
+      return { embedded: 0, skipped: rows.length };
+    }
   }
 
   let embedded = 0;

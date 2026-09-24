@@ -254,3 +254,21 @@ describe('snapshotBeforeReembed', () => {
 		db.close();
 	});
 });
+
+describe('reindexMemories readiness probe', () => {
+	afterEach(() => { vi.unstubAllGlobals(); });
+
+	it('never probes llama-swap when a stub embedFn is injected without ensureReadyFn', async () => {
+		const fetchSpy = vi.fn(async () => { throw new Error('llama-swap unreachable'); });
+		vi.stubGlobal('fetch', fetchSpy);
+		const db = freshDb();
+		insertMemory(db, { ...baseMem, title: 'A', body: 'body a' });
+		const stub = stubEmbedFn();
+		const started = Date.now();
+		const stats = await reindexMemories(db, { embedFn: stub.fn });
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(stats).toEqual({ total: 1, unchanged: 0, reembedded: 1, failed: 0 });
+		expect(fetchSpy).not.toHaveBeenCalled();
+		db.close();
+	});
+});

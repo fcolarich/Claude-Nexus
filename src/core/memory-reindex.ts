@@ -31,7 +31,10 @@ export async function reindexMemories(
 	} = {}
 ): Promise<MemoryReindexStats> {
 	const embedFn = opts.embedFn ?? generateEmbedding;
-	const ensureReadyFn = opts.ensureReadyFn ?? ensureEmbeddingModelReady;
+	// An injected embedFn has no dependency on llama-swap, so only the real
+	// embedder gets the real readiness probe by default.
+	const ensureReadyFn = opts.ensureReadyFn
+		?? (embedFn === generateEmbedding ? ensureEmbeddingModelReady : async () => true);
 
 	const stats: MemoryReindexStats = { total: 0, unchanged: 0, reembedded: 0, failed: 0 };
 
