@@ -351,8 +351,12 @@ export async function recallByQuery(
   // its RRF-fused order and is appended after the reranked head. Revisit if the
   // local daemon is swapped for a faster backend, or if reranking only the top 3
   // proves too shallow in practice.
+  // 2026-09-24: swapped to bge-reranker-v2-m3 on llama.cpp (GPU, shared with
+  // uber-db). Real memory bodies (~500 chars), GPU under backfill load:
+  //   N=3: ~23ms  N=5: ~67ms  N=10: ~82ms median (tails ~275ms)  N=15: ~152ms
+  // so the cap rises to 10 — the whole default limit*3 pool minus its tail.
   const bounded = hydrated.slice(0, limit * 3);
-  const RERANK_INPUT_CAP = 3;
+  const RERANK_INPUT_CAP = 10;
   const rerankHead = bounded.slice(0, RERANK_INPUT_CAP);
   const rerankTail = bounded.slice(RERANK_INPUT_CAP);
   const useReranker = rerankerCfg.enabled || opts.rerankFn !== undefined;

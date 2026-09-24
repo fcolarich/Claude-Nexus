@@ -45,16 +45,14 @@ capture:
   # duplicates and conflicts with prompt-runner's per-prompt relevance-floored
   # recall. See _documents/decisions/ for the ADR on this reversal.
 
-# Reranker — cross-encoder pass (jina-reranker-v2-base-multilingual) applied to
+# Reranker — cross-encoder pass (bge-reranker-v2-m3, shared with uber-db) applied to
 # prompt-driven recall candidates before the relevance floor. Auto-spawned on
-# first use if not already running. Disabled by default (script_path is
-# machine-specific).
+# first use if not already running. Scores are sigmoid(logit), 0-1.
 reranker:
   enabled: true
   # No `endpoint:` here on purpose — falls through to config.ts's DEFAULTS,
   # which derive it from LLAMA_SWAP_BASE_URL + this model id.
-  model: jina-reranker-v2-base-multilingual
-  script_path: C:/Fran/Cloned Repos/local-reranker-mcp/server.py
+  model: bge-reranker-v2-m3
   threshold: 0.2          # cross-encoder score floor (nexus atoms/memories convention)
   timeout_ms: 10000
 

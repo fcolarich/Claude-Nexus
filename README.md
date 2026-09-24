@@ -54,7 +54,7 @@ human review and git.
 ### 1. Prerequisites
 
 - **Node.js 22+**
-- **llama-swap** running with `mxbai-embed-large` and `jina-reranker-v2-base-multilingual`
+- **llama-swap** running with `mxbai-embed-large` and `bge-reranker-v2-m3`
   entries in its `config.yaml` (a shared local-inference proxy — see
   `LLAMA_SWAP_BASE_URL` in setup; also used by uber-db for other local models)
 - **Authenticated `claude` CLI** — the Reflector calls Haiku through the Claude
@@ -139,7 +139,7 @@ new transcript lines, and trivial windows skip the LLM call entirely.
 | **Dashboard** | Svelte 5 SPA — Memories, Review, Sessions, Search, Plans, Agents, Skills. Browser-based. |
 | **CLI** | `src/cli/` — index, search, inspect from the terminal. |
 
-**Models:** `mxbai-embed-large` + `jina-reranker-v2-base-multilingual` via llama-swap
+**Models:** `mxbai-embed-large` + `bge-reranker-v2-m3` via llama-swap
 (embeddings, vector search, dedup, recall reranking);
 Haiku 4.5 via the Claude Agent SDK (memory extraction).
 

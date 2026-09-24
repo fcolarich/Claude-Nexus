@@ -67,7 +67,6 @@ export interface NexusConfig {
     enabled: boolean;
     endpoint: string;
     model: string;          // llama-swap model id; ensureLlamaSwapReady needs it directly
-    script_path: string;
     threshold: number;      // cross-encoder score floor a candidate must clear to be injected
     timeout_ms: number;
   };
@@ -141,9 +140,8 @@ const DEFAULTS: NexusConfig = {
   },
   reranker: {
     enabled: true,
-    endpoint: `${LLAMA_SWAP_BASE_URL}/upstream/jina-reranker-v2-base-multilingual/rerank`,
-    model: 'jina-reranker-v2-base-multilingual',
-    script_path: 'C:/Fran/Cloned Repos/local-reranker-mcp/server.py',
+    endpoint: `${LLAMA_SWAP_BASE_URL}/upstream/bge-reranker-v2-m3/rerank`,
+    model: 'bge-reranker-v2-m3',
     threshold: 0.2,
     timeout_ms: 10000,
   },

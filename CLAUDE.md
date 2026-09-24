@@ -13,7 +13,7 @@ Give Claude Code persistent cross-session memory without manual note-taking — 
 - **Build:** tsc → dist/
 - **Frontend:** Svelte 5 + Vite
 - **Database:** SQLite (better-sqlite3) + FTS5 + sqlite-vec
-- **Embeddings:** mxbai-embed-large + jina-reranker-v2-base-multilingual via llama-swap (shared local-inference proxy, also used by uber-db)
+- **Embeddings:** mxbai-embed-large + bge-reranker-v2-m3 via llama-swap (shared local-inference proxy; the reranker is the same resident instance uber-db uses)
 - **Extraction model:** Claude Haiku 4.5 via @anthropic-ai/claude-agent-sdk
 - **MCP:** @modelcontextprotocol/sdk (stdio transport)
 - **API:** Express 5, port 3210

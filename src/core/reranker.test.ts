@@ -26,14 +26,47 @@ describe('rerank', () => {
       .mockResolvedValueOnce(healthOk)
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => [
-          { index: 1, document: 'b', score: 0.9 },
-          { index: 0, document: 'a', score: 0.3 },
-        ],
+        json: async () => ({
+          results: [
+            { index: 0, relevance_score: -0.8473 },
+            { index: 1, relevance_score: 2.1972 },
+          ],
+        }),
       }) as unknown as typeof fetch;
 
-    const result = await rerank('query', ['a', 'b']);
-    expect(result).toEqual([{ index: 1, score: 0.9 }, { index: 0, score: 0.3 }]);
+    const result = await rerank('query', ['a', 'b'], 0);
+    // llama.cpp returns bge logits; sigmoid maps them onto a 0-1 relevance scale.
+    expect(result).toHaveLength(2);
+    expect(result![0].index).toBe(1);
+    expect(result![0].score).toBeCloseTo(0.9, 3);
+    expect(result![1].index).toBe(0);
+    expect(result![1].score).toBeCloseTo(0.3, 3);
+  });
+
+  it('drops results below the threshold after the sigmoid', async () => {
+    // Readiness is cached after the first test, so answer every fetch the same way.
+    global.fetch = vi.fn()
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          results: [
+            { index: 0, relevance_score: 5.6 },
+            { index: 1, relevance_score: -10.4 },
+            { index: 2, relevance_score: -1.2 },
+          ],
+        }),
+      }) as unknown as typeof fetch;
+
+    const result = await rerank('query', ['a', 'b', 'c'], 0.2);
+    expect(result!.map(r => r.index)).toEqual([0, 2]);
+  });
+
+  it('returns null when the response has no results array', async () => {
+    global.fetch = vi.fn()
+      .mockResolvedValue({ ok: true, json: async () => [{ index: 0, score: 0.9 }] }) as unknown as typeof fetch;
+
+    const result = await rerank('query', ['a']);
+    expect(result).toBeNull();
   });
 
   it('returns null on a non-ok HTTP response', async () => {

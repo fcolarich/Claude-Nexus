@@ -1,11 +1,12 @@
 /**
- * Cross-encoder reranking client for llama-swap / jina-reranker-v2-base-multilingual.
+ * Cross-encoder reranking client for llama-swap / bge-reranker-v2-m3 (llama.cpp --reranking).
  * Endpoint, threshold and timeout come from extraction_models.yaml via getNexusConfig().
  *
  * Provider is llama-swap (D-001, D-008). The bespoke reranker-daemon spawn helper is
  * deleted; readiness is delegated to ensureLlamaSwapReady (D-008).
- * llama-swap forwards the request body and response verbatim — no OpenAI envelope,
- * no path rewriting. Response shape: [{index, score, document?}] (confirmed task-023).
+ * Same model instance uber-db reranks with — one resident reranker on the GPU instead
+ * of a second CPU-bound Python server (jina measured 12-16x slower on 2026-09-24).
+ * Response shape: {results: [{index, relevance_score}]}, scores are raw logits.
  */
 
 import { getNexusConfig } from './config.js';
@@ -15,6 +16,10 @@ export interface RerankResult {
 	index: number;
 	score: number;
 }
+
+// bge-reranker's documented normalization; keeps `threshold` on the same 0-1
+// scale the jina server used to return.
+const sigmoid = (x: number): number => 1 / (1 + Math.exp(-x));
 
 /**
  * One rerank call to confirm the model is loaded and responsive.
@@ -26,7 +31,7 @@ async function warmupRerank(): Promise<boolean> {
 		const response = await fetch(cfg.endpoint, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ query: 'warmup', documents: ['warmup'], threshold: 0 }),
+			body: JSON.stringify({ query: 'warmup', documents: ['warmup'] }),
 			signal: AbortSignal.timeout(60_000), // wait up to 60s for cold load
 		});
 		return response.ok;
@@ -57,7 +62,7 @@ export async function rerank(
 		const response = await fetch(cfg.endpoint, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ query, documents, threshold: threshold ?? cfg.threshold }),
+			body: JSON.stringify({ query, documents }),
 			signal: AbortSignal.timeout(cfg.timeout_ms),
 		});
 
@@ -66,10 +71,15 @@ export async function rerank(
 			return null;
 		}
 
-		const data = (await response.json()) as { index: number; score: number; document?: string }[];
-		if (!Array.isArray(data)) return null;
+		const data = (await response.json()) as { results?: { index: number; relevance_score: number }[] };
+		if (!Array.isArray(data?.results)) return null;
 
-		return data.map(d => ({ index: d.index, score: d.score }));
+		const floor = threshold ?? cfg.threshold;
+		return data.results
+			.filter(r => Number.isInteger(r.index) && r.index >= 0 && r.index < documents.length && typeof r.relevance_score === 'number')
+			.map(r => ({ index: r.index, score: sigmoid(r.relevance_score) }))
+			.filter(r => r.score >= floor)
+			.sort((a, b) => b.score - a.score);
 	} catch {
 		// Silently swallow — llama-swap may simply not be running
 		return null;
