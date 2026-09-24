@@ -754,7 +754,7 @@ server.tool(
 
 server.tool(
   'nexus_promotions',
-  'List memories flagged as promotion candidates (promotion_target != none, not yet promoted, not rejected, not superseded). Grouped by target type. Read-only — never writes.',
+  'List memories flagged as promotion candidates (promotion_target != none, not yet promoted, not rejected, not superseded) that have proven useful: recalled 3+ times or judged helpful at least once. Grouped by target type. Read-only — never writes.',
   {
     project: z.string().optional().describe('Filter by project slug'),
     cwd:     z.string().optional().describe('Caller working directory — derives project slug automatically. Use instead of project.'),

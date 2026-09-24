@@ -75,6 +75,7 @@ const MIGRATIONS: Migration[] = [
   { version: 21, name: 'recall-events', up: migrateRecallEvents },
   { version: 22, name: 'purge-superseded-vectors', up: migratePurgeSupersededVectors },
   { version: 23, name: 'session-reflect-lock', up: migrateSessionReflectLock },
+  { version: 24, name: 'memories-trigram-fts', up: migrateMemoriesTrigramFts },
 ];
 
 // ── Migration 22: drop vectors of superseded memories ────────────────
@@ -106,6 +107,44 @@ function migratePurgeSupersededVectors(db: Database.Database): void {
 
 function migrateSessionReflectLock(db: Database.Database): void {
   try { db.exec(`ALTER TABLE sessions ADD COLUMN reflecting_until TEXT`); } catch {}
+}
+
+// ── Migration 24: trigram FTS over live memories ─────────────────────
+// Porter tokens can't match inside identifiers ("sanitizeFts5" never hits
+// "sanitizeFts5Query"). This substring index is queried only for code-like
+// tokens the porter index misses (search.ts trigramFallbackQuery).
+// Contentless and live-rows-only: ~10 MB instead of ~70 MB for a full copy.
+
+function migrateMemoriesTrigramFts(db: Database.Database): void {
+  // Same skipped-`memories` case as migrateRecallEvents.
+  if (!db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='memories'`).get()) return;
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS memories_tri USING fts5(
+      title, body,
+      content='', contentless_delete=1,
+      tokenize='trigram'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS memories_tri_ai AFTER INSERT ON memories
+    WHEN NEW.superseded_by IS NULL
+    BEGIN
+      INSERT INTO memories_tri(rowid, title, body) VALUES (NEW.rowid, NEW.title, NEW.body);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS memories_tri_ad AFTER DELETE ON memories BEGIN
+      DELETE FROM memories_tri WHERE rowid = OLD.rowid;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS memories_tri_au AFTER UPDATE OF title, body, superseded_by ON memories BEGIN
+      DELETE FROM memories_tri WHERE rowid = OLD.rowid;
+      INSERT INTO memories_tri(rowid, title, body)
+      SELECT NEW.rowid, NEW.title, NEW.body WHERE NEW.superseded_by IS NULL;
+    END;
+
+    DELETE FROM memories_tri;
+    INSERT INTO memories_tri(rowid, title, body)
+    SELECT rowid, title, body FROM memories WHERE superseded_by IS NULL;
+  `);
 }
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

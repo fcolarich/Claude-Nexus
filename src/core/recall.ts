@@ -10,7 +10,7 @@
 import Database from 'better-sqlite3';
 import { encode } from 'gpt-tokenizer';
 import { getNexusConfig } from './config.js';
-import { sanitizeFts5Query } from './search.js';
+import { sanitizeFts5Query, trigramFallbackQuery, MEMORIES_FTS_RANK } from './search.js';
 import { effectiveConfidence } from './decay.js';
 import { generateEmbedding } from './embeddings.js';
 import { rerank as rerankDocuments } from './reranker.js';
@@ -115,7 +115,7 @@ export function recallMemories(
       WHERE memories_fts MATCH @q
         AND m.review_status = 'approved' AND m.superseded_by IS NULL
         AND ${scopeClause}
-      ORDER BY f.rank
+      ORDER BY ${MEMORIES_FTS_RANK}
       LIMIT @lim
     `).all({ q: sanitizeFts5Query(opts.query), project, lim: QUERY_POOL }) as Record<string, unknown>[];
     rows.forEach((r, i) => relevanceRank.set(r.id as string, i));
@@ -245,12 +245,28 @@ export async function recallByQuery(
       WHERE memories_fts MATCH @q
         AND m.review_status = 'approved' AND m.superseded_by IS NULL
         AND ${scopeClause}
-      ORDER BY f.rank
+      ORDER BY ${MEMORIES_FTS_RANK}
       LIMIT @lim
     `).all({ q: sanitizedQ, project, lim: limit * 3 }) as { rowid: number }[];
     for (const r of ftsRows) ftsRowids.push(r.rowid);
   }
-  const ftsSet = new Set(ftsRowids);
+  // Trigram hits for identifiers porter can't match; treated like FTS hits
+  // (they bypass the cosine floor below).
+  const triRowids: number[] = [];
+  const triQ = trigramFallbackQuery(db, opts.query);
+  if (triQ) {
+    const triRows = db.prepare(`
+      SELECT m.rowid FROM memories_tri t
+      JOIN memories m ON m.rowid = t.rowid
+      WHERE memories_tri MATCH @q
+        AND m.review_status = 'approved' AND m.superseded_by IS NULL
+        AND ${scopeClause}
+      ORDER BY t.rank
+      LIMIT @lim
+    `).all({ q: triQ, project, lim: limit * 3 }) as { rowid: number }[];
+    for (const r of triRows) triRowids.push(r.rowid);
+  }
+  const ftsSet = new Set([...ftsRowids, ...triRowids]);
 
   // ── Vector KNN pool (limit*6) ────────────────────────────────────────────────
   const vecRowids: number[] = [];
@@ -291,8 +307,8 @@ export async function recallByQuery(
     }
   }
 
-  // ── RRF fusion (FTS5 list first, vector list second) ────────────────────────
-  const fused = rrfFuse([ftsRowids, vecRowids]);
+  // ── RRF fusion (FTS5 list first, vector list second, trigram last) ─────────
+  const fused = rrfFuse(triRowids.length ? [ftsRowids, vecRowids, triRowids] : [ftsRowids, vecRowids]);
 
   // ── Hydrate, drop excludeIds, apply floor ────────────────────────────────────
   // minSimilarity floor applies only to vector-originated candidates; FTS5-matched

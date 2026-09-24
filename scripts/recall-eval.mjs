@@ -29,7 +29,7 @@
  * "Two clarifications the architecture leaves implicit", point 2.
  *
  * CLI:
- *   node scripts/recall-eval.mjs --db <path> --label <baseline|feat-ae> [--out scripts/recall-eval-results.json]
+ *   node scripts/recall-eval.mjs --db <path> --label <name> [--out scripts/recall-eval-results.json]
  *   node scripts/recall-eval.mjs --self-test
  *
  * Metrics per condition: recall_at_5, recall_at_10, mrr, plus raw hits_at_5
@@ -84,20 +84,39 @@ export function loadCorpus(path) {
 }
 
 /**
- * Every `relevant` id in the corpus must resolve to a live memories.id in
- * the DB under test. A silent miss depresses recall and looks like a
- * regression (D-016) — fail loudly with the offending id instead of scoring
- * it as a miss.
+ * Map each `relevant` id to the live memory that now holds it. Distill and
+ * consolidate supersede memories constantly — by 2026-09-24, 61 of the
+ * corpus's 156 gold ids were superseded and 14 deleted, leaving 24 of 50
+ * queries scorable. Following `superseded_by` keeps the gold set pointed at
+ * the merged survivor. Deleted ids are dropped; a row left with < 2 ids is
+ * dropped too (D-016). Returns the usable rows plus counts for the log.
  */
-export function validateRelevantIdsResolve(db, rows) {
-	const stmt = db.prepare(`SELECT 1 FROM memories WHERE id = ?`);
-	for (const row of rows) {
-		for (const id of row.relevant) {
-			if (!stmt.get(id)) {
-				throw new Error(`corpus row ${row.id}: relevant id "${id}" does not resolve to a live memories.id`);
-			}
+export function resolveCorpus(db, rows) {
+	const stmt = db.prepare(`SELECT superseded_by FROM memories WHERE id = ?`);
+	const resolve = (id) => {
+		const seen = new Set();
+		while (id && !seen.has(id)) {
+			seen.add(id);
+			const row = stmt.get(id);
+			if (!row) return null;
+			if (!row.superseded_by) return id;
+			id = row.superseded_by;
 		}
+		return null;
+	};
+	let followed = 0;
+	let missing = 0;
+	const usable = [];
+	for (const row of rows) {
+		const ids = new Set();
+		for (const id of row.relevant) {
+			const live = resolve(id);
+			if (live === null) missing++;
+			else { if (live !== id) followed++; ids.add(live); }
+		}
+		if (ids.size >= 2) usable.push({ ...row, relevant: [...ids] });
 	}
+	return { rows: usable, followed, missing, dropped: rows.length - usable.length };
 }
 
 /**
@@ -198,7 +217,7 @@ export function runFtsCondition(db, row) {
 		SELECT m.id FROM memories_fts f
 		JOIN memories m ON m.rowid = f.rowid
 		WHERE memories_fts MATCH ? AND ${filterSql}
-		ORDER BY f.rank
+		ORDER BY bm25(memories_fts, 5, 1, 1, 1)
 		LIMIT ?
 	`).all(localFtsSanitize(row.query), ...filterParams, TOP_K);
 	return rows.map((r) => r.id);
@@ -224,9 +243,13 @@ function fuseByRRF(rankedLists, k = RRF_K) {
 		.map(([id]) => id);
 }
 
-/** `both` condition: RRF fusion of the embedding and fts ranked lists. */
+/**
+ * `both` condition: RRF fusion of the fts and embedding ranked lists. FTS
+ * first, matching production (recall.ts) — list order breaks RRF ties, and
+ * swapping it alone moved MRR by 0.05 on this corpus.
+ */
 export async function runBothCondition(db, row, embeddingIds, ftsIds) {
-	const fused = fuseByRRF([embeddingIds, ftsIds]);
+	const fused = fuseByRRF([ftsIds, embeddingIds]);
 	return fused.slice(0, TOP_K);
 }
 
@@ -348,6 +371,25 @@ function selfTest() {
 		process.exit(1);
 	}
 	console.error('self-test passed:', actual);
+
+	// resolveCorpus: a -> b -> c (live), d deleted, e live; row 2 collapses to one id.
+	const db = new Database(':memory:');
+	db.prepare(`CREATE TABLE memories (id TEXT PRIMARY KEY, superseded_by TEXT)`).run();
+	for (const [id, sup] of [['a', 'b'], ['b', 'c'], ['c', null], ['e', null]]) {
+		db.prepare(`INSERT INTO memories VALUES (?, ?)`).run(id, sup);
+	}
+	const r = resolveCorpus(db, [
+		{ id: 'q1', relevant: ['a', 'd', 'e'] },
+		{ id: 'q2', relevant: ['a', 'c'] },
+	]);
+	db.close();
+	const ok = r.rows.length === 1 && r.rows[0].relevant.join() === 'c,e'
+		&& r.followed === 2 && r.missing === 1 && r.dropped === 1;
+	if (!ok) {
+		console.error('resolveCorpus self-test FAILED:', JSON.stringify(r));
+		process.exit(1);
+	}
+	console.error('resolveCorpus self-test passed');
 }
 
 function parseArgs(argv) {
@@ -362,9 +404,7 @@ function parseArgs(argv) {
 	}
 	if (args.selfTest) return args;
 	if (!args.db) throw new Error('--db <path> is required');
-	if (args.label !== 'baseline' && args.label !== 'feat-ae') {
-		throw new Error(`--label must be "baseline" or "feat-ae", got ${JSON.stringify(args.label)}`);
-	}
+	if (!args.label) throw new Error('--label <name> is required');
 	return args;
 }
 
@@ -394,8 +434,9 @@ async function main() {
 	}
 	let corpus;
 	try {
-		corpus = loadCorpus('scripts/recall-eval-corpus.jsonl');
-		validateRelevantIdsResolve(db, corpus);
+		const resolved = resolveCorpus(db, loadCorpus('scripts/recall-eval-corpus.jsonl'));
+		corpus = resolved.rows;
+		console.error(`corpus: ${corpus.length} usable rows (${resolved.followed} ids followed to a successor, ${resolved.missing} deleted, ${resolved.dropped} rows dropped)`);
 
 		const perQuery = [];
 		for (const row of corpus) {

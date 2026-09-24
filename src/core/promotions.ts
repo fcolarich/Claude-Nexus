@@ -15,14 +15,31 @@ export interface PromotionCandidate {
   promotionTarget: string;
 }
 
-export function getPromotionCandidates(db: Database.Database, opts: { project?: string; target?: string } = {}): PromotionCandidate[] {
+// promotion_target is set once by Haiku at capture and never revisited; 553
+// candidates had piled up with none ever promoted (2026-09-24). Only memories
+// that proved useful surface: recalled minUses+ times or judged helpful minHelped+
+// times. Both the recall ledger and the older counters count — governance resets
+// use_count/help_count, and the ledger only started 2026-09-22.
+export function getPromotionCandidates(
+  db: Database.Database,
+  opts: { project?: string; target?: string; minUses?: number; minHelped?: number } = {},
+): PromotionCandidate[] {
+  const minUses = opts.minUses ?? 3;
+  const minHelped = opts.minHelped ?? 1;
   let sql = `SELECT id, title, body, confidence, source_session_id, promotion_target
-             FROM memories
+             FROM memories m
              WHERE promotion_target != 'none'
                AND promoted_to IS NULL
                AND review_status != 'rejected'
                AND superseded_by IS NULL`;
-  const params: string[] = [];
+  const params: (string | number)[] = [];
+
+  if (minUses > 0) {
+    sql += ` AND (use_count >= ? OR help_count >= ?
+              OR (SELECT COUNT(*) FROM recall_events e WHERE e.memory_id = m.id) >= ?
+              OR (SELECT COUNT(*) FROM recall_events e WHERE e.memory_id = m.id AND e.helped = 1) >= ?)`;
+    params.push(minUses, minHelped, minUses, minHelped);
+  }
 
   if (opts.project) {
     sql += ` AND project = ?`;

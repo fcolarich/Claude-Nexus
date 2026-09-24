@@ -547,3 +547,14 @@ describe('recallByQuery reranking', () => {
     db.close();
   });
 });
+
+describe('recallByQuery trigram fallback', () => {
+  it('recalls a memory from a partial camelCase identifier in the prompt', async () => {
+    const db = freshDb();
+    add(db, { title: 'Sanitizer', body: 'sanitizeFts5Query quotes every token before MATCH.' });
+    add(db, { title: 'Other', body: 'nothing relevant in this one' });
+    const r = await recallByQuery(db, { project: 'projA', query: 'why does sanitizeFts5 misbehave today', rerankFn: async () => null });
+    expect(r.items.map(i => i.memory.title)).toEqual(['Sanitizer']);
+    db.close();
+  });
+});

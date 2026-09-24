@@ -79,6 +79,43 @@ export function sanitizeFts5Query(raw: string): string {
   }).join(' ');
 }
 
+// memories_fts columns: title, body, tags, context. Titles are dense
+// Haiku-written summaries; weighting them 5x raised fused R@10 0.661 -> 0.679
+// on scripts/recall-eval.mjs (40 queries, 2026-09-24), no loss on identifier
+// queries. MRR dipped 0.778 -> 0.767, but the reranker reorders the top 10.
+export const MEMORIES_FTS_RANK = 'bm25(memories_fts, 5, 1, 1, 1)';
+
+// Cap so a pasted code block can't fan out into dozens of index probes.
+const TRIGRAM_MAX_TOKENS = 8;
+
+function isCodeLike(t: string): boolean {
+  return /[a-z][A-Z]/.test(t)            // camelCase
+    || /\w_\w/.test(t)                   // snake_case
+    || /\w[./]\w/.test(t)                // dotted / pathed
+    || /[A-Za-z]\d|\d[A-Za-z]/.test(t)   // mixed letters + digits
+    || /^[A-Z]{2,}[a-z]/.test(t);        // HTTPServer-style
+}
+
+/**
+ * MATCH string for memories_tri, or null. Only code-like tokens with zero
+ * porter hits qualify: sending every token to the trigram index measured as
+ * noise on natural-language queries, while partial identifiers
+ * ("sanitizeFts5") went from MRR 0.53 to 0.87 with this fallback.
+ */
+export function trigramFallbackQuery(db: Database.Database, raw: string): string | null {
+  if (!db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories_tri'`).get()) return null;
+  const porterHit = db.prepare(`SELECT 1 FROM memories_fts WHERE memories_fts MATCH ? LIMIT 1`);
+  const misses: string[] = [];
+  for (const tok of raw.split(/\s+/)) {
+    const t = tok.replace(/^[^\w./-]+|[^\w./-]+$/g, '').replace(/"/g, '');
+    if (t.length < 3 || !isCodeLike(t) || misses.includes(t)) continue;
+    if (porterHit.get(`"${t}"`)) continue;
+    misses.push(t);
+    if (misses.length >= TRIGRAM_MAX_TOKENS) break;
+  }
+  return misses.length ? misses.map(t => `"${t}"`).join(' OR ') : null;
+}
+
 /**
  * Full-text search across all atoms using FTS5 BM25 ranking.
  */
@@ -254,29 +291,47 @@ export function searchMemories(
   ).get();
   if (!ftsExists) return [];
 
-  let sql = `
-    SELECT m.*, f.rank,
+  let filter = `m.review_status = 'approved' AND m.superseded_by IS NULL`;
+  const filterParams: unknown[] = [];
+  if (options?.project) { filter += ` AND m.project = ?`; filterParams.push(options.project); }
+  if (options?.scope)   { filter += ` AND m.scope = ?`;   filterParams.push(options.scope); }
+
+  const rows = db.prepare(`
+    SELECT m.*, ${MEMORIES_FTS_RANK} AS rank,
       snippet(memories_fts, 1, '<mark>', '</mark>', '...', 40) as snippet
     FROM memories_fts f
     JOIN memories m ON m.rowid = f.rowid
-    WHERE memories_fts MATCH ?
-      AND m.review_status = 'approved'
-      AND m.superseded_by IS NULL
-  `;
-  const params: unknown[] = [sanitized];
-
-  if (options?.project) { sql += ` AND m.project = ?`; params.push(options.project); }
-  if (options?.scope)   { sql += ` AND m.scope = ?`;   params.push(options.scope); }
-
-  sql += ` ORDER BY f.rank LIMIT ?`;
-  params.push(limit);
-
-  const rows = db.prepare(sql).all(...params) as (Record<string, unknown> & { rank: number; snippet: string })[];
-  return rows.map(row => ({
+    WHERE memories_fts MATCH ? AND ${filter}
+    ORDER BY rank LIMIT ?
+  `).all(sanitized, ...filterParams, limit) as (Record<string, unknown> & { rank: number; snippet: string })[];
+  const results: MemorySearchResult[] = rows.map(row => ({
     memory: { ...(row as unknown as Memory), tags: JSON.parse((row.tags as string) || '[]') },
     rank: row.rank as number,
     snippet: row.snippet as string,
   }));
+
+  const triQ = trigramFallbackQuery(db, query);
+  if (!triQ) return results;
+
+  // Contentless table: no snippet() available, so trigram-only hits carry none.
+  const triRows = db.prepare(`
+    SELECT m.* FROM memories_tri t
+    JOIN memories m ON m.rowid = t.rowid
+    WHERE memories_tri MATCH ? AND ${filter}
+    ORDER BY t.rank LIMIT ?
+  `).all(triQ, ...filterParams, limit) as Record<string, unknown>[];
+  if (triRows.length === 0) return results;
+
+  const byId = new Map<string, MemorySearchResult>(results.map(r => [r.memory.id, r]));
+  for (const row of triRows) {
+    const id = row.id as string;
+    if (!byId.has(id)) byId.set(id, { memory: { ...(row as unknown as Memory), tags: JSON.parse((row.tags as string) || '[]') }, rank: 0, snippet: '' });
+  }
+  const ids = [...byId.keys()];
+  const idx = new Map(ids.map((id, i) => [id, i]));
+  return rrfFuse([results.map(r => idx.get(r.memory.id)!), triRows.map(r => idx.get(r.id as string)!)])
+    .slice(0, limit)
+    .map(f => ({ ...byId.get(ids[f.id])!, rank: -f.score }));
 }
 
 /**

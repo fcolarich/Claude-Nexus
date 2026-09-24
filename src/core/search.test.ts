@@ -5,7 +5,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { openDatabase, initializeSchema } from './database.js'
 import { insertMemory, embedMemory } from './memories.js'
-import { sanitizeFts5Query, searchMemories, hybridSearchMemories, getSessionById, logSessionSearch, searchSession, getStats, getDiagnostics } from './search.js'
+import { sanitizeFts5Query, trigramFallbackQuery, searchMemories, hybridSearchMemories, getSessionById, logSessionSearch, searchSession, getStats, getDiagnostics } from './search.js'
 
 // Mock generateEmbedding so tests don't require Ollama running.
 // Default: returns null (vec unavailable), overridden per-test for hybrid path.
@@ -673,6 +673,68 @@ describe('getDiagnostics — limit', () => {
 
 		expect(capped).toHaveLength(50)
 		expect(capped.every(d => d.type === 'broken_reference')).toBe(true)
+		db.close()
+	})
+})
+
+// ── memories FTS: title weighting + trigram fallback ───────────────────────────
+
+describe('memories FTS title weighting', () => {
+	it('ranks a title match above a body that repeats the term', () => {
+		const db = freshDb()
+		insertMemory(db, { ...memBase, memory_type: 'convention', title: 'Unrelated heading', body: 'reranker reranker reranker appears three times here' })
+		insertMemory(db, { ...memBase, memory_type: 'convention', title: 'Reranker threshold', body: 'Scores below the cutoff are dropped before injection so weak candidates never reach the prompt at all.' })
+
+		const results = searchMemories(db, 'reranker')
+		expect(results[0].memory.title).toBe('Reranker threshold')
+		db.close()
+	})
+})
+
+describe('trigramFallbackQuery', () => {
+	it('returns null for plain words', () => {
+		const db = freshDb()
+		expect(trigramFallbackQuery(db, 'how does recall work here')).toBeNull()
+		db.close()
+	})
+
+	it('keeps only code-like tokens the porter index cannot match', () => {
+		const db = freshDb()
+		insertMemory(db, { ...memBase, memory_type: 'convention', title: 'Sanitizer', body: 'sanitizeFts5Query quotes tokens; recallByQuery calls it.' })
+
+		// recallByQuery matches porter exactly; sanitizeFts5 only matches as a substring.
+		expect(trigramFallbackQuery(db, 'where is sanitizeFts5 used by recallByQuery?')).toBe('"sanitizeFts5"')
+		db.close()
+	})
+})
+
+describe('searchMemories trigram fallback', () => {
+	it('finds a memory from a partial camelCase identifier', () => {
+		const db = freshDb()
+		insertMemory(db, { ...memBase, memory_type: 'convention', title: 'Sanitizer', body: 'sanitizeFts5Query quotes every token.' })
+		insertMemory(db, { ...memBase, memory_type: 'convention', title: 'Other', body: 'nothing relevant in this one' })
+
+		const results = searchMemories(db, 'sanitizeFts5')
+		expect(results.map(r => r.memory.title)).toEqual(['Sanitizer'])
+		db.close()
+	})
+
+	it('does not index superseded memories, and follows title/body edits', () => {
+		const db = freshDb()
+		const { id } = insertMemory(db, { ...memBase, memory_type: 'convention', title: 'Sanitizer', body: 'sanitizeFts5Query quotes every token.' })
+		const { id: successor } = insertMemory(db, { ...memBase, memory_type: 'convention', title: 'Successor', body: 'unrelated successor body' })
+		const count = (q: string) => (db.prepare(`SELECT COUNT(*) n FROM memories_tri WHERE memories_tri MATCH ?`).get(q) as { n: number }).n
+
+		expect(count('"sanitizeFts5"')).toBe(1)
+		db.prepare(`UPDATE memories SET body = 'renamed to cleanFtsQuery' WHERE id = ?`).run(id)
+		expect(count('"sanitizeFts5"')).toBe(0)
+		expect(count('"cleanFts"')).toBe(1)
+		db.prepare(`UPDATE memories SET superseded_by = ? WHERE id = ?`).run(successor, id)
+		expect(count('"cleanFts"')).toBe(0)
+		db.prepare(`UPDATE memories SET superseded_by = NULL WHERE id = ?`).run(id)
+		expect(count('"cleanFts"')).toBe(1)
+		db.prepare(`DELETE FROM memories WHERE id = ?`).run(id)
+		expect(count('"cleanFts"')).toBe(0)
 		db.close()
 	})
 })
