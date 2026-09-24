@@ -1,0 +1,10 @@
+---
+id: FEAT-20260924220817-24
+title: Refresh the recall eval corpus (projects on every query, re-check gold labels)
+status: planned
+date: 2026-09-24
+links: ["ADR-20260924211643-ba"]
+tags: ["eval", "recall"]
+---
+
+scripts/recall-eval-corpus.jsonl no longer reflects real prompts. 17 of its queries (global and context-discriminating strata) have no project, which never happens for a real prompt, so 40 of 112 gold ids were out of scope by construction. Gold labels also look loose: the bge reranker scores a quarter of gold memories under 0.05. After 2026-09-24, 10 of 50 rows were already unusable because distill superseded or deleted their gold ids (resolveCorpus now follows superseded_by). Refresh: give every query a project, re-verify each gold id against the live memory body, and add identifier-style queries so the trigram fallback path is measured. Prerequisite for judging FEAT-002 fairly.

@@ -1,7 +1,7 @@
 ---
 id: FEAT-20260730150718-3e
 title: Window-only extraction prompt variant (contingent on shared-addendum regression)
-status: planned
+status: cancelled
 date: 2026-07-30
 links: ["NOTE-20260730134513-3b"]
 tags: ["extraction", "prompt-tuning", "contingent"]
