@@ -342,10 +342,11 @@ export async function recallByQuery(
       const sim = vecSimMap.get(rowid) ?? 0;
       if (sim < minSimilarity) continue;
     }
-    // Decay applies here too. Without it, per-prompt injection ignored
-    // min_confidence entirely, so a decayed memory the bulk path would never
-    // surface still got injected on every matching prompt.
-    if (m.load_at_init !== 1 && effectiveConfidence(m) < cfg.min_confidence) continue;
+    // No min_confidence floor here (unlike the bulk path): decay only weights
+    // the final score below. The hard floor mostly dropped relevant-but-old
+    // memories — removing it raised prompt recall 0.214 -> 0.313 and precision
+    // 0.49 -> 0.53 on 40 eval queries (2026-09-24); the reranker threshold
+    // already rejects the irrelevant ones.
     hydrated.push({ m, rrfScore });
   }
 

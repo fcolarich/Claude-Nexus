@@ -572,3 +572,14 @@ describe('recallByQuery reranks the whole pool', () => {
     db.close();
   });
 });
+
+describe('recallByQuery decay handling', () => {
+  it('still injects a relevant memory whose confidence has decayed below min_confidence', async () => {
+    const db = freshDb();
+    const { id } = add(db, { title: 'Gadget wiring', body: 'gadget wiring uses the blue bus', decay_class: 'implementation' });
+    db.prepare(`UPDATE memories SET last_verified_at = datetime('now', '-200 days') WHERE id = ?`).run(id);
+    const r = await recallByQuery(db, { project: 'projA', query: 'gadget', rerankFn: async () => [{ index: 0, score: 0.9 }] });
+    expect(r.items.map(i => i.memory.title)).toEqual(['Gadget wiring']);
+    db.close();
+  });
+});
