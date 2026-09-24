@@ -171,6 +171,10 @@ async function probeModel() {
 			}),
 			signal: AbortSignal.timeout(probeTimeoutMs),
 		});
+		// A missing model never becomes available by waiting. Treating the 404 as
+		// "no reply" parked every nightly run for its full 6h budget for weeks
+		// after gemma3:12b disappeared from Ollama.
+		if (res.status === 404) return 'missing';
 		if (!res.ok) return null;
 		const data = await res.json();
 		// Must actually produce something parseable — a 200 with empty content is
@@ -189,6 +193,10 @@ async function waitForBackend() {
 	for (;;) {
 		if (outOfTime()) return;  // deadline wins over waiting; the chunk loop then exits
 		const ms = await probeModel();
+		if (ms === 'missing') {
+			console.error(`[${stamp()}] ABORTED: ${mergeModel} is not installed in Ollama (HTTP 404) — pull it or drop --merge-model`);
+			process.exit(1);
+		}
 		if (ms !== null) {
 			if (waited) console.log(`[${stamp()}] ${mergeModel} responding in ${(ms / 1000).toFixed(1)}s after waiting ${Math.round(waited / 60)} min — resuming`);
 			return;
