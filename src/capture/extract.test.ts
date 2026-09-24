@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { callModelMock } = vi.hoisted(() => ({ callModelMock: vi.fn() }));
-vi.mock('../core/llm.js', () => ({ callModel: callModelMock, callModelStrict: callModelMock }));
+vi.mock('../core/llm.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../core/llm.js')>()),
+  callModel: callModelMock,
+  callModelStrict: callModelMock,
+}));
 
 import { parseCandidates, refineCandidates, extractMemories, type MemoryCandidate } from './extract.js';
 
@@ -46,6 +50,39 @@ describe('parseCandidates', () => {
   it('parses an array embedded in prose', () => {
     const out = parseCandidates('Here are the memories:\n' + JSON.stringify([valid]) + '\nDone.');
     expect(out).toHaveLength(1);
+  });
+
+  // A greedy [...] match spanned from a bracket in the prose to one after the
+  // fence, so the parse failed and every memory in the response was lost.
+  it('parses a fenced array when the surrounding prose has brackets', () => {
+    const out = parseCandidates('Notes [draft]:\n```json\n' + JSON.stringify([valid]) + '\n```\nSee [1].');
+    expect(out).toHaveLength(1);
+  });
+
+  // Haiku sometimes role-plays the transcript first (a plan with code blocks)
+  // and only then emits the array in the last fence.
+  it('parses the json fence that follows other code fences', () => {
+    const raw = "I'm using the write-plan skill.\n```csharp\n[BurstCompile]\nint[] ids = new int[3];\n```\nThen:\n```json\n" + JSON.stringify([valid]) + '\n```';
+    expect(parseCandidates(raw)).toHaveLength(1);
+  });
+
+  // Haiku writes Windows paths with single backslashes; one illegal escape
+  // made JSON.parse reject the whole response.
+  it('recovers a response containing an illegal backslash escape', () => {
+    const raw = '[{"title":"Tools live outside the repo","body":"Binaries under C:\\Fran\\Cloned Repos\\llama-swap.","memory_type":"reference","scope":"project","decay_class":"stable","confidence":0.8,"tags":[],"promotion_target":"none"}]';
+    const out = parseCandidates(raw);
+    expect(out).toHaveLength(1);
+    expect(out[0].body).toBe('Binaries under C:\\Fran\\Cloned Repos\\llama-swap.');
+  });
+
+  // Haiku sometimes puts a promotion target in memory_type; the memory itself
+  // is real, so keep it rather than drop it over the label.
+  it('keeps a memory whose memory_type is a promotion target', () => {
+    const out = parseCandidates(JSON.stringify([
+      { ...valid, memory_type: 'best_practice', promotion_target: 'none' },
+      { ...valid, title: 'Other', memory_type: 'adr', promotion_target: 'none' },
+    ]));
+    expect(out.map(c => [c.memory_type, c.promotion_target])).toEqual([['insight', 'best_practice'], ['decision', 'adr']]);
   });
 
   it('drops items with an invalid memory_type', () => {
@@ -109,7 +146,7 @@ describe('parseCandidates', () => {
   });
 });
 
-describe('parseCandidates — source-aware cap', () => {
+describe('parseCandidates — cap', () => {
   function manyRaw(n: number) {
     return JSON.stringify(Array.from({ length: n }, (_, i) => ({ ...valid, title: `Fact ${i}` })));
   }
@@ -119,36 +156,47 @@ describe('parseCandidates — source-aware cap', () => {
     expect(out).toHaveLength(25);
   });
 
-  it('defaults to a cap of 20 when maxCandidates omitted', () => {
-    const out = parseCandidates(manyRaw(30));
-    expect(out).toHaveLength(20);
+  it('defaults to a cap of 40 when maxCandidates omitted', () => {
+    const out = parseCandidates(manyRaw(50));
+    expect(out).toHaveLength(40);
   });
 });
 
-describe('extractMemories — source-aware cap', () => {
+describe('extractMemories — prompt', () => {
+  beforeEach(() => callModelMock.mockReset());
+
+  // A bare transcript reads as a conversation to continue: on one real chunk
+  // Haiku role-played the session for 20k tokens in 3 of 3 runs, inventing
+  // tool results. Tagged as data it extracted cleanly in 6 of 6.
+  it('wraps the transcript in tags and tells the model not to continue it', async () => {
+    callModelMock.mockResolvedValue('[]');
+    await extractMemories('User: fix the bug\nAssistant → Bash(npm test)', { project: 'p' });
+
+    const userPrompt = callModelMock.mock.calls[0][1] as string;
+    expect(userPrompt).toContain('<transcript>\nUser: fix the bug\nAssistant → Bash(npm test)\n</transcript>');
+    expect(userPrompt).toMatch(/do not continue it/i);
+  });
+});
+
+describe('extractMemories — cap', () => {
   function manyRaw(n: number) {
     return JSON.stringify(Array.from({ length: n }, (_, i) => ({ ...valid, title: `Fact ${i}` })));
   }
 
   beforeEach(() => callModelMock.mockReset());
 
-  it('allows more than 20, up to 40, when ctx.source is vcc', async () => {
-    callModelMock.mockResolvedValue(manyRaw(50));
-    const out = await extractMemories('some transcript', { project: 'p', source: 'vcc' });
-    expect(out.length).toBeGreaterThan(20);
-    expect(out.length).toBeLessThanOrEqual(40);
-  });
-
-  it('caps at 20 when ctx.source is generic', async () => {
-    callModelMock.mockResolvedValue(manyRaw(50));
+  // With thinking off a dense 60k generic chunk yielded 31 real memories; the
+  // old generic cap of 20 cut the last 11 by position, not value.
+  it('keeps a 31-memory generic response whole', async () => {
+    callModelMock.mockResolvedValue(manyRaw(31));
     const out = await extractMemories('some transcript', { project: 'p', source: 'generic' });
-    expect(out).toHaveLength(20);
+    expect(out).toHaveLength(31);
   });
 
-  it('caps at 20 when ctx.source is omitted', async () => {
+  it.each(['vcc', 'generic', undefined] as const)('caps at 40 for source %s', async (source) => {
     callModelMock.mockResolvedValue(manyRaw(50));
-    const out = await extractMemories('some transcript', { project: 'p' });
-    expect(out).toHaveLength(20);
+    const out = await extractMemories('some transcript', { project: 'p', source });
+    expect(out).toHaveLength(40);
   });
 });
 
