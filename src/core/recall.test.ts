@@ -558,3 +558,17 @@ describe('recallByQuery trigram fallback', () => {
     db.close();
   });
 });
+
+describe('recallByQuery reranks the whole pool', () => {
+  it('injects only what the reranker kept — no unscored tail past the first 10', async () => {
+    const db = freshDb();
+    for (let i = 0; i < 12; i++) add(db, { title: `Widget ${i}`, body: `widget note number ${i}` });
+    let sent = 0;
+    const r = await recallByQuery(db, {
+      project: 'projA', query: 'widget', rerankFn: async (_q, docs) => { sent = docs.length; return [{ index: 0, score: 0.9 }]; },
+    });
+    expect(sent).toBe(12);
+    expect(r.items).toHaveLength(1);
+    db.close();
+  });
+});

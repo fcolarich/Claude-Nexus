@@ -371,32 +371,29 @@ export async function recallByQuery(
   // uber-db). Real memory bodies (~500 chars), GPU under backfill load:
   //   N=3: ~23ms  N=5: ~67ms  N=10: ~82ms median (tails ~275ms)  N=15: ~152ms
   // so the cap rises to 10 — the whole default limit*3 pool minus its tail.
+  // 2026-09-24: rerank the whole pool (<= limit*3 = 15), no unscored tail. On
+  // 40 eval queries the tail added ~1.9 memories / ~220 tokens per prompt and
+  // not one relevant hit (precision 0.19 -> 0.49, recall unchanged); latency
+  // p50 67 -> 73ms. A bigger pool (30+60) added 1 relevant hit in 112 at ~2x
+  // latency, so the pool stays limit*3.
   const bounded = hydrated.slice(0, limit * 3);
-  const RERANK_INPUT_CAP = 10;
-  const rerankHead = bounded.slice(0, RERANK_INPUT_CAP);
-  const rerankTail = bounded.slice(RERANK_INPUT_CAP);
   const useReranker = rerankerCfg.enabled || opts.rerankFn !== undefined;
   let reranked: { m: Memory; score: number }[] | null = null;
 
-  if (useReranker && rerankHead.length >= 1) {
+  if (useReranker) {
     try {
-      const rrResult = await doRerank(opts.query, rerankHead.map(c => c.m.body), rerankerCfg.threshold);
-      if (rrResult) {
-        // An empty result means the cross-encoder scored everything below the
-        // threshold — that is a verdict ("none of these are relevant"), not a
-        // missing answer. Falling back to the fused order here is what made
-        // the threshold decorative.
-        reranked = [
-          ...rrResult.map(r => ({ m: rerankHead[r.index].m, score: r.score })),
-          ...rerankTail.map(c => ({ m: c.m, score: c.rrfScore })),
-        ];
-      }
+      const rrResult = await doRerank(opts.query, bounded.map(c => c.m.body), rerankerCfg.threshold);
+      // An empty result means the cross-encoder scored everything below the
+      // threshold — that is a verdict ("none of these are relevant"), not a
+      // missing answer. Falling back to the fused order here is what made
+      // the threshold decorative.
+      if (rrResult) reranked = rrResult.map(r => ({ m: bounded[r.index].m, score: r.score }));
     } catch { /* reranker unreachable — fall back to fused order */ }
   }
 
   // Relevance decides who is in the running; quality (decayed confidence x
-  // judged help rate) breaks ties among them. Applied to both the reranked
-  // head and the fused tail so one ordering governs the whole list.
+  // judged help rate) breaks ties among them. Applied to the reranked list,
+  // or to the fused order when the reranker is unavailable.
   const rates = loadHelpRates(db);
   const finalCandidates = (reranked ?? bounded.map(c => ({ m: c.m, score: c.rrfScore })))
     .map(({ m, score }) => ({ m, score: score * effectiveConfidence(m) * helpMultiplier(rates.get(m.id)) }))
