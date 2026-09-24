@@ -23,12 +23,18 @@ import { getNexusConfig } from './config.js';
 export function parseJsonLoose(raw: string): unknown {
   const text = (raw ?? '').trim();
   if (!text) return null;
+  // Models write Windows paths with bare backslashes (C:\Fran); one illegal
+  // escape rejects the whole response, so retry with those escaped.
+  return parseJsonText(text) ?? parseJsonText(text.replace(/\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})/g, '\\\\'));
+}
 
+function parseJsonText(text: string): unknown {
   try { return JSON.parse(text); } catch { /* fall through to extraction */ }
 
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (fenced) {
-    try { return JSON.parse(fenced[1].trim()); } catch { /* fall through */ }
+  // Every fence, not just the first: a model that role-plays the transcript
+  // writes code blocks before the one holding its answer.
+  for (const fenced of text.matchAll(/```[\w-]*\s*([\s\S]*?)```/g)) {
+    try { return JSON.parse(fenced[1].trim()); } catch { /* try the next fence */ }
   }
 
   const span = text.match(/[[{][\s\S]*[\]}]/);
@@ -52,6 +58,13 @@ async function callAgentSdk(system: string, user: string, model: string, timeout
         // built-ins stayed on offer and a tool call ended turn 1 as
         // "Reached maximum number of turns (1)".
         tools: [],
+        // tools: [] leaves the account's claude.ai connectors on offer; a
+        // model role-playing a transcript called one and hit max turns.
+        strictMcpConfig: true,
+        // The CLI turns extended thinking on for Haiku by default: ~85% of
+        // output tokens were thinking, calls ran 6-8x slower and big chunks
+        // hit the timeout. An A/B on real windows showed no quality loss.
+        thinking: { type: 'disabled' },
         maxTurns: 1,
         settingSources: [],
         abortController: ac,

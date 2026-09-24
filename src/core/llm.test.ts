@@ -68,6 +68,26 @@ describe('callModel — agent-sdk provider', () => {
     expect(opts.tools).toEqual([]);
   });
 
+  // tools: [] only drops the built-ins. The account's claude.ai connectors
+  // (Claude Docs, Gmail, ...) stayed on offer, and Haiku role-playing a
+  // transcript called one, failing the call on max turns.
+  it('offers the model no MCP servers either', async () => {
+    h.query.mockReturnValue(yieldResult('ok'));
+    await callModel('sys', 'user');
+
+    const opts = h.query.mock.calls[0][0].options as { strictMcpConfig?: boolean; mcpServers?: unknown };
+    expect(opts.strictMcpConfig).toBe(true);
+    expect(opts.mcpServers ?? {}).toEqual({});
+  });
+
+  it('disables extended thinking', async () => {
+    h.query.mockReturnValue(yieldResult('ok'));
+    await callModel('sys', 'user');
+
+    const opts = h.query.mock.calls[0][0].options as { thinking?: unknown };
+    expect(opts.thinking).toEqual({ type: 'disabled' });
+  });
+
   it('still signals the abort controller so a responsive SDK can clean up', async () => {
     h.query.mockReturnValue(hangForever());
     await callModel('sys', 'user');
