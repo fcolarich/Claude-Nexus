@@ -1,7 +1,7 @@
 ---
 id: FEAT-20260805151847-7e
 title: Cosine-similarity zero-shot classification as a cheaper alternative to Haiku calls
-status: planned
+status: cancelled
 date: 2026-08-05
 links: ["../../LLM_Workflow_Optimization/_documents/proposals/retrieval-rag/PROP-20260804-145947-zero-shot-classification-via-cosine-similarity.md"]
 tags: ["governance", "cost", "needs-research"]

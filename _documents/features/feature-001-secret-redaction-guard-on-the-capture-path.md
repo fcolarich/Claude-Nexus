@@ -1,7 +1,7 @@
 ---
 id: FEAT-001
 title: Secret-redaction guard on the capture path
-status: planned
+status: implemented
 date: 2026-07-26
 links: ["master-tooling-reference.md#GuardrailEngine (adaptive-memory-router, Pi.dev, tag: Adapt) - candidate off-the-shelf option: injection detection + PII/secret redaction + content filter in one component"]
 tags: ["capture", "security", "secret-redaction"]

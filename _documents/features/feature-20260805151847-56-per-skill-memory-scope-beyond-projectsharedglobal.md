@@ -1,7 +1,7 @@
 ---
 id: FEAT-20260805151847-56
 title: Per-skill memory scope (beyond project/shared/global)
-status: planned
+status: cancelled
 date: 2026-08-05
 links: ["../../LLM_Workflow_Optimization/_documents/proposals/memory-knowledge-management/PROP-20260804-193059-per-skill-runtime-memory-file.md", "FEAT-006"]
 tags: ["capture", "needs-research"]

@@ -1,7 +1,7 @@
 ---
 id: FEAT-20260805151847-eb
 title: Constrained decoding for JSON-schema-valid Haiku extraction output
-status: planned
+status: cancelled
 date: 2026-08-05
 links: ["../../LLM_Workflow_Optimization/_documents/proposals/local-inference-infrastructure/PROP-20260803-210128-constrained-decoding-xgrammar-llguidance-gbnf.md"]
 tags: ["capture", "needs-research"]

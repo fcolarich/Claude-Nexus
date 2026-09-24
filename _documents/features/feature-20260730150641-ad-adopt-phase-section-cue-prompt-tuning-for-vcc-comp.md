@@ -1,7 +1,7 @@
 ---
 id: FEAT-20260730150641-ad
 title: Adopt phase-section-cue prompt tuning for vcc_compact extraction
-status: planned
+status: implemented
 date: 2026-07-30
 links: ["NOTE-20260730134513-3b"]
 tags: ["extraction", "prompt-tuning", "vcc_compact"]

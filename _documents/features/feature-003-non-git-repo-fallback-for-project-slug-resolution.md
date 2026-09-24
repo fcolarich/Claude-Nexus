@@ -1,7 +1,7 @@
 ---
 id: FEAT-003
 title: Non-git-repo fallback for project-slug resolution reintroduces subdirectory fragmentation
-status: planned
+status: cancelled
 date: 2026-07-26
 links: ["ADR-013"]
 tags: ["project-root", "slug-resolution", "governance"]

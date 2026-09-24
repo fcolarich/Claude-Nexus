@@ -1,7 +1,7 @@
 ---
 id: FEAT-005
 title: Gate nexus_promotions candidates by accumulated hit_count/reconfirmation
-status: planned
+status: implemented
 date: 2026-07-26
 links: []
 tags: ["memory", "promotion", "governance", "knowledge-vault"]

@@ -1,7 +1,7 @@
 ---
 id: FEAT-20260730150650-7f
 title: Raise MAX_CANDIDATES for vcc-sourced extraction path
-status: planned
+status: implemented
 date: 2026-07-30
 links: ["FEAT-20260730150641-ad"]
 tags: ["extraction", "vcc_compact", "capacity"]

@@ -59,6 +59,7 @@ Or run `/update-project-docs` after a change and let the doc-sync agent route it
 - Default new atoms to load_at_init: false
 - INSERT ... ON CONFLICT DO UPDATE must include all fields in SET clause
 - Smart project resolution: derive slug from cwd, fallback strategies
+- Known limitation (FEAT-003, accepted): outside a git repo, `resolveGitProjectRoot()` returns the raw cwd, so subdirectories of a non-git project get separate slugs. All active projects are git repos.
 - Capture is gated on session ORIGIN before anything else — see `exclude:` in `extraction_models.yaml`. Set `NEXUS_NO_CAPTURE=1` in the environment to disable capture for a session entirely. The gate fails OPEN (an unreadable transcript still captures); the retroactive purge fails CLOSED (an unclassifiable memory is never deleted).
 
 ## Key Files

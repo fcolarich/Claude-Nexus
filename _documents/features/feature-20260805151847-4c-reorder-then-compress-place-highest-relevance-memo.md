@@ -1,7 +1,7 @@
 ---
 id: FEAT-20260805151847-4c
 title: Reorder-then-compress: place highest-relevance memories at context boundaries
-status: planned
+status: cancelled
 date: 2026-08-05
 links: ["../../LLM_Workflow_Optimization/_documents/proposals/retrieval-rag/PROP-20260803-210121-reorder-then-compress.md", "FEAT-008"]
 tags: ["recall"]

@@ -1,7 +1,7 @@
 ---
 id: FEAT-20260730150659-74
 title: Validate cited ADR/DDR id before Fix-1 reference-upgrade supersede
-status: planned
+status: implemented
 date: 2026-07-30
 links: ["ADR-20260730134500-2c"]
 tags: ["capture", "reflector", "data-integrity"]
