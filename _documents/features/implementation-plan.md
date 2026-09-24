@@ -142,14 +142,14 @@ When assembling injected recall context, place highest-relevance memories at fir
 
 ---
 
-### FEAT-002 — Evaluate jina-reranker-v3 over v2 for prompt-driven recall
+### FEAT-002 — Evaluate a stronger cross-encoder than the shared bge-reranker-v2-m3 for prompt-driven recall
 
-`src/core/reranker.ts` is pinned to `jina-reranker-v2-base-multilingual`. jina-reranker-v3 is described as a newer, smaller, stronger listwise model (BEIR 61.94 at 0.6B params). Reranker is already enabled by default (ADR-012); this is an evaluation-only step. [feature-002]
+`src/core/reranker.ts` reranks with bge-reranker-v2-m3 on llama.cpp, the one resident llama-swap reranker shared with uber-db (ADR-20260924203653-63; jina-v2 retired as 12-16x slower). Candidates: jina-reranker-v3 (listwise, BEIR 61.94 at 0.6B params) or a newer bge/Qwen3 reranker. Any replacement must run as GGUF on llama.cpp's `/rerank`, because both projects share it. Evaluation-only step. [feature-002]
 
 **Steps:**
-1. Swap the model pin in reranker.ts to jina-reranker-v3.
-2. Evaluate recall quality on a representative sample; compare to v2 baseline.
-3. Accept or revert.
+1. Serve the candidate in llama-swap alongside bge (temporarily).
+2. Compare recall quality and latency against bge: uber-db `npm run eval` (recall@5/MRR, topN=15) and a nexus recall spot-check (RERANK_INPUT_CAP=10, ~100 ms envelope).
+3. Switch both projects or drop the candidate.
 
 ---
 
@@ -362,7 +362,7 @@ Per-feature verdict for all 26 planned features. Verdicts: **KEEP** (active plan
 | Feature | Short title | Verdict | Basis |
 |---------|-------------|---------|-------|
 | FEAT-001 | Secret-redaction guard | KEEP | Confirmed safety gap; no content-safety filter exists today [feature-001] |
-| FEAT-002 | Evaluate jina-reranker-v3 | KEEP | Reranker already live; v3 evaluation is a bounded, low-risk step [feature-002] |
+| FEAT-002 | Evaluate a stronger reranker than bge-reranker-v2-m3 | KEEP | Reranker already live; evaluating a candidate is a bounded, low-risk step [feature-002] |
 | FEAT-003 | Non-git slug fallback | KEEP | Confirmed code gap (catch block returns raw cwd); needs a decision [feature-003] |
 | FEAT-004 | Structural/graph memory | DEFER | Source explicitly marks "not an active work item" and "not recommended near-term"; revisit only on concrete schema failure [feature-004] |
 | FEAT-005 | Gate promotions by hit_count | KEEP | Confirmed gap via grep; low-effort WHERE-clause fix [feature-005] |
@@ -410,7 +410,7 @@ Priority driver: value to active workflows. Needs-research features get a spike 
 2. FEAT-20260805151847-ae — contextual retrieval indexing (FEAT-3d prerequisite must be in place; see FEAT-ae section for benchmark caveat)
 3. FEAT-20260805151847-8e — query rewriting (addresses recall at the input side)
 4. FEAT-20260805151847-4c — reorder-then-compress (single-file change; immediate daily value)
-5. FEAT-002 — jina-reranker-v3 evaluation (bounded evaluation step)
+5. FEAT-002 — stronger-reranker evaluation vs bge-reranker-v2-m3 (bounded evaluation step)
 6. FEAT-20260805151847-81 — compound attribute filters (MCP layer extension)
 7. FEAT-20260805151847-68 — tunable hybrid search weight (spike before implementation decision)
 8. FEAT-20260805151847-77 — reduced-dimension embeddings (spike before implementation decision)

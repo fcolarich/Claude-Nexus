@@ -39,3 +39,4 @@
 | [ADR-032](decisions/adr-20260822025007-91-5-model-vram-budget-for-llama-swap-co-residency-ne.md) | 5-model VRAM budget for llama-swap co-residency (nexus embedder + reranker migration) | 2026-08-22 | accepted |
 | [ADR-033](decisions/adr-20260824092651-1e-migration-19-contentful-fts5-droprecreate-and-cli.md) | Migration 19 contentful FTS5 drop/recreate and CLI-only bulk re-embed entrypoint | 2026-08-24 | accepted |
 | [ADR-034](decisions/adr-20260922184338-66-mcp-server-converted-to-thin-stdio-proxy-over-a-sh.md) | MCP server converted to thin stdio proxy over a shared background daemon | 2026-09-22 | accepted |
+| [ADR-035](decisions/adr-20260924203653-63-rerank-with-uber-dbs-shared-bge-reranker-v2-m3-ins.md) | Rerank with uber-db's shared bge-reranker-v2-m3 instead of the jina Python server | 2026-09-24 | accepted |
