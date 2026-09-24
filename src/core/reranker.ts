@@ -77,7 +77,7 @@ export async function rerank(
 		const floor = threshold ?? cfg.threshold;
 		return data.results
 			.filter(r => Number.isInteger(r.index) && r.index >= 0 && r.index < documents.length && typeof r.relevance_score === 'number')
-			.map(r => ({ index: r.index, score: sigmoid(r.relevance_score) }))
+			.map(r => ({ index: r.index, score: cfg.score === 'probability' ? r.relevance_score : sigmoid(r.relevance_score) }))
 			.filter(r => r.score >= floor)
 			.sort((a, b) => b.score - a.score);
 	} catch {

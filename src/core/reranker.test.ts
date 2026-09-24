@@ -8,11 +8,18 @@ import { rerank } from './reranker.js';
 // regardless, and always answer the health check ok so it short-circuits.
 vi.mock('child_process', () => ({ spawn: vi.fn(() => ({ unref: vi.fn() })) }));
 
+// Pinned config so these tests never depend on the live extraction_models.yaml.
+const rerankerCfg = { enabled: true, endpoint: 'http://x/rerank', model: 'm', threshold: 0.2, timeout_ms: 1000, score: 'logit' as 'logit' | 'probability' };
+vi.mock('./config.js', () => ({
+  getNexusConfig: () => ({ reranker: rerankerCfg, llamaSwap: { executablePath: 'x', configPath: 'x' } }),
+}));
+
 describe('rerank', () => {
   const originalFetch = global.fetch;
   const healthOk = { ok: true } as Response;
 
   afterEach(() => {
+    rerankerCfg.score = 'logit';
     global.fetch = originalFetch;
     vi.restoreAllMocks();
   });
@@ -101,5 +108,16 @@ describe('rerank', () => {
     const result = await rerank('query', []);
     expect(result).toBeNull();
     expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('uses scores as-is when the model already returns probabilities', async () => {
+    rerankerCfg.score = 'probability';
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ results: [{ index: 0, relevance_score: 0.9 }, { index: 1, relevance_score: 0.1 }] }),
+    }) as unknown as typeof fetch;
+
+    const result = await rerank('query', ['a', 'b'], 0.2);
+    expect(result).toEqual([{ index: 0, score: 0.9 }]);
   });
 });

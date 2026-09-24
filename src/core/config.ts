@@ -69,6 +69,7 @@ export interface NexusConfig {
     model: string;          // llama-swap model id; ensureLlamaSwapReady needs it directly
     threshold: number;      // cross-encoder score floor a candidate must clear to be injected
     timeout_ms: number;
+    score: 'logit' | 'probability';  // what /rerank returns: bge = logits (sigmoid applied), qwen3 = probabilities
   };
   llamaSwap: {
     executablePath: string;  // used by ensureLlamaSwapReady to auto-start the proxy if absent
@@ -144,6 +145,7 @@ const DEFAULTS: NexusConfig = {
     model: 'bge-reranker-v2-m3',
     threshold: 0.2,
     timeout_ms: 10000,
+    score: 'logit',
   },
   llamaSwap: {
     executablePath: 'C:/Fran/tools/llama-swap/llama-swap.exe',
@@ -187,7 +189,14 @@ export function getNexusConfig(): NexusConfig {
     recall: { ...DEFAULTS.recall, ...loaded.recall },
     capture: { ...DEFAULTS.capture, ...loaded.capture },
     exclude: { ...DEFAULTS.exclude, ...loaded.exclude },
-    reranker: { ...DEFAULTS.reranker, ...loaded.reranker },
+    reranker: {
+      ...DEFAULTS.reranker,
+      // The default endpoint names the default model; a yaml that swaps the
+      // model without an endpoint must not keep calling the old one.
+      ...(loaded.reranker?.model && !loaded.reranker.endpoint
+        ? { endpoint: `${LLAMA_SWAP_BASE_URL}/upstream/${loaded.reranker.model}/rerank` } : {}),
+      ...loaded.reranker,
+    },
     llamaSwap: { ...DEFAULTS.llamaSwap, ...loaded.llamaSwap },
     daemon: { ...DEFAULTS.daemon, ...loaded.daemon },
   };

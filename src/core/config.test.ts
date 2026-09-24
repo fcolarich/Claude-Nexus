@@ -30,3 +30,18 @@ describe('getNexusConfig — reranker.enabled default (SC-6)', () => {
 		expect(getNexusConfig().reranker.enabled).toBe(false);
 	});
 });
+
+describe('getNexusConfig — reranker endpoint', () => {
+	beforeEach(() => {
+		vi.resetModules();
+	});
+
+	it('derives the endpoint from reranker.model when the yaml gives none', async () => {
+		vi.doMock('fs', () => ({
+			existsSync: vi.fn().mockReturnValue(true),
+			readFileSync: vi.fn().mockReturnValue('reranker:\n  model: qwen3-reranker-0.6b\n'),
+		}));
+		const { getNexusConfig } = await import('./config.js');
+		expect(getNexusConfig().reranker.endpoint).toMatch(/\/upstream\/qwen3-reranker-0\.6b\/rerank$/);
+	});
+});
