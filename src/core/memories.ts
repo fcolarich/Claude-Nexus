@@ -318,15 +318,20 @@ export function verifyMemory(db: Database.Database, id: string): boolean {
   return res.changes > 0;
 }
 
-/** Record whether a recalled memory helped — feeds the help-rate ranking term. */
+/**
+ * Record whether a recalled memory helped — feeds the help-rate ranking term.
+ * A helpful verdict also resets the decay clock: the memory was just shown to
+ * be correct and useful, which is what reconfirmation means.
+ */
 export function recordFeedback(db: Database.Database, id: string, helped: boolean): boolean {
   const res = db.prepare(`
     UPDATE memories
     SET use_count = use_count + 1,
-        help_count = help_count + ?,
+        help_count = help_count + @helped,
+        last_verified_at = CASE WHEN @helped = 1 THEN datetime('now') ELSE last_verified_at END,
         updated_at = datetime('now')
-    WHERE id = ?
-  `).run(helped ? 1 : 0, id);
+    WHERE id = @id
+  `).run({ helped: helped ? 1 : 0, id });
   return res.changes > 0;
 }
 
