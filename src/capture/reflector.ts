@@ -213,13 +213,23 @@ export async function reflect(
 
   // Pre-extraction compaction — feed the Haiku extractor compacted text when
   // available; fail-open to the raw condensed window text on any error.
+  //
+  // Only for windows that fit one chunk. VCC keeps the last ~120 blocks plus a
+  // recent tail and reduces everything earlier to regex sections, so on a big
+  // window it drops the front (27 of 85 user messages survived on an 11 MB
+  // session). On normal windows it keeps every message and adds the full tool
+  // commands the condenser truncates, which extracted as well or better in 7 of
+  // 10 A/B pairs.
   let extractionText = window.text;
-  const compacted = vcc.compactWindowLines(window.rawLines, { timeoutMs: 10_000 });
-  const source: 'vcc' | 'generic' = compacted.ok && !!compacted.text ? 'vcc' : 'generic';
-  if (compacted.ok && compacted.text) {
-    extractionText = compacted.text;
-  } else if (!compacted.ok) {
-    console.error('[claude-nexus] vcc pre-extraction compaction failed, using raw window text:', compacted.error);
+  let source: 'vcc' | 'generic' = 'generic';
+  if (window.chunks.length === 1) {
+    const compacted = vcc.compactWindowLines(window.rawLines, { timeoutMs: 10_000 });
+    if (compacted.ok && compacted.text) {
+      extractionText = compacted.text;
+      source = 'vcc';
+    } else if (!compacted.ok) {
+      console.error('[claude-nexus] vcc pre-extraction compaction failed, using raw window text:', compacted.error);
+    }
   }
 
   const gate1 = safeRedact(deps.redact ?? redactSecrets, extractionText, 'strict');

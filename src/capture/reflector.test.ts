@@ -394,6 +394,38 @@ describe('reflect', () => {
     db.close();
   });
 
+  // VCC keeps only the last ~120 blocks plus a recent tail, so on a window this
+  // big it silently drops the front — measured 27 of 85 user messages surviving
+  // on an 11 MB session. Chunking the condensed text loses nothing.
+  it('skips vcc and extracts every condensed chunk when the window needs more than one chunk', async () => {
+    const db = freshDb();
+    const filler = 'x'.repeat(2_000);
+    const big = [userMsg("FIRST-MESSAGE no, don't use global variables here")];
+    for (let i = 0; i < 40; i++) {
+      big.push(asstMsg([{ type: 'text', text: `turn ${i} ${filler}` }]));
+      big.push(userMsg(`follow-up ${i}`));
+    }
+    const p = makeTranscript(big);
+    const received: string[] = [];
+    let vccCalled = false;
+    const fakeVcc = {
+      compactWindowLines: () => { vccCalled = true; return { ok: true as const, text: 'compacted' }; },
+      compactFileInPlace: () => ({ ok: true as const, text: 'shrunk' }),
+    };
+
+    await reflect(db, { session_id: 's-big', transcript_path: p, project: 'proj' }, {
+      extract: async (text, ctx) => { received.push(`${ctx.source}:${text}`); return []; },
+      embed: async (t) => vecFromText(t),
+      vcc: fakeVcc,
+    });
+
+    expect(vccCalled).toBe(false);
+    expect(received.length).toBeGreaterThan(1);
+    expect(received.every((r) => r.startsWith('generic:'))).toBe(true);
+    expect(received[0]).toContain('FIRST-MESSAGE');
+    db.close();
+  });
+
   it('falls back to window.text when compactWindowLines fails', async () => {
     const db = freshDb();
     const p = makeTranscript(SIGNAL_TRANSCRIPT);
