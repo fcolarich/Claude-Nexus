@@ -76,7 +76,18 @@ const MIGRATIONS: Migration[] = [
   { version: 22, name: 'purge-superseded-vectors', up: migratePurgeSupersededVectors },
   { version: 23, name: 'session-reflect-lock', up: migrateSessionReflectLock },
   { version: 24, name: 'memories-trigram-fts', up: migrateMemoriesTrigramFts },
+  { version: 25, name: 'repair-projectless-project-scope', up: migrateRepairProjectlessScope },
 ];
+
+// ── Migration 25: project-scoped memories with no project ────────────
+// Distill merges of global memories stored the model's scope "project" with
+// project NULL, which no recall path can match. All 296 found descend from
+// global/shared sources, so they return to global.
+
+function migrateRepairProjectlessScope(db: Database.Database): void {
+  if (!db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='memories'`).get()) return;
+  db.exec(`UPDATE memories SET scope = 'global' WHERE scope = 'project' AND project IS NULL`);
+}
 
 // ── Migration 22: drop vectors of superseded memories ────────────────
 // KNN searches memories_vec and filters afterwards, so dead vectors crowd

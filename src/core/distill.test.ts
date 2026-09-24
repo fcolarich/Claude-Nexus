@@ -1015,3 +1015,18 @@ describe('resolveScope', () => {
     db.close();
   });
 });
+
+describe('distillMemories scope of the merged memory', () => {
+  it('keeps global scope when the model answers "project" for project-less sources', async () => {
+    const db = freshDb();
+    const g = { ...base, scope: 'global' as const, project: null };
+    insertMemory(db, { ...g, title: 'One', body: 'ALPHA first phrasing', confidence: 0.9 });
+    insertMemory(db, { ...g, title: 'Two', body: 'BETA second phrasing', confidence: 0.7 });
+
+    const r = await distillMemories(db, { project: 'global' }, fakeEmbed, fakeMerge, confirmedGuard);
+    expect(r.created).toBe(1);
+    const merged = db.prepare(`SELECT scope, project FROM memories WHERE superseded_by IS NULL`).get();
+    expect(merged).toEqual({ scope: 'global', project: null });
+    db.close();
+  });
+});

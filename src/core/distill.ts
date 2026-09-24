@@ -490,7 +490,11 @@ export async function distillMemories(
     consecutiveFailures = 0;
 
     const memory_type = MEMORY_TYPES.has(obj.memory_type as string) ? obj.memory_type as MemoryType : m.memory_type;
-    const scope = SCOPES.has(obj.scope as string) ? obj.scope as AtomScope : m.scope;
+    // A project scope without a project is invisible to every recall path —
+    // the model says "project" for global sources often enough that 296 such
+    // orphans had piled up (migration 25 repairs them).
+    const modelScope = SCOPES.has(obj.scope as string) ? obj.scope as AtomScope : m.scope;
+    const scope = modelScope === 'project' && !m.project ? m.scope : modelScope;
     const decay_class = DECAY_CLASSES.has(obj.decay_class as string) ? obj.decay_class as DecayClass : m.decay_class;
     const tags = Array.isArray(obj.tags)
       ? (obj.tags as unknown[]).filter(t => typeof t === 'string').map(t => (t as string).toLowerCase()).slice(0, 5)
