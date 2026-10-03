@@ -30,6 +30,10 @@ vi.mock('./search.js', async () => {
 // documented contract for disabled/unreachable. Tests that need real reranking
 // behavior inject their own `rerankFn` via recallByQuery's opts, which bypasses
 // this module mock entirely (`doRerank = opts.rerankFn ?? rerankDocuments`).
+// Pass-through reranker: keeps fusion/floor tests deterministic now that an
+// unavailable reranker yields no injection.
+const passRerank = async (_q: string, docs: string[]) => docs.map((_, index) => ({ index, score: 0.9 }));
+
 vi.mock('./reranker.js', () => ({ rerank: vi.fn().mockResolvedValue(null) }));
 
 // Wrap real encode in a vi.fn so we can override it in the fallback test.
@@ -184,7 +188,7 @@ describe('recallByQuery', () => {
     add(db, { title: 'Tabs rule', body: 'always use tabs for indentation', project: 'projA' });
     add(db, { title: 'Other proj', body: 'tabs but wrong project', project: 'projB' });
     add(db, { title: 'Global tabs', body: 'global tabs note', scope: 'global', project: null });
-    const r = await recallByQuery(db, { project: 'projA', query: 'tabs' });
+    const r = await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn: passRerank });
     const titles = r.items.map(i => i.memory.title);
     expect(titles).toContain('Tabs rule');
     expect(titles).toContain('Global tabs');
@@ -284,7 +288,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
       // isolation, independent of whatever local reranker daemon extraction_models.yaml
       // points at (reranker.enabled: true there) — that interaction is covered
       // separately by the two reranker-focused SC-5 tests below.
-      rerankFn: async () => null,
+      rerankFn: passRerank,
     });
 
     const titles = r.items.map(i => i.memory.title);
@@ -308,7 +312,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
       project: 'projA',
       query: 'betakeyword',
       minSimilarity: 0.5,
-      rerankFn: async () => null,  // isolate floor logic from the live reranker daemon
+      rerankFn: passRerank,  // isolate floor logic from the live reranker daemon
     });
 
     const titles = r.items.map(i => i.memory.title);
@@ -334,7 +338,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
       query: 'gammakeyword',
       excludeIds: [excluded.id],
       minSimilarity: 0.5,
-      rerankFn: async () => null,  // isolate excludeIds logic from the live reranker daemon
+      rerankFn: passRerank,  // isolate excludeIds logic from the live reranker daemon
     });
 
     const titles = r.items.map(i => i.memory.title);
@@ -374,7 +378,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
     db.close();
   });
 
-  it('reranker throw falls back to fused order without crashing', async () => {
+  it('reranker throw injects nothing without crashing', async () => {
     const db = freshDb();
     const m = add(db, { title: 'Some Memory', body: 'epsilonkeyword content here' });
     await embedMemory(db, m.id, async () => oneHot(0)); // sim=1.0
@@ -382,7 +386,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
 
     const throwingRerank = vi.fn(async () => { throw new Error('reranker service down'); });
 
-    // Must not throw — falls back to fused order
+    // Must not throw — no relevance verdict means no injection
     const r = await recallByQuery(db, {
       project: 'projA',
       query: 'epsilonkeyword',
@@ -390,7 +394,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
     });
 
     expect(throwingRerank).toHaveBeenCalledOnce();
-    expect(r.items.map(i => i.memory.title)).toContain('Some Memory');
+    expect(r.items).toEqual([]);
     db.close();
   });
 });
@@ -470,7 +474,7 @@ describe('recallByQuery raw query passthrough (D-014)', () => {
     vi.mocked(embeddings.generateEmbedding).mockClear();
     vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(null);
 
-    await recallByQuery(db, { project: 'projA', query, rerankFn: async () => null });
+    await recallByQuery(db, { project: 'projA', query, rerankFn: passRerank });
 
     expect(embeddings.generateEmbedding).toHaveBeenCalledWith(query);
     const calledWith = vi.mocked(embeddings.generateEmbedding).mock.calls.at(-1)?.[0] as string;
@@ -488,7 +492,7 @@ describe('recallByQuery raw query passthrough (D-014)', () => {
     const query = 'tabs';
     vi.mocked(searchModule.sanitizeFts5Query).mockClear();
 
-    await recallByQuery(db, { project: 'projA', query, rerankFn: async () => null });
+    await recallByQuery(db, { project: 'projA', query, rerankFn: passRerank });
 
     // recall.ts binds `@q` in `memories_fts MATCH @q` to sanitizeFts5Query(opts.query)
     // directly — asserting the raw arg it receives rules out any project/title
@@ -528,7 +532,7 @@ describe('recallByQuery reranking', () => {
     db.close();
   });
 
-  it('falls back to the cosine floor when reranking is unavailable', async () => {
+  it('applies the cosine floor before reranking', async () => {
     const db = freshDb();
     const close = add(db, { title: 'Close', body: 'close content' });
     const far = add(db, { title: 'Far', body: 'far content' });
@@ -536,7 +540,7 @@ describe('recallByQuery reranking', () => {
     await embedMemory(db, far.id, async () => oneHot(1)); // orthogonal -> cosine sim 0
     vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(oneHot(0));
 
-    const failingRerank = vi.fn(async () => null);
+    const failingRerank = vi.fn(passRerank);
     const r = await recallByQuery(db, {
       project: 'projA', query: 'close', rerankFn: failingRerank, minSimilarity: 0.5,
     });
@@ -553,7 +557,7 @@ describe('recallByQuery trigram fallback', () => {
     const db = freshDb();
     add(db, { title: 'Sanitizer', body: 'sanitizeFts5Query quotes every token before MATCH.' });
     add(db, { title: 'Other', body: 'nothing relevant in this one' });
-    const r = await recallByQuery(db, { project: 'projA', query: 'why does sanitizeFts5 misbehave today', rerankFn: async () => null });
+    const r = await recallByQuery(db, { project: 'projA', query: 'why does sanitizeFts5 misbehave today', rerankFn: passRerank });
     expect(r.items.map(i => i.memory.title)).toEqual(['Sanitizer']);
     db.close();
   });

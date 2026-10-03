@@ -389,7 +389,10 @@ export async function recallByQuery(
       // missing answer. Falling back to the fused order here is what made
       // the threshold decorative.
       if (rrResult) reranked = rrResult.map(r => ({ m: bounded[r.index].m, score: r.score }));
-    } catch { /* reranker unreachable — fall back to fused order */ }
+    } catch { /* reranker unreachable — handled below */ }
+    // Auto-injection fires on every prompt: with no relevance verdict, inject
+    // nothing rather than 5 RRF-ordered memories (explicit tools keep the fallback).
+    if (!reranked) return empty;
   }
 
   // Relevance decides who is in the running; quality (decayed confidence x

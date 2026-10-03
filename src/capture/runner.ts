@@ -101,7 +101,7 @@ export async function runFeedbackPass(
  * waits for a few turns' worth of material. SessionEnd and PreCompact force,
  * because for them there is no "next firing".
  */
-const RUNNER_MIN_NEW_LINES = 40;
+const RUNNER_MIN_NEW_LINES = 150;
 const FORCING_EVENTS = new Set(['SessionEnd', 'PreCompact']);
 
 async function main(): Promise<void> {
