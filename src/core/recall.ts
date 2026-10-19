@@ -404,7 +404,8 @@ export async function recallByQuery(
   const HEADER = '# Recalled Memory\n';
   const parts: string[] = [HEADER.trim()];
   for (const i of items) parts.push(renderFull(i.memory).trim());
-  const markdown = parts.join('\n\n');
+  // Named tag so the model can tell injected memory from the user's own words.
+  const markdown = items.length ? `<nexus-recalled-memory>\n${parts.join('\n\n')}\n</nexus-recalled-memory>` : parts.join('\n\n');
 
   recordRecallEvents(db, {
     sessionId: opts.sessionId ?? null,
