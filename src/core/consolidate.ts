@@ -42,11 +42,11 @@ export interface ConsolidateResult {
   pruned: number;     // rejected memories deleted
   demoted: number;    // low help-rate memories demoted
   reinforced: number; // high help-rate memories reinforced
-  retired: number;    // never-helped memories floored
-  deadRefs: number;   // memories whose referenced files are all gone, demoted
+  retired: number;
+  deadRefs: number;
   contradictionsFlagged: number;      // memory pairs confirmed as contradicting
   contradictionPairsChecked: number;  // candidate pairs sent to the LLM
-  contradictionsSuperseded: number;   // conflicts where the model named an outdated side
+  contradictionsSuperseded: number;
 }
 
 /**

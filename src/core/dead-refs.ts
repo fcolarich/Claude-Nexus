@@ -6,11 +6,13 @@
 import Database from 'better-sqlite3';
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { resolveGitProjectRoot } from './project-root.js';
 
 export const DEAD_REFS_FACTOR = 0.5;
 
 const EXT = /\.[A-Za-z0-9]{1,5}$/;
+const BUILD_DIRS = new Set(['dist', 'build', 'out', 'node_modules', 'bin', 'obj', 'Library', 'Temp']);
 const ABSOLUTE = /[A-Za-z]:[\\/][^\s`'"()<>\[\]{},;]+\.[A-Za-z0-9]{1,5}\b/g;
 
 function escapeRe(s: string): string {
@@ -20,7 +22,9 @@ function escapeRe(s: string): string {
 export function pathRefs(identifiers: string[], body: string): { relative: string[]; absolute: string[] } {
 	const absolute = Array.from(new Set(body.match(ABSOLUTE) ?? []));
 	const relative = identifiers.filter(t => {
-		if (!/[\/\\]/.test(t) || !EXT.test(t) || /[<>*:~]/.test(t) || t.startsWith('/')) return false;
+		if (!/[\/\\]/.test(t) || !EXT.test(t) || /[<>*:~\s]/.test(t) || t.startsWith('/')) return false;
+		// Build output is untracked by design, so git ls-files can never vouch for it.
+		if (BUILD_DIRS.has(t.split(/[\/\\]/)[0])) return false;
 		// A first segment with a dot is a host (example.com/x.html) or a dot-dir piece.
 		if (t.split(/[\/\\]/)[0].includes('.')) return false;
 		// The identifier regex truncates C:/a/b.ts and ~/.claude/x.json into a/b.ts and
@@ -30,8 +34,7 @@ export function pathRefs(identifiers: string[], body: string): { relative: strin
 	return { relative, absolute };
 }
 
-/** Tracked files of the project's repo, or null when the project has no resolvable repo. */
-function trackedFiles(db: Database.Database, project: string): string[] | null {
+function trackedFiles(db: Database.Database, project: string): { root: string; suffixes: Set<string> } | null {
 	const cwds = db.prepare(
 		`SELECT cwd FROM sessions WHERE project = ? AND cwd IS NOT NULL GROUP BY cwd ORDER BY MAX(last_active) DESC LIMIT 5`
 	).all(project) as { cwd: string }[];
@@ -42,7 +45,12 @@ function trackedFiles(db: Database.Database, project: string): string[] | null {
 			const out = execFileSync('git', ['-C', root, 'ls-files'], {
 				encoding: 'utf-8', timeout: 10000, windowsHide: true, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
 			});
-			return out.split('\n').filter(Boolean);
+			const suffixes = new Set<string>();
+			for (const f of out.split('\n')) {
+				const parts = f.split('/');
+				for (let i = 0; i < parts.length; i++) suffixes.add(parts.slice(i).join('/'));
+			}
+			return { root, suffixes };
 		} catch { /* not a git repo; try the next cwd */ }
 	}
 	return null;
@@ -53,13 +61,14 @@ function trackedFiles(db: Database.Database, project: string): string[] | null {
  * to whatever subproject they were written in, not always the repo root.
  */
 export function makeRefExists(db: Database.Database): (project: string, ref: string) => boolean | null {
-	const cache = new Map<string, string[] | null>();
+	const cache = new Map<string, { root: string; suffixes: Set<string> } | null>();
 	return (project, ref) => {
 		if (!cache.has(project)) cache.set(project, trackedFiles(db, project));
-		const files = cache.get(project);
-		if (!files) return null;
+		const repo = cache.get(project);
+		if (!repo) return null;
 		const r = ref.replace(/\\/g, '/');
-		return files.some(f => f === r || f.endsWith('/' + r));
+		// Untracked-but-present files (generated, ignored) are alive too.
+		return repo.suffixes.has(r) || existsSync(join(repo.root, r));
 	};
 }
 

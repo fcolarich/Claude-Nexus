@@ -6,6 +6,7 @@
  * the caller falls back to touch-only, so the match is never lost.
  */
 import Database from 'better-sqlite3';
+import { getNexusConfig } from '../core/config.js';
 import { insertMemory, embedMemory } from '../core/memories.js';
 import { extractIdentifiers, unionIdentifiers } from '../core/identifiers.js';
 import { mergePrompt, firstJsonObject, hasEscapeDamage, loadStoredVector, MERGE_COVERAGE_FLOOR } from '../core/distill.js';
@@ -41,6 +42,15 @@ export async function expandMemory(
 	callFn: (system: string, user: string) => Promise<string>,
 	sessionId: string | null
 ): Promise<string | null> {
+	// A pending-grade candidate must not ride into an approved row, and a retired match
+	// must not be reborn at full confidence with a clean ledger.
+	if (cand.confidence < getNexusConfig().capture.auto_approve_confidence) return null;
+	const retired = db.prepare(`
+		SELECT 1 FROM diagnostics WHERE type = 'stale' AND json_valid(details)
+			AND json_extract(details, '$.reason') IN ('never_helped', 'dead_refs') AND json_extract(details, '$.memory_id') = ?
+	`).get(match.id);
+	if (retired) return null;
+
 	const known = new Set([...match.identifiers, ...strictIdentifiers(`${match.title}\n${match.body}`)]);
 	const fresh = strictIdentifiers(`${cand.title}\n${cand.body}`).filter(t => !known.has(t));
 	if (fresh.length === 0) return null;

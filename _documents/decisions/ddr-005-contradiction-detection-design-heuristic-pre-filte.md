@@ -3,7 +3,7 @@ id: DDR-005
 title: Contradiction-detection design: heuristic pre-filter + bounded Haiku confirmation, surfacing-only, bidirectional links
 type: ddr
 date: 2026-07-22
-status: accepted
+status: superseded
 supersedes: null
 tags: ["memory-governance", "contradiction-detection", "consolidate", "surfacing-only", "memory_links", "diagnostics"]
 ---

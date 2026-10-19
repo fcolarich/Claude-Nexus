@@ -1105,4 +1105,19 @@ describe('reflect', () => {
       db.close();
     });
   });
+
+  it('expands a near-duplicate that carries a new identifier into its match', async () => {
+    const db = freshDb();
+    const p = makeTranscript(SIGNAL_TRANSCRIPT);
+    const base = { ...candA, confidence: 0.95 };
+    const newer = { ...base, body: base.body + ' Wire it in src/di/container.ts.' };
+    const merge = async () => JSON.stringify({ title: base.title, body: newer.body });
+    await reflect(db, { session_id: 'e1', transcript_path: p, project: 'proj' }, { extract: async () => [base], embed: async () => FIXED_VEC, merge });
+    const r = await reflect(db, { session_id: 'e2', transcript_path: p, project: 'proj' }, { extract: async () => [newer], embed: async () => FIXED_VEC, merge });
+    expect(r.expanded).toBe(1);
+    expect(r.merged).toBe(0);
+    const live = db.prepare(`SELECT body FROM memories WHERE superseded_by IS NULL`).all() as { body: string }[];
+    expect(live.map(m => m.body)).toEqual([newer.body]);
+    db.close();
+  });
 });

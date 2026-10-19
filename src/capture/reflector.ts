@@ -83,7 +83,7 @@ export interface ReflectResult {
   inserted: number;
   merged: number;
   upgraded: number;
-  expanded?: number;                 // near-duplicates merged into their match (capture-time expansion)
+  expanded?: number;
   touchedIds: string[]; // every memory id inserted/reconfirmed/superseded this run — for scoped export
   skipped: boolean;     // Observer gate skipped the LLM call
   deferred?: boolean;                // too few new lines yet — cursor held, retried next firing

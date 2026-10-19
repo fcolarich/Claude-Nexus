@@ -98,13 +98,15 @@ export const NEVER_HELPED_MIN_JUDGED = 3;
 /**
  * Floors memories that were judged at least NEVER_HELPED_MIN_JUDGED times and never
  * helped. At the floor a memory is effectively retired (below recall.min_confidence and
- * ranked last on the prompt path); nexus_verify restores it. The judged count is stored
+ * ranked last on the prompt path); each nexus_verify adds 0.1 back. Only verdicts
+ * recorded after the memory was created count: distill repoints its sources' events
+ * onto the merged row, and a rewrite deserves a fresh trial. The judged count is stored
  * so a restored memory is only re-floored after new not-helped verdicts arrive.
  */
 export function retireNeverHelped(db: Database.Database): number {
 	const rows = db.prepare(`
 		SELECT m.id, m.title, m.confidence, COUNT(e.helped) AS judged
-		FROM memories m JOIN recall_events e ON e.memory_id = m.id
+		FROM memories m JOIN recall_events e ON e.memory_id = m.id AND julianday(e.ts) >= julianday(m.created_at)
 		WHERE m.review_status = 'approved' AND m.superseded_by IS NULL AND m.confidence > ?
 		GROUP BY m.id
 		HAVING COUNT(e.helped) >= ? AND SUM(e.helped = 1) = 0
@@ -335,8 +337,10 @@ async function resolveContradiction(db: Database.Database, c: ContradictionCandi
 	const [loser, winner] = verdict === '1' ? [c.source_id, c.target_id] : [c.target_id, c.source_id];
 	return db.transaction(() => {
 		const changed = db.prepare(
-			`UPDATE memories SET superseded_by = ?, updated_at = datetime('now') WHERE id = ? AND superseded_by IS NULL`
-		).run(winner, loser).changes;
+			`UPDATE memories SET superseded_by = @winner, updated_at = datetime('now')
+			 WHERE id = @loser AND superseded_by IS NULL
+				AND (SELECT superseded_by FROM memories WHERE id = @winner) IS NULL`
+		).run({ winner, loser }).changes;
 		if (changed > 0) {
 			db.prepare(`INSERT OR IGNORE INTO memory_links (source_id, target_id, link_type, confidence) VALUES (?, ?, 'supersedes', 1.0)`)
 				.run(winner, loser);

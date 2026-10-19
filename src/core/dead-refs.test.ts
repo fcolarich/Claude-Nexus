@@ -55,3 +55,31 @@ describe('retireDeadRefs', () => {
 		db.close();
 	});
 });
+
+describe('makeRefExists', () => {
+	it('matches tracked files by path suffix and untracked files on disk; null without a repo', async () => {
+		const { execFileSync } = await import('node:child_process');
+		const { makeRefExists } = await import('./dead-refs.js');
+		const root = mkdtempSync(join(tmpdir(), 'deadrefs-git-'));
+		mkdirSync(join(root, 'sub', 'src'), { recursive: true });
+		writeFileSync(join(root, 'sub', 'src', 'a.ts'), '');
+		writeFileSync(join(root, 'generated.json'), '');
+		execFileSync('git', ['init', '-q', root]);
+		execFileSync('git', ['-C', root, 'add', 'sub/src/a.ts']);
+		const db = openDatabase(':memory:');
+		initializeSchema(db);
+		db.prepare(`INSERT INTO sessions (session_id, project, cwd, last_active, jsonl_path) VALUES ('s', 'proj', ?, datetime('now'), 'x.jsonl')`).run(root);
+		const exists = makeRefExists(db);
+		expect(exists('proj', 'src/a.ts')).toBe(true);
+		expect(exists('proj', 'src\\a.ts')).toBe(true);
+		expect(exists('proj', 'generated.json')).toBe(true);
+		expect(exists('proj', 'src/gone.ts')).toBe(false);
+		expect(exists('other', 'src/a.ts')).toBeNull();
+		db.close();
+	});
+
+	it('pathRefs ignores spans with spaces and build output', () => {
+		const body = 'Run `node dist/capture/x.js` then check `dist/capture/x.js`.';
+		expect(pathRefs(['node dist/capture/x.js', 'dist/capture/x.js'], body).relative).toEqual([]);
+	});
+});

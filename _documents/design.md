@@ -9,7 +9,7 @@
 | [DDR-002](decisions/ddr-002-capture-pipeline-design-observer-gate-per-session.md) | Capture pipeline design: Observer gate + per-session cursor for cheap idempotency | 2025-01-01 | accepted |
 | [DDR-003](decisions/ddr-003-recall-ranking-effective-confidence-help-rate-with.md) | Recall ranking: effective confidence × help-rate with load_at_init bypass | 2025-01-01 | accepted |
 | [DDR-004](decisions/ddr-004-capture-quality-thresholds-observer-gate-signals-c.md) | Capture quality thresholds: observer gate signals, cosine dedup, and approval gate | 2025-01-01 | accepted |
-| [DDR-005](decisions/ddr-005-contradiction-detection-design-heuristic-pre-filte.md) | Contradiction-detection design: heuristic pre-filter + bounded Haiku confirmation, surfacing-only, bidirectional links | 2026-07-22 | accepted |
+| [DDR-005](decisions/ddr-005-contradiction-detection-design-heuristic-pre-filte.md) | Contradiction-detection design: heuristic pre-filter + bounded Haiku confirmation, surfacing-only, bidirectional links | 2026-07-22 | superseded |
 | [DDR-006](decisions/ddr-006-automatic-memory-usefulness-feedback-via-retrospec.md) | Automatic memory-usefulness feedback via retrospective capture-runner pass | 2026-07-22 | accepted |
 | [DDR-007](decisions/ddr-20260731141054-ff-diff-before-write-memory-export-to-avoid-churn.md) | Diff-before-write memory export to avoid churn | 2026-07-31 | accepted |
 | [DDR-008](decisions/ddr-20260820230103-b4-phase-3-retrieval-fork-closed-memory-stays-the-sol.md) | Phase 3 retrieval fork closed: memory stays the sole retrieval unit | 2026-08-20 | accepted |
