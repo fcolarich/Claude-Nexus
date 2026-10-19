@@ -82,5 +82,40 @@
         "hits_at_10": 76
       }
     }
+  },
+  "v2-mxbai-baseline": {
+    "db": "C:/Users/Fran/AppData/Local/Temp/nexus-eval-base.db",
+    "ran_at": "2026-10-19T21:59:38.040Z",
+    "queries": 84,
+    "conditions": {
+      "embedding": {
+        "recall_at_5": 0.2634730538922156,
+        "recall_at_10": 0.36926147704590817,
+        "mrr": 0.6503590325018896,
+        "hits_at_5": 132,
+        "hits_at_10": 185
+      },
+      "fts": {
+        "recall_at_5": 0.19760479041916168,
+        "recall_at_10": 0.2994011976047904,
+        "mrr": 0.44918272864701436,
+        "hits_at_5": 99,
+        "hits_at_10": 150
+      },
+      "tri": {
+        "recall_at_5": 0,
+        "recall_at_10": 0,
+        "mrr": 0,
+        "hits_at_5": 0,
+        "hits_at_10": 0
+      },
+      "both": {
+        "recall_at_5": 0.2714570858283433,
+        "recall_at_10": 0.3912175648702595,
+        "mrr": 0.5734930083144368,
+        "hits_at_5": 136,
+        "hits_at_10": 196
+      }
+    }
   }
 }
