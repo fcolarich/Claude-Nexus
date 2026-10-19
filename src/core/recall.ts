@@ -213,6 +213,8 @@ export async function recallByQuery(
   opts: {
     project?: string | null; query: string; limit?: number; minSimilarity?: number;
     excludeIds?: string[]; rerankFn?: typeof rerankDocuments; sessionId?: string | null;
+    // Eval hook (scripts/retrieval-eval.mjs): replaces how the FTS, vector and trigram lists are fused.
+    fuseFn?: (lists: { fts: number[]; vec: number[]; tri: number[] }) => Array<{ id: number; score: number }>;
   }
 ): Promise<RecallResult> {
   const empty: RecallResult = { items: [], markdown: '', tokenEstimate: 0, total: 0 };
@@ -304,7 +306,9 @@ export async function recallByQuery(
   }
 
   // ── RRF fusion (FTS5 list first, vector list second, trigram last) ─────────
-  const fused = rrfFuse(triRowids.length ? [ftsRowids, vecRowids, triRowids] : [ftsRowids, vecRowids]);
+  const fused = opts.fuseFn
+    ? opts.fuseFn({ fts: ftsRowids, vec: vecRowids, tri: triRowids })
+    : rrfFuse(triRowids.length ? [ftsRowids, vecRowids, triRowids] : [ftsRowids, vecRowids]);
 
   // ── Hydrate, drop excludeIds, apply floor ────────────────────────────────────
   // minSimilarity floor applies only to vector-originated candidates; FTS5-matched

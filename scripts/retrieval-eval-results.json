@@ -1,0 +1,256 @@
+{
+  "ran_at": "2026-10-19T22:21:19.261Z",
+  "db": "C:/Users/Fran/AppData/Local/Temp/nexus-retr.db",
+  "variants": {
+    "current": {
+      "all": {
+        "queries": 104,
+        "pool_recall": 0.579,
+        "top3_recall": 0.124,
+        "hit_top3": 0.433,
+        "mrr": 0.417,
+        "avg_pool": 13.3,
+        "avg_injected": 0.91,
+        "precision": 0.716,
+        "empty_final": 0.5,
+        "rerank_keeps_gold": 0.446
+      },
+      "prompt": {
+        "queries": 70,
+        "pool_recall": 0.532,
+        "top3_recall": 0.082,
+        "hit_top3": 0.329,
+        "mrr": 0.305,
+        "avg_pool": 15,
+        "avg_injected": 0.76,
+        "precision": 0.66,
+        "empty_final": 0.586,
+        "rerank_keeps_gold": 0.343
+      },
+      "identifier": {
+        "queries": 14,
+        "pool_recall": 0.581,
+        "top3_recall": 0.27,
+        "hit_top3": 0.857,
+        "mrr": 0.857,
+        "avg_pool": 13.2,
+        "avg_injected": 2,
+        "precision": 0.714,
+        "empty_final": 0.071,
+        "rerank_keeps_gold": 0.857
+      },
+      "identifier-partial": {
+        "queries": 20,
+        "pool_recall": 1,
+        "top3_recall": 0.271,
+        "hit_top3": 0.5,
+        "mrr": 0.5,
+        "avg_pool": 7.4,
+        "avg_injected": 0.7,
+        "precision": 0.929,
+        "empty_final": 0.5,
+        "rerank_keeps_gold": 0.5
+      }
+    },
+    "thr-0.15": {
+      "all": {
+        "queries": 104,
+        "pool_recall": 0.579,
+        "top3_recall": 0.135,
+        "hit_top3": 0.462,
+        "mrr": 0.442,
+        "avg_pool": 13.3,
+        "avg_injected": 1.05,
+        "precision": 0.679,
+        "empty_final": 0.462,
+        "rerank_keeps_gold": 0.475
+      },
+      "prompt": {
+        "queries": 70,
+        "pool_recall": 0.532,
+        "top3_recall": 0.087,
+        "hit_top3": 0.343,
+        "mrr": 0.321,
+        "avg_pool": 15,
+        "avg_injected": 0.87,
+        "precision": 0.607,
+        "empty_final": 0.557,
+        "rerank_keeps_gold": 0.358
+      },
+      "identifier": {
+        "queries": 14,
+        "pool_recall": 0.581,
+        "top3_recall": 0.284,
+        "hit_top3": 0.929,
+        "mrr": 0.929,
+        "avg_pool": 13.2,
+        "avg_injected": 2.14,
+        "precision": 0.7,
+        "empty_final": 0,
+        "rerank_keeps_gold": 0.929
+      },
+      "identifier-partial": {
+        "queries": 20,
+        "pool_recall": 1,
+        "top3_recall": 0.333,
+        "hit_top3": 0.55,
+        "mrr": 0.525,
+        "avg_pool": 7.4,
+        "avg_injected": 0.9,
+        "precision": 0.889,
+        "empty_final": 0.45,
+        "rerank_keeps_gold": 0.55
+      }
+    },
+    "thr-0.10": {
+      "all": {
+        "queries": 104,
+        "pool_recall": 0.579,
+        "top3_recall": 0.162,
+        "hit_top3": 0.548,
+        "mrr": 0.514,
+        "avg_pool": 13.3,
+        "avg_injected": 1.26,
+        "precision": 0.679,
+        "empty_final": 0.375,
+        "rerank_keeps_gold": 0.564
+      },
+      "prompt": {
+        "queries": 70,
+        "pool_recall": 0.532,
+        "top3_recall": 0.105,
+        "hit_top3": 0.443,
+        "mrr": 0.407,
+        "avg_pool": 15,
+        "avg_injected": 1.06,
+        "precision": 0.608,
+        "empty_final": 0.457,
+        "rerank_keeps_gold": 0.463
+      },
+      "identifier": {
+        "queries": 14,
+        "pool_recall": 0.581,
+        "top3_recall": 0.297,
+        "hit_top3": 0.929,
+        "mrr": 0.929,
+        "avg_pool": 13.2,
+        "avg_injected": 2.21,
+        "precision": 0.71,
+        "empty_final": 0,
+        "rerank_keeps_gold": 0.929
+      },
+      "identifier-partial": {
+        "queries": 20,
+        "pool_recall": 1,
+        "top3_recall": 0.458,
+        "hit_top3": 0.65,
+        "mrr": 0.6,
+        "avg_pool": 7.4,
+        "avg_injected": 1.3,
+        "precision": 0.846,
+        "empty_final": 0.35,
+        "rerank_keeps_gold": 0.65
+      }
+    },
+    "thr-0.05": {
+      "all": {
+        "queries": 104,
+        "pool_recall": 0.579,
+        "top3_recall": 0.202,
+        "hit_top3": 0.644,
+        "mrr": 0.588,
+        "avg_pool": 13.3,
+        "avg_injected": 1.61,
+        "precision": 0.665,
+        "empty_final": 0.25,
+        "rerank_keeps_gold": 0.663
+      },
+      "prompt": {
+        "queries": 70,
+        "pool_recall": 0.532,
+        "top3_recall": 0.148,
+        "hit_top3": 0.571,
+        "mrr": 0.502,
+        "avg_pool": 15,
+        "avg_injected": 1.5,
+        "precision": 0.6,
+        "empty_final": 0.286,
+        "rerank_keeps_gold": 0.597
+      },
+      "identifier": {
+        "queries": 14,
+        "pool_recall": 0.581,
+        "top3_recall": 0.311,
+        "hit_top3": 0.929,
+        "mrr": 0.929,
+        "avg_pool": 13.2,
+        "avg_injected": 2.36,
+        "precision": 0.697,
+        "empty_final": 0,
+        "rerank_keeps_gold": 0.929
+      },
+      "identifier-partial": {
+        "queries": 20,
+        "pool_recall": 1,
+        "top3_recall": 0.521,
+        "hit_top3": 0.7,
+        "mrr": 0.65,
+        "avg_pool": 7.4,
+        "avg_injected": 1.45,
+        "precision": 0.862,
+        "empty_final": 0.3,
+        "rerank_keeps_gold": 0.7
+      }
+    },
+    "thr-0.00": {
+      "all": {
+        "queries": 104,
+        "pool_recall": 0.579,
+        "top3_recall": 0.291,
+        "hit_top3": 0.846,
+        "mrr": 0.731,
+        "avg_pool": 13.3,
+        "avg_injected": 3,
+        "precision": 0.513,
+        "empty_final": 0,
+        "rerank_keeps_gold": 0.871
+      },
+      "prompt": {
+        "queries": 70,
+        "pool_recall": 0.532,
+        "top3_recall": 0.22,
+        "hit_top3": 0.786,
+        "mrr": 0.643,
+        "avg_pool": 15,
+        "avg_injected": 3,
+        "precision": 0.448,
+        "empty_final": 0,
+        "rerank_keeps_gold": 0.821
+      },
+      "identifier": {
+        "queries": 14,
+        "pool_recall": 0.581,
+        "top3_recall": 0.311,
+        "hit_top3": 0.929,
+        "mrr": 0.929,
+        "avg_pool": 13.2,
+        "avg_injected": 3,
+        "precision": 0.548,
+        "empty_final": 0,
+        "rerank_keeps_gold": 0.929
+      },
+      "identifier-partial": {
+        "queries": 20,
+        "pool_recall": 1,
+        "top3_recall": 0.896,
+        "hit_top3": 1,
+        "mrr": 0.9,
+        "avg_pool": 7.4,
+        "avg_injected": 3,
+        "precision": 0.717,
+        "empty_final": 0,
+        "rerank_keeps_gold": 1
+      }
+    }
+  }
+}
