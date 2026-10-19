@@ -31,7 +31,13 @@ export function formatCaptureStatus(stats: ReturnType<typeof getStats>): string 
 export function formatRecallLedger(l: RecallLedgerStats): string {
   const hitRate = l.judged > 0 ? `${Math.round((l.helped / l.judged) * 100)}%` : 'n/a';
   const judgedPct = l.injections30d > 0 ? `${Math.round((l.judged / l.injections30d) * 100)}%` : 'n/a';
-  return `**Recall:** ${l.injections7d} injections (7d), ${l.injections30d} (30d) across ${l.distinctMemories30d} memories — judged ${judgedPct}, helped ${hitRate}`;
+  const ranks = l.byRank.filter(r => r.judged > 0)
+    .map(r => `#${r.rank + 1} ${Math.round((r.helped / r.judged) * 100)}% (${r.judged})`).join(', ');
+  const rankLine = ranks ? `
+**Helped by rank (30d, judged):** ${ranks}` : '';
+  const pendingLine = l.pendingOldestDays !== null ? `
+**Pending review:** oldest ${l.pendingOldestDays}d` : '';
+  return `**Recall:** ${l.injections7d} injections (7d), ${l.injections30d} (30d) across ${l.distinctMemories30d} memories — judged ${judgedPct}, helped ${hitRate}${rankLine}${pendingLine}`;
 }
 
 export function formatSearchResults(atomResults: AtomResult[], memResults: MemoryResult[]): string {

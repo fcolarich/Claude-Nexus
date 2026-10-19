@@ -101,10 +101,12 @@ export interface RecallLedgerStats {
   judged: number;
   helped: number;
   distinctMemories30d: number;
+  byRank: { rank: number; judged: number; helped: number }[]; // prompt source, last 30d
+  pendingOldestDays: number | null; // oldest never-reviewed memory
 }
 
 export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {
-  const zero: RecallLedgerStats = { injections7d: 0, injections30d: 0, judged: 0, helped: 0, distinctMemories30d: 0 };
+  const zero: RecallLedgerStats = { injections7d: 0, injections30d: 0, judged: 0, helped: 0, distinctMemories30d: 0, byRank: [], pendingOldestDays: null };
   try {
     const row = db.prepare(`
       SELECT
@@ -115,7 +117,17 @@ export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {
         COUNT(DISTINCT CASE WHEN ts >= datetime('now','-30 days') THEN memory_id END) AS d30
       FROM recall_events
     `).get() as { i7: number | null; i30: number | null; judged: number | null; helped: number | null; d30: number | null };
+    const byRank = db.prepare(`
+      SELECT rank, COUNT(helped) AS judged, SUM(helped = 1) AS helped FROM recall_events
+      WHERE source = 'prompt' AND ts >= datetime('now','-30 days') AND rank < 5
+      GROUP BY rank ORDER BY rank
+    `).all() as { rank: number; judged: number; helped: number | null }[];
+    const pending = db.prepare(
+      `SELECT CAST(julianday('now') - julianday(MIN(created_at)) AS INTEGER) AS d FROM memories WHERE review_status = 'pending'`
+    ).get() as { d: number | null };
     return {
+      byRank: byRank.map(r => ({ rank: r.rank, judged: r.judged, helped: r.helped ?? 0 })),
+      pendingOldestDays: pending?.d ?? null,
       injections7d: row?.i7 ?? 0,
       injections30d: row?.i30 ?? 0,
       judged: row?.judged ?? 0,
