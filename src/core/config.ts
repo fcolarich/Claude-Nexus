@@ -146,7 +146,7 @@ const DEFAULTS: NexusConfig = {
     enabled: true,
     endpoint: `${LLAMA_SWAP_BASE_URL}/upstream/bge-reranker-v2-m3/rerank`,
     model: 'bge-reranker-v2-m3',
-    threshold: 0.2,
+    threshold: 0.05,
     timeout_ms: 10000,
     score: 'logit',
   },

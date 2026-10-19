@@ -54,7 +54,7 @@ reranker:
   # No `endpoint:` here on purpose — falls through to config.ts's DEFAULTS,
   # which derive it from LLAMA_SWAP_BASE_URL + this model id.
   model: bge-reranker-v2-m3
-  threshold: 0.2          # cross-encoder score floor (nexus atoms/memories convention)
+  threshold: 0.05         # cross-encoder score floor; 0.2 left half of all prompts empty (retrieval-eval 2026-10-20: hit-in-top-3 0.43 -> 0.64, precision 0.72 -> 0.67)
   timeout_ms: 10000
 
 # Capture exclusion — sessions whose ORIGIN disqualifies them from writing
