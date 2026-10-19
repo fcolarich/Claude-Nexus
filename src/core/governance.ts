@@ -3,7 +3,7 @@
  *
  * governByHelpRate and retireNeverHelped are pure SQL, phase 4 of consolidateMemories().
  * Contradiction detection (phase 5) flags conflicts; a second model call decides
- * whether one side is outdated and supersedes it (DDR-20261019 supersedes DDR-005).
+ * whether one side is outdated and supersedes it (DDR-20261019225703-8b supersedes DDR-005).
  */
 
 import Database from 'better-sqlite3';

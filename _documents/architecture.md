@@ -41,3 +41,4 @@
 | [ADR-034](decisions/adr-20260922184338-66-mcp-server-converted-to-thin-stdio-proxy-over-a-sh.md) | MCP server converted to thin stdio proxy over a shared background daemon | 2026-09-22 | accepted |
 | [ADR-035](decisions/adr-20260924203653-63-rerank-with-uber-dbs-shared-bge-reranker-v2-m3-ins.md) | Rerank with uber-db's shared bge-reranker-v2-m3 instead of the jina Python server | 2026-09-24 | accepted |
 | [ADR-036](decisions/adr-20260924211643-ba-trigram-fts-fallback-for-partial-identifiers-and-5.md) | Trigram FTS fallback for partial identifiers and 5x title weight in memories_fts ranking | 2026-09-24 | accepted |
+| [ADR-037](decisions/adr-20261019225703-02-capture-time-expansion-and-session-attributed-tool.md) | Capture-time expansion and session-attributed tool recalls | 2026-10-19 | accepted |
