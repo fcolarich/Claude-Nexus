@@ -42,6 +42,7 @@ import type { SessionSearchResult } from './core/search.js';
 import { recallMemories, recallByQuery } from './core/recall.js';
 import { verifyMemory, recordFeedback, insertMemory, embedMemory, rememberBatch, getMemory } from './core/memories.js';
 import { consolidateMemories } from './core/consolidate.js';
+import { consolidateDue, markConsolidate, DEFAULT_CONSOLIDATE_STATE } from './core/schedule.js';
 import { confirmMemoryDuplicate } from './core/memory-dedup-confirm.js';
 import { callModel } from './core/llm.js';
 import { formatCaptureStatus, formatRecallLedger } from './mcp/format.js';
@@ -262,6 +263,8 @@ export interface DaemonDeps {
   db?: Database.Database;
   consolidateMemoriesFn?: typeof consolidateMemories;
   distillMemoriesFn?: typeof distillMemories;
+  // Off unless set: an injected test DB must never trigger real model calls.
+  schedule?: { statePath: string; everyHours: number; checkMs?: number; firstCheckMs?: number };
 }
 
 export interface DaemonHandle {
@@ -299,6 +302,8 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
 
   const consolidateMemoriesFn = deps?.consolidateMemoriesFn ?? consolidateMemories;
   const distillMemoriesFn = deps?.distillMemoriesFn ?? distillMemories;
+  const schedule = deps?.db ? deps.schedule
+    : deps?.schedule ?? { statePath: DEFAULT_CONSOLIDATE_STATE, everyHours: getNexusConfig().daemon.consolidate_every_hours };
 
   const token = ensureToken(nexusDir());
   const startedAt = Date.now();
@@ -610,6 +615,7 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
   }
 
   async function handleConsolidate(_req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (schedule) markConsolidate(schedule.statePath, { startedAt: new Date().toISOString(), trigger: 'manual' });
     const r = await serialize(() => consolidateChain, (p) => { consolidateChain = p; }, () =>
       consolidateMemoriesFn(db, undefined, undefined, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel))
     );
@@ -825,12 +831,36 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
     dbPath: getDbPathForHealth(),
   });
 
+  // Stamped before the run, so a crash mid-consolidate waits a full interval rather
+  // than retrying on every check. Cross-process overlap with the web server or a
+  // degraded MCP consolidate is accepted; SQLite's busy_timeout serializes writes.
+  const scheduledConsolidate = async () => {
+    if (!schedule || !consolidateDue(schedule.statePath, schedule.everyHours)) return;
+    const startedAt = new Date().toISOString();
+    markConsolidate(schedule.statePath, { startedAt, trigger: 'schedule' });
+    try {
+      const result = await serialize(() => consolidateChain, (p) => { consolidateChain = p; }, () =>
+        consolidateMemoriesFn(db, undefined, undefined, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel))
+      );
+      markConsolidate(schedule.statePath, { startedAt, trigger: 'schedule', result });
+      console.error(`[daemon-server] scheduled consolidate: ${JSON.stringify(result)}`);
+    } catch (err) {
+      console.error('[daemon-server] scheduled consolidate failed:', err);
+    }
+  };
+  const timers = schedule ? [
+    setTimeout(() => { void scheduledConsolidate(); }, schedule.firstCheckMs ?? 600_000),
+    setInterval(() => { void scheduledConsolidate(); }, schedule.checkMs ?? 3_600_000),
+  ] : [];
+  for (const t of timers) t.unref?.();
+
   let stopPromise: Promise<void> | undefined;
 
   async function gracefulStop(): Promise<void> {
     if (stopPromise) return stopPromise;
 
     stopPromise = (async () => {
+      for (const t of timers) clearTimeout(t);
       await new Promise<void>((resolve) => server.close(() => resolve()));
       for (const socket of sockets) socket.destroy();
       // Drain any in-flight consolidate/distill before closing the DB.

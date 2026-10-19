@@ -84,6 +84,7 @@ export interface NexusConfig {
     startup_timeout_ms: number;
     poll_interval_ms: number;
     busy_timeout_ms: number;
+    consolidate_every_hours: number; // 0 disables the scheduled consolidate
   };
 }
 
@@ -161,6 +162,7 @@ const DEFAULTS: NexusConfig = {
     startup_timeout_ms: 10_000,
     poll_interval_ms: 200,
     busy_timeout_ms: 5_000,
+    consolidate_every_hours: 24,
   },
 };
 
