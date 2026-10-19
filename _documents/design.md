@@ -14,3 +14,4 @@
 | [DDR-007](decisions/ddr-20260731141054-ff-diff-before-write-memory-export-to-avoid-churn.md) | Diff-before-write memory export to avoid churn | 2026-07-31 | accepted |
 | [DDR-008](decisions/ddr-20260820230103-b4-phase-3-retrieval-fork-closed-memory-stays-the-sol.md) | Phase 3 retrieval fork closed: memory stays the sole retrieval unit | 2026-08-20 | accepted |
 | [DDR-009](decisions/ddr-20260824092725-9e-contextual-retrieval-composition-buildembedinput-a.md) | Contextual retrieval composition: buildEmbedInput as the single composition point, project/type/decay header template, separate header/body truncation budgets | 2026-08-24 | accepted |
+| [DDR-010](decisions/ddr-20261019222145-9f-prompt-recall-injects-at-most-3-memories-mcp-bulk.md) | Prompt recall injects at most 3 memories; mcp bulk recalls are not ledgered | 2026-10-19 | accepted |
