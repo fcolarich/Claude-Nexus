@@ -17,7 +17,7 @@ import type { AtomScope, MemoryType } from './types.js';
 import { getNexusConfig } from './config.js';
 import { generateEmbedding } from './embeddings.js';
 import { embedUnindexedMemories, findSimilarMemory, normalize } from './memories.js';
-import { governByHelpRate, detectContradictions, type HaikuFn } from './governance.js';
+import { governByHelpRate, retireNeverHelped, detectContradictions, type HaikuFn } from './governance.js';
 import { callModel } from './llm.js';
 import { confirmMemoryDuplicate, type MemoryDuplicateVerdict } from './memory-dedup-confirm.js';
 
@@ -41,8 +41,10 @@ export interface ConsolidateResult {
   pruned: number;     // rejected memories deleted
   demoted: number;    // low help-rate memories demoted
   reinforced: number; // high help-rate memories reinforced
+  retired: number;    // never-helped memories floored
   contradictionsFlagged: number;      // memory pairs confirmed as contradicting
   contradictionPairsChecked: number;  // candidate pairs sent to the LLM
+  contradictionsSuperseded: number;   // conflicts where the model named an outdated side
 }
 
 /**
@@ -182,9 +184,10 @@ export async function consolidateMemories(
 
   // 4. Govern by help-rate: demote low performers, reinforce high performers.
   const { demoted, reinforced } = governByHelpRate(db);
+  const retired = retireNeverHelped(db);
 
   // 5. Detect contradictions among 'related' pairs (gated behind DDR-005).
-  const { contradictionsFlagged, contradictionPairsChecked } = await detectContradictions(db, haikuFn);
+  const { contradictionsFlagged, contradictionPairsChecked, contradictionsSuperseded } = await detectContradictions(db, haikuFn);
 
-  return { embedded, merged, pruned, demoted, reinforced, contradictionsFlagged, contradictionPairsChecked };
+  return { embedded, merged, pruned, demoted, reinforced, retired, contradictionsFlagged, contradictionPairsChecked, contradictionsSuperseded };
 }

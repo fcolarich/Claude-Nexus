@@ -502,3 +502,36 @@ describe('detectContradictions — self-heal diagnostic re-derivation', () => {
 		db.close();
 	});
 });
+
+describe('detectContradictions — resolving a confirmed conflict', () => {
+	const seedPair = (db: Database.Database) => {
+		seedMemory(db, { id: 'a', confidence: 0.9 });
+		seedMemory(db, { id: 'b', confidence: 0.5 });
+		seedLink(db, 'a', 'b', 'related');
+	};
+	const judge = (supersede: string): HaikuFn => async (system) =>
+		system.includes('outdated') ? JSON.stringify({ supersede, reason: 'r' }) : JSON.stringify({ conflict: true, reason: 'r' });
+	const supersededBy = (db: Database.Database, id: string) =>
+		(db.prepare(`SELECT superseded_by s FROM memories WHERE id = ?`).get(id) as { s: string | null }).s;
+
+	it('"1" supersedes memory 1 by memory 2', async () => {
+		const db = freshDb();
+		seedPair(db);
+		const r = await detectContradictions(db, judge('1'));
+		expect(r.contradictionsSuperseded).toBe(1);
+		expect(supersededBy(db, 'a')).toBe('b');
+		expect(supersededBy(db, 'b')).toBeNull();
+		db.close();
+	});
+
+	it('"none" leaves both live and flagged', async () => {
+		const db = freshDb();
+		seedPair(db);
+		const r = await detectContradictions(db, judge('none'));
+		expect(r.contradictionsFlagged).toBe(1);
+		expect(r.contradictionsSuperseded).toBe(0);
+		expect(supersededBy(db, 'a')).toBeNull();
+		expect(supersededBy(db, 'b')).toBeNull();
+		db.close();
+	});
+});

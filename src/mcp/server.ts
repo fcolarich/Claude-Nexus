@@ -616,7 +616,7 @@ server.tool(
     return {
       content: [{
         type: 'text',
-        text: `Consolidation complete: ${r.embedded} embedded, ${r.merged} merged, ${r.pruned} pruned, ${r.demoted} demoted, ${r.reinforced} reinforced, ${r.contradictionPairsChecked} contradiction pair(s) checked (${r.contradictionsFlagged} flagged).`,
+        text: `Consolidation complete: ${r.embedded} embedded, ${r.merged} merged, ${r.pruned} pruned, ${r.demoted} demoted, ${r.reinforced} reinforced, ${r.retired} retired (never helped), ${r.contradictionPairsChecked} contradiction pair(s) checked (${r.contradictionsFlagged} flagged, ${r.contradictionsSuperseded} superseded).`,
       }],
     };
   }

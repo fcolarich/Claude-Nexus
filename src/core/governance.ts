@@ -1,8 +1,9 @@
 /**
  * Governance — automated confidence adjustment based on observed help-rate stats.
  *
- * governByHelpRate is pure SQL, phase 4 of consolidateMemories(). Contradiction
- * detection (phase 5) is gated behind DDR-005.
+ * governByHelpRate and retireNeverHelped are pure SQL, phase 4 of consolidateMemories().
+ * Contradiction detection (phase 5) flags conflicts; a second model call decides
+ * whether one side is outdated and supersedes it (DDR-20261019 supersedes DDR-005).
  */
 
 import Database from 'better-sqlite3';
@@ -23,6 +24,7 @@ export interface GovernResult {
 }
 
 export interface ContradictionResult {
+	contradictionsSuperseded: number;
 	contradictionsFlagged: number;
 	contradictionPairsChecked: number;
 }
@@ -91,6 +93,45 @@ export function governByHelpRate(db: Database.Database): GovernResult {
 	return { demoted, reinforced };
 }
 
+export const NEVER_HELPED_MIN_JUDGED = 3;
+
+/**
+ * Floors memories that were judged at least NEVER_HELPED_MIN_JUDGED times and never
+ * helped. At the floor a memory is effectively retired (below recall.min_confidence and
+ * ranked last on the prompt path); nexus_verify restores it. The judged count is stored
+ * so a restored memory is only re-floored after new not-helped verdicts arrive.
+ */
+export function retireNeverHelped(db: Database.Database): number {
+	const rows = db.prepare(`
+		SELECT m.id, m.title, m.confidence, COUNT(e.helped) AS judged
+		FROM memories m JOIN recall_events e ON e.memory_id = m.id
+		WHERE m.review_status = 'approved' AND m.superseded_by IS NULL AND m.confidence > ?
+		GROUP BY m.id
+		HAVING COUNT(e.helped) >= ? AND SUM(e.helped = 1) = 0
+	`).all(CONFIDENCE_FLOOR, NEVER_HELPED_MIN_JUDGED) as { id: string; title: string; confidence: number; judged: number }[];
+
+	const lastJudged = db.prepare(`
+		SELECT MAX(CAST(json_extract(details, '$.judged') AS INTEGER)) AS j FROM diagnostics
+		WHERE type = 'stale' AND json_extract(details, '$.reason') = 'never_helped'
+			AND json_extract(details, '$.memory_id') = ?
+	`);
+	const floor = db.prepare(`UPDATE memories SET confidence = ?, updated_at = datetime('now') WHERE id = ?`);
+	const diag = db.prepare(`INSERT INTO diagnostics (type, atom_id, message, details) VALUES ('stale', NULL, ?, ?)`);
+
+	let retired = 0;
+	db.transaction(() => {
+		for (const r of rows) {
+			const prev = (lastJudged.get(r.id) as { j: number | null }).j;
+			if (prev !== null && prev >= r.judged) continue;
+			floor.run(CONFIDENCE_FLOOR, r.id);
+			diag.run(`Retired, never helped in ${r.judged} judged recalls: ${r.title}`,
+				JSON.stringify({ reason: 'never_helped', memory_id: r.id, judged: r.judged, old_confidence: r.confidence }));
+			retired++;
+		}
+	})();
+	return retired;
+}
+
 interface ContradictionCandidate {
 	source_id: string;
 	target_id: string;
@@ -102,6 +143,8 @@ interface ContradictionCandidate {
 	m2_body: string;
 	m2_confidence: number;
 	m2_decay_class: string;
+	m1_created_at: string;
+	m2_created_at: string;
 }
 
 // Shared existence check: does a 'stale' diagnostic already exist whose
@@ -166,7 +209,8 @@ export async function detectContradictions(
 		SELECT
 			l.source_id AS source_id, l.target_id AS target_id,
 			m1.title AS m1_title, m1.body AS m1_body, m1.confidence AS m1_confidence, m1.decay_class AS m1_decay_class,
-			m2.title AS m2_title, m2.body AS m2_body, m2.confidence AS m2_confidence, m2.decay_class AS m2_decay_class
+			m2.title AS m2_title, m2.body AS m2_body, m2.confidence AS m2_confidence, m2.decay_class AS m2_decay_class,
+			m1.created_at AS m1_created_at, m2.created_at AS m2_created_at
 		FROM memory_links l
 		JOIN memories m1 ON l.source_id = m1.id
 		JOIN memories m2 ON l.target_id = m2.id
@@ -190,6 +234,7 @@ export async function detectContradictions(
 
 	let contradictionsFlagged = 0;
 	let contradictionPairsChecked = 0;
+	let contradictionsSuperseded = 0;
 
 	for (const c of candidates) {
 		contradictionPairsChecked++;
@@ -254,6 +299,7 @@ export async function detectContradictions(
 				writeContradiction();
 
 				contradictionsFlagged++;
+				if (await resolveContradiction(db, c, haikuFn)) contradictionsSuperseded++;
 			}
 		} catch {
 			continue;
@@ -262,5 +308,39 @@ export async function detectContradictions(
 
 	selfHealContradictionDiagnostics(db);
 
-	return { contradictionsFlagged, contradictionPairsChecked };
+	return { contradictionsFlagged, contradictionPairsChecked, contradictionsSuperseded };
+}
+
+/**
+ * Second, separate judgement: is one side of a confirmed conflict simply outdated?
+ * Conflict detection alone is not enough to retire a memory (DDR-005's false-positive
+ * concern), so the model must name a loser; "none" leaves both live and flagged.
+ */
+async function resolveContradiction(db: Database.Database, c: ContradictionCandidate, haikuFn: HaikuFn): Promise<boolean> {
+	const systemPrompt = 'Two memory entries were found to conflict. Decide whether one is outdated and should be ' +
+		'replaced by the other (e.g. the project changed, or one is a later correction). Answer "none" unless one is ' +
+		'clearly superseded. Respond with strict JSON only: {"supersede": "1" | "2" | "none", "reason": string}. ' +
+		'"1" means memory 1 is outdated and memory 2 replaces it.';
+	const userPrompt = [
+		`Memory 1 (created ${c.m1_created_at}):`, `Title: ${c.m1_title}`, `Body: ${c.m1_body}`, '',
+		`Memory 2 (created ${c.m2_created_at}):`, `Title: ${c.m2_title}`, `Body: ${c.m2_body}`,
+	].join('\n');
+	let verdict: unknown;
+	try {
+		verdict = (parseJsonLoose(await haikuFn(systemPrompt, userPrompt)) as { supersede?: unknown } | null)?.supersede;
+	} catch {
+		return false;
+	}
+	if (verdict !== '1' && verdict !== '2') return false;
+	const [loser, winner] = verdict === '1' ? [c.source_id, c.target_id] : [c.target_id, c.source_id];
+	return db.transaction(() => {
+		const changed = db.prepare(
+			`UPDATE memories SET superseded_by = ?, updated_at = datetime('now') WHERE id = ? AND superseded_by IS NULL`
+		).run(winner, loser).changes;
+		if (changed > 0) {
+			db.prepare(`INSERT OR IGNORE INTO memory_links (source_id, target_id, link_type, confidence) VALUES (?, ?, 'supersedes', 1.0)`)
+				.run(winner, loser);
+		}
+		return changed > 0;
+	})();
 }

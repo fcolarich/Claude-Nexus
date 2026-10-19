@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import Database from 'better-sqlite3';
 import { openDatabase, initializeSchema } from './database.js';
-import { governByHelpRate } from './governance.js';
+import { governByHelpRate, retireNeverHelped, CONFIDENCE_FLOOR } from './governance.js';
+import { recordRecallEvents, recordRecallVerdict } from './recall-events.js';
 
 // ── Test setup ────────────────────────────────────────────────────────
 // Fresh in-memory DB per test, schema built via the project's real migration
@@ -265,6 +266,50 @@ describe('governByHelpRate', () => {
 		const result = governByHelpRate(db);
 
 		expect(result).toEqual({ demoted: 1, reinforced: 1 });
+		db.close();
+	});
+});
+
+describe('retireNeverHelped', () => {
+	const judge = (db: Database.Database, id: string, sessions: string[], helped = false) => {
+		for (const s of sessions) {
+			recordRecallEvents(db, { sessionId: s, source: 'prompt', memoryIds: [id] });
+			recordRecallVerdict(db, s, id, helped);
+		}
+	};
+	const conf = (db: Database.Database, id: string) =>
+		(db.prepare(`SELECT confidence c FROM memories WHERE id = ?`).get(id) as { c: number }).c;
+
+	it('floors at 3 not-helped verdicts, not at 2', async () => {
+		const db = freshDb();
+		seedMemory(db, { id: 'two', confidence: 0.9 });
+		seedMemory(db, { id: 'three', confidence: 0.9 });
+		judge(db, 'two', ['s1', 's2']);
+		judge(db, 'three', ['s1', 's2', 's3']);
+		expect(retireNeverHelped(db)).toBe(1);
+		expect(conf(db, 'two')).toBe(0.9);
+		expect(conf(db, 'three')).toBe(CONFIDENCE_FLOOR);
+		db.close();
+	});
+
+	it('a restored memory is re-floored only after a new not-helped verdict', async () => {
+		const db = freshDb();
+		seedMemory(db, { id: 'm', confidence: 0.9 });
+		judge(db, 'm', ['s1', 's2', 's3']);
+		retireNeverHelped(db);
+		db.prepare(`UPDATE memories SET confidence = 0.9 WHERE id = 'm'`).run();
+		expect(retireNeverHelped(db)).toBe(0);
+		judge(db, 'm', ['s4']);
+		expect(retireNeverHelped(db)).toBe(1);
+		db.close();
+	});
+
+	it('one helped verdict exempts it', async () => {
+		const db = freshDb();
+		seedMemory(db, { id: 'm', confidence: 0.9 });
+		judge(db, 'm', ['s1', 's2', 's3']);
+		judge(db, 'm', ['s4'], true);
+		expect(retireNeverHelped(db)).toBe(0);
 		db.close();
 	});
 });
