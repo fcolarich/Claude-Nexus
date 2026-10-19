@@ -37,9 +37,15 @@ export function formatRecallLedger(l: RecallLedgerStats): string {
     .map(r => `#${r.rank + 1} ${Math.round((r.helped / r.judged) * 100)}% (${r.judged})`).join(', ');
   const rankLine = ranks ? `
 **Helped by rank (30d, judged):** ${ranks}` : '';
+  const groups = (['source', 'type', 'scope'] as const).map(dim => {
+    const parts = l.byGroup.filter(g => g.dim === dim)
+      .map(g => `${g.key} ${Math.round((g.helped / g.judged) * 100)}% (${g.judged})`).join(', ');
+    return parts ? `
+**Helped by ${dim} (30d, judged):** ${parts}` : '';
+  }).join('');
   const pendingLine = l.pendingOldestDays !== null ? `
 **Pending review:** oldest ${l.pendingOldestDays}d` : '';
-  return `**Recall:** ${l.injections7d} injections (7d), ${l.injections30d} (30d) across ${l.distinctMemories30d} memories — judged ${judgedPct}, helped ${hitRate}${rankLine}${pendingLine}`;
+  return `**Recall:** ${l.injections7d} injections (7d), ${l.injections30d} (30d) across ${l.distinctMemories30d} memories — judged ${judgedPct}, helped ${hitRate}${rankLine}${groups}${pendingLine}`;
 }
 
 export function formatSearchResults(atomResults: AtomResult[], memResults: MemoryResult[]): string {

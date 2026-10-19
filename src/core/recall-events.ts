@@ -103,10 +103,11 @@ export interface RecallLedgerStats {
   distinctMemories30d: number;
   byRank: { rank: number; judged: number; helped: number }[]; // prompt source, last 30d
   pendingOldestDays: number | null;
+  byGroup: { dim: 'source' | 'type' | 'scope'; key: string; judged: number; helped: number }[]; // last 30d
 }
 
 export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {
-  const zero: RecallLedgerStats = { injections7d: 0, injections30d: 0, judged: 0, helped: 0, distinctMemories30d: 0, byRank: [], pendingOldestDays: null };
+  const zero: RecallLedgerStats = { injections7d: 0, injections30d: 0, judged: 0, helped: 0, distinctMemories30d: 0, byRank: [], pendingOldestDays: null, byGroup: [] };
   try {
     const row = db.prepare(`
       SELECT
@@ -128,6 +129,14 @@ export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {
     return {
       byRank: byRank.map(r => ({ rank: r.rank, judged: r.judged, helped: r.helped ?? 0 })),
       pendingOldestDays: pending?.d ?? null,
+      byGroup: (['source', 'type', 'scope'] as const).flatMap(dim => {
+        const col = dim === 'source' ? 'e.source' : dim === 'type' ? 'm.memory_type' : 'm.scope';
+        return (db.prepare(`
+          SELECT ${col} AS key, COUNT(e.helped) AS judged, COALESCE(SUM(e.helped = 1), 0) AS helped
+          FROM recall_events e JOIN memories m ON m.id = e.memory_id
+          WHERE e.ts >= datetime('now','-30 days') GROUP BY 1 HAVING COUNT(e.helped) > 0 ORDER BY 2 DESC
+        `).all() as { key: string; judged: number; helped: number }[]).map(r => ({ dim, ...r }));
+      }),
       injections7d: row?.i7 ?? 0,
       injections30d: row?.i30 ?? 0,
       judged: row?.judged ?? 0,
