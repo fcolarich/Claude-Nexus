@@ -105,7 +105,7 @@ export function indexFile(
     return result;
   }
 
-  // Clear old links and diagnostics for this source
+  // Clear old links
   stmts.deleteLinksForSource.run(filePath);
 
   // Upsert atoms

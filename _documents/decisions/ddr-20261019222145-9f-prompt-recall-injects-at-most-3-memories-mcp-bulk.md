@@ -12,4 +12,4 @@ tags: ["recall", "ledger", "injection"]
 
 **Alternatives:** A min final-score floor (reranker x confidence x help rate): rejected, it drops relevant-but-decayed memories (decay handling test, DDR-003). Plumbing session_id into nexus_recall to judge mcp events: rejected, 58 events (3%) not worth it. Auto-expiring pending memories: rejected, nothing else auto-rejects and consolidate hard-deletes rejected rows.
 
-**Reason:** Ledger since 2026-10-08: helped-rate by rank 40/34/14/12/12%, so ranks 3-5 are mostly noise. mcp-source rows were all session_id NULL (unjudgeable) with RRF-scale scores that skew quality stats.
+**Reason:** Ledger since 2026-10-08: helped-rate by rank 40/34/14/12/12%, so slots 1-2 are strong and slots 3-5 are weak (slot 3 borderline, kept). mcp-source rows were all session_id NULL (unjudgeable) with RRF-scale scores that skew quality stats.

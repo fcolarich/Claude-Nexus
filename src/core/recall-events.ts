@@ -102,7 +102,7 @@ export interface RecallLedgerStats {
   helped: number;
   distinctMemories30d: number;
   byRank: { rank: number; judged: number; helped: number }[]; // prompt source, last 30d
-  pendingOldestDays: number | null; // oldest never-reviewed memory
+  pendingOldestDays: number | null;
 }
 
 export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {

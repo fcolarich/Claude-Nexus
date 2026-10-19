@@ -396,8 +396,6 @@ export async function recallByQuery(
   const finalCandidates = (reranked ?? bounded.map(c => ({ m: c.m, score: c.rrfScore })))
     .map(({ m, score }) => ({ m, score: score * effectiveConfidence(m) * helpMultiplier(rates.get(m.id)) }))
     .sort((a, b) => b.score - a.score);
-  // Ledger (2026-10): helped-rate by rank 40/34/14/12/12%. A floor on this product was
-  // rejected: it drops relevant-but-decayed memories (see the decay handling test).
   const top = finalCandidates.slice(0, Math.min(limit, cfg.prompt_limit));
 
   const items: RecalledItem[] = top.map(({ m, score }) => ({ memory: m, score, mode: 'full' as const }));
