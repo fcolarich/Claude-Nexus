@@ -1,7 +1,7 @@
 ---
 id: FEAT-20260924220817-75
 title: Review decay_class assignment for conventions and preferences
-status: planned
+status: implemented
 date: 2026-09-24
 links: ["FEAT-018"]
 tags: ["decay", "needs-research"]

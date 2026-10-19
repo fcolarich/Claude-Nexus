@@ -1,7 +1,7 @@
 ---
 id: FEAT-20261019222205-9d
 title: Wrap injected recall blocks in named XML tags (vault: Context Injection Noise Filtering)
-status: planned
+status: implemented
 date: 2026-10-19
 links: []
 tags: ["recall", "injection", "vault"]
