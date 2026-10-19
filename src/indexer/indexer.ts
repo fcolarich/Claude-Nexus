@@ -93,6 +93,9 @@ export function indexFile(
 ): { created: number; updated: number; unchanged: number; links: number; diagnostics: number } {
   const result = { created: 0, updated: 0, unchanged: 0, links: 0, diagnostics: 0 };
 
+  // Cleared before parsing: a parse failure re-inserts its diagnostic every run.
+  stmts.clearDiagnosticsForSource.run(filePath);
+
   let parsed: ParsedFile;
   try {
     parsed = parseFile(filePath, sourceType);
@@ -104,7 +107,6 @@ export function indexFile(
 
   // Clear old links and diagnostics for this source
   stmts.deleteLinksForSource.run(filePath);
-  stmts.clearDiagnosticsForSource.run(filePath);
 
   // Upsert atoms
   const atomIds: string[] = [];
@@ -486,8 +488,14 @@ export async function runFullIndex(db: Database.Database): Promise<IndexStats> {
   });
   indexProjectDocs();
 
+  // Diagnostics of files that no longer exist are never revisited by indexFile.
+  const gone = (db.prepare(`SELECT DISTINCT source_path FROM diagnostics WHERE source_path IS NOT NULL`).all() as { source_path: string }[])
+    .filter(r => !existsSync(r.source_path));
+  for (const r of gone) stmts.clearDiagnosticsForSource.run(r.source_path);
+
   // Detect orphans and infer links in a single transaction
   const postProcess = db.transaction(() => {
+    db.prepare(`DELETE FROM diagnostics WHERE type = 'orphan'`).run();
     const orphans = db.prepare(`
       SELECT a.id, a.source_path FROM atoms a
       WHERE a.id NOT IN (SELECT source_id FROM atom_links)

@@ -67,14 +67,15 @@ export function flagStaleMemories(db: Database.Database, threshold: number): num
 
   const stale = rows.filter(m => effectiveConfidence(m) < threshold);
 
-  db.prepare(`DELETE FROM diagnostics WHERE type = 'stale'`).run();
+  // 'stale' is shared with governance (low_help_rate, contradiction) and parse failures.
+  db.prepare(`DELETE FROM diagnostics WHERE type = 'stale' AND details LIKE '%"reason":"decay"%'`).run();
   const ins = db.prepare(
     `INSERT INTO diagnostics (type, atom_id, message, details) VALUES ('stale', NULL, ?, ?)`
   );
   for (const m of stale) {
     ins.run(
       `Memory decayed below recall threshold: ${m.title}`,
-      JSON.stringify({ memory_id: m.id, effective_confidence: Number(effectiveConfidence(m).toFixed(3)) })
+      JSON.stringify({ reason: 'decay', memory_id: m.id, effective_confidence: Number(effectiveConfidence(m).toFixed(3)) })
     );
   }
   return stale.length;

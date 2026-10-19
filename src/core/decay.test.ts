@@ -61,6 +61,10 @@ describe('flagStaleMemories', () => {
     flagStaleMemories(db, 0.35);
     const count = (db.prepare(`SELECT COUNT(*) c FROM diagnostics WHERE type='stale'`).get() as { c: number }).c;
     expect(count).toBe(1);
+
+    db.prepare(`INSERT INTO diagnostics (type, message, details) VALUES ('stale', 'gov', ?)`).run(JSON.stringify({ reason: 'contradiction' }));
+    flagStaleMemories(db, 0.35);
+    expect((db.prepare(`SELECT COUNT(*) c FROM diagnostics WHERE type='stale'`).get() as { c: number }).c).toBe(2);
     db.close();
   });
 });
