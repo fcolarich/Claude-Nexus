@@ -190,14 +190,8 @@ export function recallMemories(
   }
   const markdown = parts.join('\n\n');
 
-  // Ledger only the full-body items — a title in the overflow list is a
-  // pointer, not a memory the session was actually given.
-  recordRecallEvents(db, {
-    sessionId: opts.sessionId ?? null,
-    source: 'mcp',
-    memoryIds: fullItems.map(i => i.memory.id),
-    scores: fullItems.map(i => i.score),
-  });
+  // Not ledgered: bulk recalls have no session to judge against (mcp-source rows were
+  // always session_id NULL) and their RRF-scale scores skew the quality stats.
 
   return { items, markdown, tokenEstimate: estTokens(markdown), total: eligible.length };
 }
