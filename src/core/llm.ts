@@ -141,6 +141,11 @@ export async function callModelStrict(systemPrompt: string, userPrompt: string):
   }
 }
 
+/** A specific Agent SDK model, bypassing the extraction config: eval tooling labels with a stronger model. */
+export async function callModelAs(model: string, systemPrompt: string, userPrompt: string, timeoutMs = 300_000): Promise<string> {
+  return callAgentSdk(systemPrompt, userPrompt, model, timeoutMs);
+}
+
 /** Non-throwing variant — returns '' on failure, for callers that discard nothing. */
 export async function callModel(systemPrompt: string, userPrompt: string): Promise<string> {
   try {

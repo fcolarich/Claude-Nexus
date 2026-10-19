@@ -54,6 +54,7 @@ import * as sqliteVec from 'sqlite-vec';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { generateEmbedding, ensureEmbeddingModelReady } from '../dist/core/embeddings.js';
+import { trigramFallbackQuery } from '../dist/core/search.js';
 
 // Matches hybridSearchMemories's RRF constant (src/core/search.ts).
 const RRF_K = 60;
@@ -224,6 +225,23 @@ export function runFtsCondition(db, row) {
 }
 
 /**
+ * `tri` condition: the trigram index production fuses in for code-like tokens
+ * (recall.ts). Empty when the query has no such token, exactly as in production.
+ */
+export function runTriCondition(db, row) {
+	const q = trigramFallbackQuery(db, row.query);
+	if (!q) return [];
+	const { sql: filterSql, params: filterParams } = scopeFilter(row, 'm');
+	return db.prepare(`
+		SELECT m.id FROM memories_tri t
+		JOIN memories m ON m.rowid = t.rowid
+		WHERE memories_tri MATCH ? AND ${filterSql}
+		ORDER BY t.rank
+		LIMIT ?
+	`).all(q, ...filterParams, TOP_K).map((r) => r.id);
+}
+
+/**
  * Reciprocal Rank Fusion of two ranked id lists. Score = sum over lists of
  * 1/(RRF_K + rank), rank 1-indexed; absent from a list contributes 0.
  * Mirrors src/core/rrf.ts's rrfFuse, reimplemented here over string memory
@@ -248,8 +266,8 @@ function fuseByRRF(rankedLists, k = RRF_K) {
  * first, matching production (recall.ts) — list order breaks RRF ties, and
  * swapping it alone moved MRR by 0.05 on this corpus.
  */
-export async function runBothCondition(db, row, embeddingIds, ftsIds) {
-	const fused = fuseByRRF([ftsIds, embeddingIds]);
+export async function runBothCondition(db, row, embeddingIds, ftsIds, triIds = []) {
+	const fused = fuseByRRF(triIds.length ? [ftsIds, embeddingIds, triIds] : [ftsIds, embeddingIds]);
 	return fused.slice(0, TOP_K);
 }
 
@@ -257,8 +275,9 @@ export async function runBothCondition(db, row, embeddingIds, ftsIds) {
 export async function runConditions(db, row) {
 	const embeddingIds = await runEmbeddingCondition(db, row);
 	const ftsIds = runFtsCondition(db, row);
-	const bothIds = await runBothCondition(db, row, embeddingIds, ftsIds);
-	return { embedding: embeddingIds, fts: ftsIds, both: bothIds };
+	const triIds = runTriCondition(db, row);
+	const bothIds = await runBothCondition(db, row, embeddingIds, ftsIds, triIds);
+	return { embedding: embeddingIds, fts: ftsIds, tri: triIds, both: bothIds };
 }
 
 /**
@@ -444,7 +463,7 @@ async function main() {
 		}
 
 		const conditions = {};
-		for (const cond of ['embedding', 'fts', 'both']) {
+		for (const cond of ['embedding', 'fts', 'tri', 'both']) {
 			conditions[cond] = scoreCondition(
 				perQuery.map((q) => ({ relevant: q.relevant, ranked: q.conditions[cond] })),
 			);
