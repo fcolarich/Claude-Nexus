@@ -90,14 +90,17 @@ function extractTags(body: string, frontmatter?: Record<string, unknown>): strin
  * Extract markdown links from body text.
  * Returns relative paths of link targets.
  */
-function extractLinks(body: string): string[] {
+export function extractLinks(body: string): string[] {
+  // Link syntax shown as an example inside code is documentation, not a reference.
+  const prose = body.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
   const linkRegex = /\[([^\]]*)\]\(([^)]+)\)/g;
   const links: string[] = [];
   let match;
-  while ((match = linkRegex.exec(body)) !== null) {
+  while ((match = linkRegex.exec(prose)) !== null) {
     const target = match[2];
-    // Only track local file links (not http, not anchors)
-    if (!target.startsWith('http') && !target.startsWith('#') && !target.startsWith('mailto:')) {
+    // Only track local file links (not http, not anchors). A target with no dot or
+    // slash ("path", "url") is a placeholder in a format description, not a file.
+    if (!target.startsWith('http') && !target.startsWith('#') && !target.startsWith('mailto:') && /[./\\]/.test(target)) {
       links.push(target);
     }
   }
