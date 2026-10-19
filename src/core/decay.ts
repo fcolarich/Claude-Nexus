@@ -15,7 +15,7 @@
  */
 
 import Database from 'better-sqlite3';
-import type { Memory, DecayClass } from './types.js';
+import type { Memory, DecayClass, MemoryType } from './types.js';
 
 interface DecayProfile { graceDays: number; halfLifeDays: number; }
 
@@ -34,6 +34,15 @@ function ageDays(lastVerifiedAt: string): number {
 }
 
 /** Decay multiplier in (0,1]. 1 within the grace period, halving each half-life after. */
+/**
+ * Preferences and conventions are standing rules, not facts about code. The model
+ * labelled many of them implementation/api_contract, and they decayed out of
+ * session-start recall within weeks.
+ */
+export function decayFor(memoryType: MemoryType, proposed: DecayClass): DecayClass {
+  return memoryType === 'preference' || memoryType === 'convention' ? 'stable' : proposed;
+}
+
 export function decayFactor(decayClass: DecayClass, lastVerifiedAt: string): number {
   const p = DECAY[decayClass];
   if (!p) return 1;

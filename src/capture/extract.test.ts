@@ -105,9 +105,18 @@ describe('parseCandidates', () => {
   });
 
   it('coerces a bad scope/decay_class to defaults', () => {
-    const out = parseCandidates(JSON.stringify([{ ...valid, scope: 'weird', decay_class: 'weird' }]));
+    const out = parseCandidates(JSON.stringify([{ ...valid, memory_type: 'decision', scope: 'weird', decay_class: 'weird' }]));
     expect(out[0].scope).toBe('project');
     expect(out[0].decay_class).toBe('implementation');
+  });
+
+  it('forces stable decay for preferences and conventions', () => {
+    const out = parseCandidates(JSON.stringify([
+      { ...valid, memory_type: 'preference', decay_class: 'implementation' },
+      { ...valid, memory_type: 'convention', body: 'another body', decay_class: 'api_contract' },
+      { ...valid, memory_type: 'decision', body: 'third body', decay_class: 'api_contract' },
+    ]));
+    expect(out.map(c => c.decay_class)).toEqual(['stable', 'stable', 'api_contract']);
   });
 
   it('returns [] for empty or non-JSON input', () => {

@@ -21,6 +21,7 @@ import { resolveProjectFromCwd } from './project-root.js';
 import { extractIdentifiers, unionIdentifiers } from './identifiers.js';
 import { confirmMemoryDuplicate, type MemoryDuplicateVerdict } from './memory-dedup-confirm.js';
 import type { Memory, MemoryType, DecayClass, AtomScope } from './types.js';
+import { decayFor } from './decay.js';
 
 /**
  * Claim-level contradiction guard for cluster membership. Distill's
@@ -495,7 +496,7 @@ export async function distillMemories(
     // orphans had piled up (migration 25 repairs them).
     const modelScope = SCOPES.has(obj.scope as string) ? obj.scope as AtomScope : m.scope;
     const scope = modelScope === 'project' && !m.project ? m.scope : modelScope;
-    const decay_class = DECAY_CLASSES.has(obj.decay_class as string) ? obj.decay_class as DecayClass : m.decay_class;
+    const decay_class = decayFor(memory_type, DECAY_CLASSES.has(obj.decay_class as string) ? obj.decay_class as DecayClass : m.decay_class);
     const tags = Array.isArray(obj.tags)
       ? (obj.tags as unknown[]).filter(t => typeof t === 'string').map(t => (t as string).toLowerCase()).slice(0, 5)
       : [];

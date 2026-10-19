@@ -7,6 +7,7 @@
  */
 import Database from 'better-sqlite3';
 import { getNexusConfig } from '../core/config.js';
+import { decayFor } from '../core/decay.js';
 import { insertMemory, embedMemory } from '../core/memories.js';
 import { extractIdentifiers, unionIdentifiers } from '../core/identifiers.js';
 import { mergePrompt, firstJsonObject, hasEscapeDamage, loadStoredVector, MERGE_COVERAGE_FLOOR } from '../core/distill.js';
@@ -65,15 +66,16 @@ export async function expandMemory(
 	if (!obj || typeof obj.title !== 'string' || typeof obj.body !== 'string'
 		|| hasEscapeDamage(`${obj.title}\n${obj.body}`)) return null;
 
+	const memory_type = MEMORY_TYPES.has(obj.memory_type as string) ? obj.memory_type as MemoryType : match.memory_type;
 	const modelScope = SCOPES.has(obj.scope as string) ? obj.scope as AtomScope : match.scope;
 	const ins = insertMemory(db, {
 		title: (obj.title as string).slice(0, 120),
 		body: obj.body as string,
-		memory_type: MEMORY_TYPES.has(obj.memory_type as string) ? obj.memory_type as MemoryType : match.memory_type,
+		memory_type,
 		scope: modelScope === 'project' && !match.project ? match.scope : modelScope,
 		project: match.project,
 		confidence: Math.max(match.confidence, cand.confidence),
-		decay_class: DECAY_CLASSES.has(obj.decay_class as string) ? obj.decay_class as DecayClass : match.decay_class,
+		decay_class: decayFor(memory_type, DECAY_CLASSES.has(obj.decay_class as string) ? obj.decay_class as DecayClass : match.decay_class),
 		review_status: match.review_status,
 		source_session_id: sessionId,
 		discovered_from: null,

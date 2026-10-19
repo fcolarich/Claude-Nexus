@@ -8,6 +8,7 @@
 
 import { callModelStrict, parseJsonLoose } from '../core/llm.js';
 import type { MemoryType, DecayClass, AtomScope, PromotionTarget } from '../core/types.js';
+import { decayFor } from '../core/decay.js';
 
 export interface MemoryCandidate {
   title: string;
@@ -131,7 +132,7 @@ export function parseCandidates(raw: string, maxCandidates: number = MAX_CANDIDA
     if (!MEMORY_TYPES.has(memory_type)) continue;
 
     const scope = SCOPES.has(o.scope as string) ? (o.scope as AtomScope) : 'project';
-    const decay_class = DECAY_CLASSES.has(o.decay_class as string) ? (o.decay_class as DecayClass) : 'implementation';
+    const decay_class = decayFor(memory_type, DECAY_CLASSES.has(o.decay_class as string) ? (o.decay_class as DecayClass) : 'implementation');
     let confidence = typeof o.confidence === 'number' ? o.confidence : 0.6;
     confidence = Math.max(0, Math.min(1, confidence));
     const tags = Array.isArray(o.tags)
