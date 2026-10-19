@@ -112,7 +112,7 @@ export function retireNeverHelped(db: Database.Database): number {
 
 	const lastJudged = db.prepare(`
 		SELECT MAX(CAST(json_extract(details, '$.judged') AS INTEGER)) AS j FROM diagnostics
-		WHERE type = 'stale' AND json_extract(details, '$.reason') = 'never_helped'
+		WHERE type = 'stale' AND json_valid(details) AND json_extract(details, '$.reason') = 'never_helped'
 			AND json_extract(details, '$.memory_id') = ?
 	`);
 	const floor = db.prepare(`UPDATE memories SET confidence = ?, updated_at = datetime('now') WHERE id = ?`);
