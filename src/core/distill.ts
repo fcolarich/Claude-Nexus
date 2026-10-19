@@ -53,7 +53,7 @@ const BAND_LOW = 0.70;
 // memory. Checked at write time against the vectors already in memories_vec.
 // Calibrated from the same 1028-merge audit: minCos p10 0.77, p50 0.84, p90 0.89,
 // so 0.72 rejects the genuine tail without touching healthy merges.
-const MERGE_COVERAGE_FLOOR = 0.72;
+export const MERGE_COVERAGE_FLOOR = 0.72;
 // Lowered 4 -> 3 (was 8 -> 4, see note-003). A 2026-07-26 audit of 678 real
 // merges found ~30% of code-like identifiers silently dropped: the more memories
 // packed into one rewrite, the more specifics the model discards. Fewer sources
@@ -258,7 +258,7 @@ export function hasEscapeDamage(text: string): boolean {
   return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u200e\u200f\u202a-\u202e\u2066-\u2069]|\t/.test(text);
 }
 
-function firstJsonObject(raw: string): Record<string, unknown> | null {
+export function firstJsonObject(raw: string): Record<string, unknown> | null {
   if (!raw?.trim()) return null;
   let parsed: unknown;
   try { parsed = JSON.parse(raw.trim()); }

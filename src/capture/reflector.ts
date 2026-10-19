@@ -17,6 +17,8 @@ import {
   insertMemory, getMemory, touchMemory, embedMemory, findSimilarMemory, normalize,
 } from '../core/memories.js';
 import { linkMemory } from '../core/links.js';
+import { callModel } from '../core/llm.js';
+import { expandMemory } from './expand.js';
 import { readTranscriptWindow, chunkText } from './transcript.js';
 import { classifyOrigin } from './origin.js';
 import { extractMemories, ADR_REF_RE, type Extractor, type MemoryCandidate } from './extract.js';
@@ -64,6 +66,7 @@ export interface ReflectDeps {
     compactToParallelFile?: typeof compactToParallelFile;
   };
   redact?: typeof redactSecrets;
+  merge?: (system: string, user: string) => Promise<string>;
 }
 
 /** Threshold (bytes) above which reflect() triggers an end-of-run parallel-file
@@ -80,6 +83,7 @@ export interface ReflectResult {
   inserted: number;
   merged: number;
   upgraded: number;
+  expanded?: number;                 // near-duplicates merged into their match (capture-time expansion)
   touchedIds: string[]; // every memory id inserted/reconfirmed/superseded this run — for scoped export
   skipped: boolean;     // Observer gate skipped the LLM call
   deferred?: boolean;                // too few new lines yet — cursor held, retried next firing
@@ -284,6 +288,7 @@ export async function reflect(
   let inserted = 0;
   let merged = 0;
   let upgraded = 0;
+  let expanded = 0;
   const touchedIds: string[] = [];
 
   for (const rawCandidate of candidates) {
@@ -337,6 +342,16 @@ export async function reflect(
           }
           touchedIds.push(res!.id, sim.memory.id);
           upgraded++;
+          continue;
+        }
+
+        const expandedId = await expandMemory(
+          db, sim.memory, c, normalize(vec), embed, deps.merge ?? callModel, opts.session_id
+        ).catch(() => null);
+        if (expandedId) {
+          await linkMemory(db, expandedId, embed);
+          touchedIds.push(expandedId, sim.memory.id);
+          expanded++;
           continue;
         }
 
@@ -428,6 +443,7 @@ export async function reflect(
     inserted,
     merged,
     upgraded,
+    expanded,
     touchedIds,
     skipped: false,
     redactions: allRedactions.length,
