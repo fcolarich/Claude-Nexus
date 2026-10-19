@@ -204,6 +204,14 @@ describe('recallByQuery', () => {
     db.close();
   });
 
+  it('caps injection at prompt_limit', async () => {
+    const db = freshDb();
+    for (let i = 0; i < 5; i++) add(db, { title: `Tabs ${i}`, body: `tabs note ${i}` });
+    const r = await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn: passRerank });
+    expect(r.items).toHaveLength(3);
+    db.close();
+  });
+
   it('returns empty for a query that matches nothing', async () => {
     const db = freshDb();
     add(db, { title: 'Tabs rule', body: 'always use tabs for indentation' });

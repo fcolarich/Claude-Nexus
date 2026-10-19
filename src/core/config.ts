@@ -47,6 +47,7 @@ export interface NexusConfig {
     max_title_items: number;
     min_words: number;        // prompts shorter than this skip prompt-driven recall
     min_similarity: number;   // cosine floor (0-1) a memory must clear to be injected
+    prompt_limit: number;     // max memories auto-injected per prompt
   };
   capture: {
     auto_approve_confidence: number;
@@ -116,6 +117,7 @@ const DEFAULTS: NexusConfig = {
     max_title_items: 25,
     min_words: 4,
     min_similarity: 0.55,
+    prompt_limit: 3,
   },
   capture: {
     auto_approve_confidence: 0.85,
