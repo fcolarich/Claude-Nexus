@@ -129,5 +129,6 @@ async function main(): Promise<void> {
 	}
 }
 
-// Recall is best-effort — a failure must never block the prompt.
-main().catch(() => {}).finally(() => process.exit(0));
+// Recall is best-effort — a failure must never block the prompt. Guarded so
+// tool-recall-hook.ts can import the state-file helpers without running the hook.
+if (process.argv[1]?.endsWith('prompt-runner.js')) main().catch(() => {}).finally(() => process.exit(0));

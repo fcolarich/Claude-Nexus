@@ -69,9 +69,11 @@ function scoreMemory(m: Memory, rates: Map<string, HelpRate>): number {
   return effectiveConfidence(m) * helpMultiplier(rates.get(m.id));
 }
 
-function renderFull(m: Memory): string {
+// Ids let the PostToolUse hook ledger what an explicit tool call delivered (tool-recall-hook.ts).
+function renderFull(m: Memory, withId = false): string {
   const badge = m.scope === 'global' ? ' [GLOBAL]' : m.scope === 'shared' ? ' [SHARED]' : '';
-  return `## [${m.memory_type}] ${m.title}${badge}\n${m.body}\n`;
+  const id = withId ? `\n_id ${m.id}_` : '';
+  return `## [${m.memory_type}] ${m.title}${badge}${id}\n${m.body}\n`;
 }
 
 function titleLine(m: Memory): string {
@@ -85,7 +87,7 @@ function titleLine(m: Memory): string {
  */
 export function recallMemories(
   db: Database.Database,
-  opts: { project?: string | null; query?: string; maxTokens?: number; sessionId?: string | null }
+  opts: { project?: string | null; query?: string; maxTokens?: number; withIds?: boolean }
 ): RecallResult {
   const empty: RecallResult = { items: [], markdown: '', tokenEstimate: 0, total: 0 };
 
@@ -175,7 +177,7 @@ export function recallMemories(
   const fullItems = items.filter(i => i.mode === 'full');
   const titleItems = items.filter(i => i.mode === 'title');
   const parts: string[] = [HEADER.trim()];
-  for (const i of fullItems) parts.push(renderFull(i.memory).trim());
+  for (const i of fullItems) parts.push(renderFull(i.memory, opts.withIds).trim());
   if (titleItems.length > 0) {
     // Cap the titles-only overflow — without this every eligible memory (thousands)
     // is dumped at SessionStart, bloating the injection to >100KB. Show the top-N
@@ -190,8 +192,8 @@ export function recallMemories(
   }
   const markdown = parts.join('\n\n');
 
-  // Not ledgered: bulk recalls have no session to judge against (mcp-source rows were
-  // always session_id NULL) and their RRF-scale scores skew the quality stats.
+  // Not ledgered here: this function has no session id. The nexus_recall tool's
+  // deliveries are ledgered by tool-recall-hook.ts, which does.
 
   return { items, markdown, tokenEstimate: estTokens(markdown), total: eligible.length };
 }

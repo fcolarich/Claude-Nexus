@@ -380,7 +380,7 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
   async function handleRecall(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = (await readJsonBody(req)) as Partial<RecallRequest>;
     const effectiveProject = body.project ?? (body.cwd ? resolveProjectFromCwd(db, body.cwd) : null);
-    const result = recallMemories(db, { project: effectiveProject, query: body.query, maxTokens: body.maxTokens });
+    const result = recallMemories(db, { project: effectiveProject, query: body.query, maxTokens: body.maxTokens, withIds: body.withIds });
     const text = result.items.length === 0 ? 'No memories recalled.' : result.markdown;
     writeJson(res, 200, { text } satisfies TextResponse);
   }

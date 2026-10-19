@@ -52,7 +52,7 @@ export function formatSearchResults(atomResults: AtomResult[], memResults: Memor
     for (const r of memResults) {
       const badge = r.memory.scope === 'global' ? ' [GLOBAL]' : r.memory.scope === 'shared' ? ' [SHARED]' : '';
       const conf = (r.memory.confidence * 100).toFixed(0);
-      parts.push(`### [${r.memory.memory_type}] ${r.memory.title}${badge}\n_Confidence: ${conf}% | ${r.memory.decay_class}_\n\n${r.memory.body}`);
+      parts.push(`### [${r.memory.memory_type}] ${r.memory.title}${badge}\n_Confidence: ${conf}% | ${r.memory.decay_class} | id ${r.memory.id}_\n\n${r.memory.body}`);
     }
   }
 

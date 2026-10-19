@@ -129,7 +129,7 @@ server.tool(
     const client = await getDaemonClient();
     if (client) {
       try {
-        const text = await client.recall({ project, cwd, query, maxTokens: max_tokens });
+        const text = await client.recall({ project, cwd, query, maxTokens: max_tokens, withIds: true });
         return { content: [{ type: 'text', text }] };
       } catch { /* fall through to degraded */ }
     }
@@ -138,7 +138,7 @@ server.tool(
     const { resolveProjectFromCwd } = await import('../core/project-root.js');
     const { recallMemories } = await import('../core/recall.js');
     const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : null);
-    const result = recallMemories(db, { project: effectiveProject, query, maxTokens: max_tokens });
+    const result = recallMemories(db, { project: effectiveProject, query, maxTokens: max_tokens, withIds: true });
     if (result.items.length === 0) {
       return { content: [{ type: 'text', text: 'No memories recalled.' }] };
     }

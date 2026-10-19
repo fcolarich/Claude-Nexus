@@ -89,6 +89,7 @@ export interface RecallRequest {
   cwd?: string;
   query?: string;
   maxTokens?: number;
+  withIds?: boolean;
 }
 
 // ── /recall_by_query (new — prompt-runner.ts) ───────────────────────
