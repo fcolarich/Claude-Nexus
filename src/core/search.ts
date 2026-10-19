@@ -848,6 +848,7 @@ export function getStats(db: Database.Database): {
   sessionSearchesBySource: Record<'compacted' | 'full' | 'none', number>;
   lastCaptureOkAt: string | null;
   sessionsWithCaptureError: number;
+  lastCaptureError: string | null;
 } {
   const totalAtoms = (db.prepare(`SELECT COUNT(*) as c FROM atoms`).get() as { c: number }).c;
   const totalLinks = (db.prepare(`SELECT COUNT(*) as c FROM atom_links`).get() as { c: number }).c;
@@ -898,5 +899,8 @@ export function getStats(db: Database.Database): {
     sessionSearchesBySource,
     lastCaptureOkAt: captureRow?.ok ?? null,
     sessionsWithCaptureError: captureRow?.errs ?? 0,
+    lastCaptureError: (db.prepare(
+      `SELECT last_reflect_error AS e FROM sessions WHERE last_reflect_error IS NOT NULL ORDER BY last_active DESC LIMIT 1`
+    ).get() as { e: string } | undefined)?.e ?? null,
   };
 }

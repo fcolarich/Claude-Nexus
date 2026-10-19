@@ -623,6 +623,7 @@ describe('getStats — session-search counts', () => {
 			'diagnosticsByType',
 			'embeddedAtoms',
 			'embeddedMemories',
+			'lastCaptureError',
 			'lastCaptureOkAt',
 			'memoriesByReview',
 			'sessionSearchesBySource',

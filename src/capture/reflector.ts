@@ -173,16 +173,18 @@ export async function reflect(
 
   // Only ever move forward: two runners racing on the same session must not
   // let the slower one rewind the cursor and re-process lines.
-  const advanceCursor = (to: number) =>
+  // last_reflect_ok_at means "an extraction succeeded": the observer-gate skip makes
+  // no model call, so stamping it there hid a failing extraction path from health.
+  const advanceCursor = (to: number, extracted = true) =>
     db.prepare(
-      `UPDATE sessions SET last_reflected_index = MAX(last_reflected_index, ?),
-         last_reflect_ok_at = datetime('now'), last_reflect_error = NULL
+      `UPDATE sessions SET last_reflected_index = MAX(last_reflected_index, ?)${extracted ? `,
+         last_reflect_ok_at = datetime('now'), last_reflect_error = NULL` : ''}
        WHERE session_id = ?`
     ).run(to, opts.session_id);
 
   // Observer gate — nothing worth an LLM call. Advance past these lines anyway.
   if (window.newLines === 0 || !window.hasSignal) {
-    advanceCursor(window.totalLines);
+    advanceCursor(window.totalLines, false);
     return { session_id: opts.session_id, project: opts.project, newLines: window.newLines, extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true };
   }
 

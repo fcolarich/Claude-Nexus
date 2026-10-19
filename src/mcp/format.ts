@@ -23,6 +23,8 @@ export function formatCaptureStatus(stats: ReturnType<typeof getStats>): string 
   const stale = ageDays >= 2 ? ` — STALE, check ~/.claude/memories/capture.log` : '';
   const failing = stats.sessionsWithCaptureError > 0
     ? ` | **${stats.sessionsWithCaptureError} session(s) with a held cursor after a failed extraction**`
+      + (stats.lastCaptureError ? `
+  Latest error: ${stats.lastCaptureError.slice(0, 200)}` : '')
     : '';
   return `**Capture:** last success ${stats.lastCaptureOkAt} (${ageDays}d ago)${stale}${failing}`;
 }
