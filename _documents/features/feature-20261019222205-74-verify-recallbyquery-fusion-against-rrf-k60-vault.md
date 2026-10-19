@@ -1,7 +1,7 @@
 ---
 id: FEAT-20261019222205-74
 title: Verify recallByQuery fusion against RRF k=60 (vault cluster Reciprocal Rank Fusion Retrieval)
-status: planned
+status: implemented
 date: 2026-10-19
 links: []
 tags: ["recall", "rrf", "vault"]

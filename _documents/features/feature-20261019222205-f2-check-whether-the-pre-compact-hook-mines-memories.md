@@ -1,7 +1,7 @@
 ---
 id: FEAT-20261019222205-f2
 title: Check whether the pre-compact hook mines memories, not only telemetry (vault: Persistent Memory Schema)
-status: planned
+status: implemented
 date: 2026-10-19
 links: []
 tags: ["capture", "compaction", "vault"]

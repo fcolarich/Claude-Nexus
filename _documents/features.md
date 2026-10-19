@@ -7,7 +7,7 @@
 | ID | Title | Status | Links |
 |----|-------|--------|-------|
 | [FEAT-001](features/feature-001-secret-redaction-guard-on-the-capture-path.md) | Secret-redaction guard on the capture path | implemented | master-tooling-reference.md#GuardrailEngine (adaptive-memory-router, Pi.dev, tag: Adapt) - candidate off-the-shelf option: injection detection + PII/secret redaction + content filter in one component |
-| [FEAT-002](features/feature-002-evaluate-jina-reranker-v3-over-v2-for-prompt-drive.md) | Evaluate a stronger cross-encoder than the shared bge-reranker-v2-m3 for prompt-driven recall | planned | ADR-012, ADR-20260924203653-63 |
+| [FEAT-002](features/feature-002-evaluate-jina-reranker-v3-over-v2-for-prompt-drive.md) | Evaluate a stronger cross-encoder than the shared bge-reranker-v2-m3 for prompt-driven recall | implemented | ADR-012, ADR-20260924203653-63 |
 | [FEAT-004](features/feature-004-structuralgraph-memory-long-term-not-recommended-n.md) | Structural/graph memory (long-term, not recommended near-term) | implemented | DDR-20260820230103-b4, ADR-20260820230120-e1, ADR-20260820230137-dc |
 | [FEAT-005](features/feature-005-gate-nexus-promotions-candidates-by-accumulated-hi.md) | Gate nexus_promotions candidates by accumulated hit_count/reconfirmation | implemented | — |
 | [FEAT-006](features/feature-006-memory-scope-parameter-projectsharedglobal-isolati.md) | Memory scope parameter (project/shared/global isolation) | implemented | — |
@@ -33,6 +33,7 @@
 | [FEAT-039](features/feature-20260805151848-2a-local-model-co-residencyrouting-plan-for-nexuss-re.md) | Local model co-residency/routing plan for nexus's reranker + embedder stack | implemented | ../../LLM_Workflow_Optimization/_documents/proposals/local-inference-infrastructure/PROP-20260803-210126-rtx-3090-co-resident-config.md, ../../LLM_Workflow_Optimization/_documents/proposals/local-inference-infrastructure/PROP-20260803-210127-llama-swap.md, ADR-012, ADR-20260822025007-91 |
 | [FEAT-040](features/feature-20260924220817-24-refresh-the-recall-eval-corpus-projects-on-every-q.md) | Refresh the recall eval corpus (projects on every query, re-check gold labels) | planned | ADR-20260924211643-ba |
 | [FEAT-041](features/feature-20260924220817-75-review-decay-class-assignment-for-conventions-and.md) | Review decay_class assignment for conventions and preferences | planned | FEAT-018 |
+| [FEAT-042](features/feature-20261004212205-b3-evaluate-embeddinggemma-as-sole-embedding-model-in.md) | Evaluate embeddinggemma as sole embedding model in place of mxbai (retest: hold) | planned | — |
 | ~~[FEAT-003](features/feature-003-non-git-repo-fallback-for-project-slug-resolution.md)~~ | ~~Non-git-repo fallback for project-slug resolution reintroduces subdirectory fragmentation~~ | ~~cancelled~~ | ADR-013 |
 | ~~[FEAT-023](features/feature-20260730150718-3e-window-only-extraction-prompt-variant-contingent-o.md)~~ | ~~Window-only extraction prompt variant (contingent on shared-addendum regression)~~ | ~~cancelled~~ | NOTE-20260730134513-3b |
 | ~~[FEAT-026](features/feature-20260805151847-4c-reorder-then-compress-place-highest-relevance-memo.md)~~ | ~~Reorder-then-compress: place highest-relevance memories at context boundaries~~ | ~~cancelled~~ | ../../LLM_Workflow_Optimization/_documents/proposals/retrieval-rag/PROP-20260803-210121-reorder-then-compress.md, FEAT-008 |
