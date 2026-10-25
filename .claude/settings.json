@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(Start-Sleep *)",
+      "PowerShell(Get-ChildItem *)",
+      "PowerShell(git diff *)",
+      "PowerShell(Test-Path *)",
+      "PowerShell(Get-Item *)"
+    ]
+  }
+}

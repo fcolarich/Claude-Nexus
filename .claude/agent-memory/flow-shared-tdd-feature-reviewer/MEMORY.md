@@ -1,0 +1,2 @@
+- [Verify truncated diffs against real files](feedback_truncated_diffs.md) — when a diff excerpt is elided ("..."), Read the actual file on disk instead of trusting the summary.
+- [cwd->project-slug resolution inconsistency](project_cwd_slug_resolution.md) — nexus_distill's resolveScope uses raw resolveProjectSlug, unlike nexus_backfill/nexus_search's richer resolveProjectFromCwd fallback.
