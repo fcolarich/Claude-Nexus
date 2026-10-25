@@ -6,7 +6,7 @@
  * guess a session id or project slug to recover it, this hook resolves both
  * from the hook payload and injects ready-to-run Claude Nexus commands.
  *
- * Register in ~/.claude/settings.json under SessionStart — see hooks/README.md.
+ * Registered by the claude-nexus plugin (hooks/hooks.json, SessionStart, matcher "compact") — see hooks/README.md.
  */
 
 import { appendFileSync, mkdirSync } from 'fs';

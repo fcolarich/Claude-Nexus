@@ -21,6 +21,15 @@ which points at this script by absolute path — the same thin-wrapper pattern t
 plugin's `.mcp.json` uses for the MCP server. When the `claude-nexus` plugin is
 enabled, the `Stop` / `PreCompact` / `SessionEnd` hooks are live in every session.
 
+## nexus-post-compact
+
+`SessionStart` hook with matcher `compact` (registered in the same plugin
+`hooks.json`). After a compaction it injects ready-to-run `nexus_sessions`,
+`nexus_search` and `nexus_context` commands with the project slug and session id
+already resolved. Each firing appends a `post_compact_context_injected` row to
+`~/.claude/memories/nexus-post-compact-telemetry.jsonl`; a row with a real
+`session_id` dated after a `/compact` confirms it is live.
+
 After changing `hooks.json` (or first enabling the plugin), restart Claude Code
 so it reloads the plugin's hooks.
 
