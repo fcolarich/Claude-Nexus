@@ -77,6 +77,8 @@ const MIGRATIONS: Migration[] = [
   { version: 23, name: 'session-reflect-lock', up: migrateSessionReflectLock },
   { version: 24, name: 'memories-trigram-fts', up: migrateMemoriesTrigramFts },
   { version: 25, name: 'repair-projectless-project-scope', up: migrateRepairProjectlessScope },
+  // embedUnindexedMemories re-embedded superseded rows after 22 ran (fixed), so purge again.
+  { version: 26, name: 'repurge-superseded-vectors', up: migratePurgeSupersededVectors },
 ];
 
 // ── Migration 25: project-scoped memories with no project ────────────

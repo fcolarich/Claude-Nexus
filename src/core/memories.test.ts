@@ -350,4 +350,21 @@ describe('embedUnindexedMemories', () => {
 		expect(fetchSpy).not.toHaveBeenCalled();
 		db.close();
 	});
+
+	// Re-embedding superseded rows undid migration 22: 15,240 dead vectors were
+	// back in memories_vec by 2026-09-25, crowding live memories out of KNN.
+	it('skips superseded memories', async () => {
+		const db = freshDb();
+		const base: Omit<MemoryInput, 'body'> = {
+			title: 'T', memory_type: 'reference', scope: 'global', project: null,
+			confidence: 0.8, decay_class: 'stable', review_status: 'approved',
+			source_session_id: null, discovered_from: null, tags: [], promotion_target: 'none', load_at_init: false,
+		};
+		const live = insertMemory(db, { ...base, body: 'live' });
+		const dead = insertMemory(db, { ...base, body: 'dead' });
+		db.prepare(`UPDATE memories SET superseded_by = ? WHERE id = ?`).run(live.id, dead.id);
+		const r = await embedUnindexedMemories(db, async () => fakeVec());
+		expect(r).toEqual({ embedded: 1, skipped: 0 });
+		db.close();
+	});
 });

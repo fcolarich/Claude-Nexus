@@ -34,7 +34,13 @@
       "Bash(mkdir -p /c/Users/Fran/AppData/Local/Temp/merge-db)",
       "Bash(cp /c/Users/Fran/AppData/Local/Temp/merge-db/ours.db \"C:/Fran/claude-nexus/_documents/records.db\")",
       "Bash(find \"/c/Fran/LLM_Workflow_Optimization\" -maxdepth 6 -iname \"rebuild_index.py\" 2>/dev/null | head -3 *)",
-      "Bash(python \"/c/Users/Fran/.claude/plugins/cache/local/flow-initialize-project/0.1.0/scripts/rebuild_index.py\")"
+      "Bash(python \"/c/Users/Fran/.claude/plugins/cache/local/flow-initialize-project/0.1.0/scripts/rebuild_index.py\")",
+      "PowerShell(Get-PSDrive C | Select-Object @{n='FreeGB';e={[math]::Round\\($_.Free/1GB,1\\)}})",
+      "PowerShell(Get-CimInstance Win32_Process -Filter \"Name='node.exe' OR Name='claude.exe' OR Name='gpg-agent.exe'\" | Where-Object { $_.Name -eq 'gpg-agent.exe' -or $_.CommandLine -match 'daemon-server|stream-json' } | ForEach-Object { \"{0} {1} parent={2}\" -f $_.ProcessId,$_.Name,$_.ParentProcessId })",
+      "PowerShell(Get-Content \"$env:TEMP\\\\consolidate.log\" -Tail 15; Get-Process -Id 65712 -ErrorAction SilentlyContinue | Select-Object Id,CPU,StartTime; nvidia-smi --query-gpu=name,utilization.gpu,memory.used --format=csv; nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv)",
+      "PowerShell(Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'llama|ollama' } | Select-Object ProcessId,Name,CommandLine | Format-List; \\(Select-String -Path \"$env:TEMP\\\\consolidate.log\" -Pattern 'maximum number of turns'\\).Count; Select-String -Path extraction_models.yaml -Pattern 'dedup_cosine|endpoint|url')",
+      "PowerShell(node --input-type=module -e $js)",
+      "PowerShell($f='src/core/consolidate.test.ts'; \\(Get-Content $f -Raw\\).Replace\\(\"\t\texpect\\(overlap\\).toBe\\(false\\);\",\"\t\tconsole.log\\('DBG', JSON.stringify\\(db.prepare\\('SELECT id, superseded_by FROM memories'\\).all\\(\\)\\)\\);`n\t\texpect\\(overlap\\).toBe\\(false\\);\"\\) | Set-Content $f -NoNewline; npx vitest run src/core/consolidate.test.ts -t \"never puts\" 2>&1 | Select-String 'DBG')"
     ]
   }
 }

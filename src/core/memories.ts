@@ -282,7 +282,8 @@ export async function embedUnindexedMemories(
   if (!tableExists) return { embedded: 0, skipped: 0 };
 
   const rows = db.prepare(`
-    SELECT id FROM memories WHERE rowid NOT IN (SELECT rowid FROM memories_vec)
+    SELECT id FROM memories
+    WHERE superseded_by IS NULL AND rowid NOT IN (SELECT rowid FROM memories_vec)
   `).all() as { id: string }[];
   if (rows.length === 0) return { embedded: 0, skipped: 0 };
 
