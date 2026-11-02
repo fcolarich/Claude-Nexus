@@ -1,0 +1,72 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+	writeInboxEntry, flushSpool, parseInboxEntry, renderEntry, entryFileName, entryRelPath, type InboxEntry,
+} from './inbox.js';
+
+const entry = (over: Partial<InboxEntry> = {}): InboxEntry => ({
+	kind: 'bug', repo: 'my-repo', repo_path: 'C:/Fran/my-repo', project_slug: 'C--Fran-my-repo',
+	session_id: 's1', source: 'capture', created: '2026-11-03T10:00:00.000Z',
+	title: 'Exclude dead units from spawn queries', body: 'Queries lack WithNone<DeadUnitState>. Evidence: respawn delayed 25 s.',
+	...over,
+});
+
+describe('inbox', () => {
+	let root: string;
+	let spool: string;
+	beforeEach(() => {
+		const base = mkdtempSync(join(tmpdir(), 'nexus-inbox-'));
+		root = join(base, 'inbox');
+		spool = join(base, 'spool');
+	});
+	afterEach(() => rmSync(join(root, '..'), { recursive: true, force: true }));
+
+	it('round-trips frontmatter and body', () => {
+		const e = entry({ memory_ids: ['a1', 'b2'], unity_version: 'Unity 6', kind: 'unity-knowledge' });
+		const back = parseInboxEntry(renderEntry(e));
+		expect(back).toEqual(e);
+		expect(parseInboxEntry('no frontmatter')).toBeNull();
+		expect(parseInboxEntry(renderEntry(e).replace('source: capture', 'source: nobody'))).toBeNull();
+	});
+
+	it('writes into the kind folder with a content-addressed name and never replaces an existing file', () => {
+		const r1 = writeInboxEntry(entry(), { root, spool });
+		expect(r1.status).toBe('written');
+		expect(r1.path).toBe(join(root, entryRelPath(entry())!));
+		writeFileSync(r1.path, 'edited by the archivist');
+		const r2 = writeInboxEntry(entry(), { root, spool });
+		expect(r2.status).toBe('exists');
+		expect(readFileSync(r1.path, 'utf8')).toBe('edited by the archivist');
+		expect(readdirSync(join(root, 'my-repo', 'bugs')).filter((f) => f.includes('.tmp-'))).toEqual([]);
+	});
+
+	it('uses the same name for the same finding and different names for different findings', () => {
+		expect(entryFileName(entry())).toBe(entryFileName(entry({ body: '  Queries lack  WithNone<DeadUnitState>. Evidence: respawn delayed 25 s. ' })));
+		expect(entryFileName(entry())).not.toBe(entryFileName(entry({ title: 'Something else' })));
+	});
+
+	it('keeps path segments safe', () => {
+		for (const repo of ['../../evil', '..', '.', '']) {
+			const parts = entryRelPath(entry({ repo }))!.split(/[\\/]/);
+			expect(parts.some((p) => p === '..' || p === '.')).toBe(false);
+			expect(parts.length).toBe(3);
+		}
+	});
+
+	it('falls back to the spool when the inbox is unreachable, then drains it on the next successful write', () => {
+		mkdirSync(join(root, '..'), { recursive: true });
+		writeFileSync(root, 'a file where the inbox directory should be');
+		const spooled = writeInboxEntry(entry(), { root, spool });
+		expect(spooled.status).toBe('spooled');
+		expect(existsSync(spooled.path)).toBe(true);
+
+		rmSync(root);
+		const next = writeInboxEntry(entry({ title: 'A second finding', body: 'Another body.' }), { root, spool });
+		expect(next.status).toBe('written');
+		expect(existsSync(spooled.path)).toBe(false);
+		expect(readdirSync(join(root, 'my-repo', 'bugs')).length).toBe(2);
+		expect(flushSpool({ root, spool })).toBe(0);
+	});
+});

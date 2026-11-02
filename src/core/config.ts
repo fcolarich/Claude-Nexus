@@ -56,6 +56,14 @@ export interface NexusConfig {
     dedup_cosine_threshold: number;
     export_dir: string;
     memory_md_max_items: number;
+    /** Where route findings are filed for the archivist. A fixed absolute path, never derived from a repo location. */
+    inbox_dir: string;
+    /** Repos the archivist apply script may write to (the Unity KB repo is always allowed). */
+    archivist_repos: string[];
+    /** While true the apply script records proposals and changes nothing. */
+    archivist_propose_only: boolean;
+    /** Rollout switch for the routing extractor; off keeps the legacy prompt and flow. */
+    routing: 'off' | 'on';
   };
   // Origin-based capture exclusion. A session matching any entry never writes
   // memories. Top-level (not nested under capture) so the shallow per-section
@@ -128,6 +136,10 @@ const DEFAULTS: NexusConfig = {
     dedup_cosine_threshold: 0.86,
     export_dir: join(homedir(), '.claude', 'memories', 'exports'),
     memory_md_max_items: 200,
+    inbox_dir: 'C:\\Fran\\_Inboxes',
+    archivist_repos: [],
+    archivist_propose_only: true,
+    routing: 'off',
   },
   exclude: {
     commands: [
@@ -138,6 +150,7 @@ const DEFAULTS: NexusConfig = {
     ],
     scheduled_tasks: [
       'nexus-memory-distill',
+      'nexus-archivist',
     ],
     cwd_patterns: [
       'bookvault',
@@ -213,5 +226,8 @@ export function getNexusConfig(): NexusConfig {
   cached.extraction.model = process.env.NEXUS_MODEL?.trim() || cached.extraction.model;
   cached.extraction.capture_model = process.env.NEXUS_CAPTURE_MODEL?.trim() || cached.extraction.capture_model;
   cached.capture.export_dir = expandHome(cached.capture.export_dir);
+  cached.capture.inbox_dir = process.env.NEXUS_INBOX_DIR?.trim() || cached.capture.inbox_dir;
+  const routing = process.env.NEXUS_ROUTING?.trim().toLowerCase();
+  if (routing === 'on' || routing === 'off') cached.capture.routing = routing;
   return cached;
 }

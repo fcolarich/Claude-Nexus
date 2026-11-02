@@ -48,6 +48,13 @@ capture:
   # auto-memory directory, auto-loaded in full at every session start, which
   # duplicates and conflicts with prompt-runner's per-prompt relevance-floored
   # recall. See _documents/decisions/ for the ADR on this reversal.
+  # Routing: findings that belong in project docs or the Unity KB are written to
+  # inbox_dir and filed by the nexus-archivist scheduled task. `off` keeps the
+  # legacy extractor. Env overrides: NEXUS_ROUTING, NEXUS_INBOX_DIR.
+  routing: off
+  inbox_dir: C:\Fran\_Inboxes
+  archivist_propose_only: true  # the apply script only records proposals until this is false
+  archivist_repos: []           # repo roots the apply script may write to (the Unity KB repo is always allowed)
 
 # Reranker — cross-encoder pass (bge-reranker-v2-m3, shared with uber-db) applied to
 # prompt-driven recall candidates before the relevance floor. Auto-spawned on
@@ -74,6 +81,7 @@ exclude:
     - book-encyclopedia-batch
   scheduled_tasks:
     - nexus-memory-distill
+    - nexus-archivist
   # Case-insensitive substrings of the session cwd. Book/vault work reached
   # Nexus through the Skill tool and through plain sessions in the vault,
   # neither of which writes a <command-name> marker the denylist could match.
