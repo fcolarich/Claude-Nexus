@@ -23,7 +23,7 @@ const { blind, candidateKey } = await dist('capture/eval-arms.js');
 
 const args = process.argv.slice(2);
 const argOf = (name, dflt) => { const i = args.indexOf(name); return i === -1 ? dflt : args[i + 1]; };
-const THRESHOLD = Number(argOf('--threshold', 0.8));
+const THRESHOLD = Number(argOf('--threshold', 0.85));
 const BOOT = Number(argOf('--boot', 1000));
 const OUT = join(ROOT, '.flow', 'memory-extraction-eval');
 const sample = JSON.parse(readFileSync(join(OUT, 'sample.json'), 'utf8'));
