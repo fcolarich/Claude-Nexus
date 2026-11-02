@@ -79,7 +79,34 @@ const MIGRATIONS: Migration[] = [
   { version: 25, name: 'repair-projectless-project-scope', up: migrateRepairProjectlessScope },
   // embedUnindexedMemories re-embedded superseded rows after 22 ran (fixed), so purge again.
   { version: 26, name: 'repurge-superseded-vectors', up: migratePurgeSupersededVectors },
+  { version: 27, name: 'memories-retired', up: migrateMemoriesRetired },
 ];
+
+// ── Migration 27: retired memories ───────────────────────────────────
+// A retired memory leaves `memories` (so no recall/search query has to learn a
+// new filter) and waits here as a JSON row until its retention ends. unit_id is
+// the live row the chain was retired under; chain_order restores parents first.
+// routed_at is the backlog sweep's cursor, the same shape as distilled_at.
+
+function migrateMemoriesRetired(db: Database.Database): void {
+  if (!db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='memories'`).get()) return;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS memories_retired (
+      id             TEXT PRIMARY KEY,
+      unit_id        TEXT NOT NULL,
+      chain_order    INTEGER NOT NULL,
+      project        TEXT,
+      retired_at     TEXT NOT NULL,
+      retired_to     TEXT,
+      retired_reason TEXT,
+      row_json       TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_memories_retired_unit ON memories_retired(unit_id);
+    CREATE INDEX IF NOT EXISTS idx_memories_retired_at ON memories_retired(retired_at);
+  `);
+  try { db.exec(`ALTER TABLE memories ADD COLUMN routed_at TEXT`); } catch {}
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_memories_routed_at ON memories(routed_at)`);
+}
 
 // ── Migration 25: project-scoped memories with no project ────────────
 // Distill merges of global memories stored the model's scope "project" with

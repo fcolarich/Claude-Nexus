@@ -11,6 +11,7 @@ import { exportAll } from '../capture/export.js';
 import { migrateProjects } from '../capture/project-migrate.js';
 import { reindexMemories, snapshotBeforeReembed } from '../core/memory-reindex.js';
 import { embedInputHash, type EmbedInputRow } from '../core/memories.js';
+import { retireMemory, restoreMemory, purgeRetired, countRetired } from '../core/retire.js';
 
 const program = new Command();
 
@@ -517,6 +518,47 @@ program
     console.log(`  Failed:     ${stats.failed > 0 ? chalk.red(stats.failed) : chalk.dim('0')}`);
 
     if (stats.failed > 0) process.exitCode = 1;
+    db.close();
+  });
+
+// ── nexus retire / restore / purge-retired ──────────────────────────
+
+program
+  .command('retire <ids...>')
+  .description('Move live memories (and their supersede chains) out of recall into memories_retired, restorable until purged. Prints one JSON line per id.')
+  .requiredOption('--to <ref>', 'Where the content went (inbox entry, doc path)')
+  .requiredOption('--reason <text>', 'Why the memory was retired')
+  .action((ids: string[], opts: { to: string; reason: string }) => {
+    const db = openDatabase();
+    initializeSchema(db);
+    for (const id of ids) console.log(JSON.stringify({ id, ...retireMemory(db, id, opts.to, opts.reason) }));
+    db.close();
+  });
+
+program
+  .command('restore <ids...>')
+  .description('Restore retired memories by the id of the live row they were retired under; re-embeds the live row. Prints one JSON line per id.')
+  .action(async (ids: string[]) => {
+    const db = openDatabase();
+    initializeSchema(db);
+    for (const id of ids) console.log(JSON.stringify({ id, ...(await restoreMemory(db, id)) }));
+    db.close();
+  });
+
+program
+  .command('purge-retired')
+  .description('Delete retired memories older than the retention (never touches live memories).')
+  .option('--days <n>', 'Retention in days', '30')
+  .action((opts: { days: string }) => {
+    const days = parseInt(opts.days, 10);
+    if (!Number.isFinite(days) || days < 0) {
+      console.error(chalk.red(`Invalid --days "${opts.days}".`));
+      process.exitCode = 1;
+      return;
+    }
+    const db = openDatabase();
+    initializeSchema(db);
+    console.log(JSON.stringify({ purged: purgeRetired(db, days), remaining: countRetired(db) }));
     db.close();
   });
 

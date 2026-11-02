@@ -299,7 +299,7 @@ describe('consolidateMemories', () => {
 			'memory_type', 'project', 'promoted_to', 'promotion_target', 'review_status',
 			'scope', 'source_session_id', 'superseded_by', 'tags', 'title', 'updated_at',
 			'use_count', 'load_at_init', 'distilled_at', 'identifiers', 'claims_extracted_at',
-			'embed_input_hash',
+			'embed_input_hash', 'routed_at',
 		].sort());
 
 		// Extracts the quoted value list from a `CHECK(<column> IN (...))` clause
