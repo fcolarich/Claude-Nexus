@@ -217,26 +217,10 @@ export async function reflect(
   const releaseLock = () =>
     db.prepare(`UPDATE sessions SET reflecting_until = NULL WHERE session_id = ?`).run(opts.session_id);
 
-  // Pre-extraction compaction — feed the Haiku extractor compacted text when
-  // available; fail-open to the raw condensed window text on any error.
-  //
-  // Only for windows that fit one chunk. VCC keeps the last ~120 blocks plus a
-  // recent tail and reduces everything earlier to regex sections, so on a big
-  // window it drops the front (27 of 85 user messages survived on an 11 MB
-  // session). On normal windows it keeps every message and adds the full tool
-  // commands the condenser truncates, which extracted as well or better in 7 of
-  // 10 A/B pairs.
+  // No pre-extraction VCC: on 48 sampled windows it was 52% longer than the
+  // condensed text (full tool commands) and cost Haiku 16 points of useful rate
+  // while Sonnet gained nothing (.flow/memory-extraction-eval/report.md).
   let extractionText = window.text;
-  let source: 'vcc' | 'generic' = 'generic';
-  if (window.chunks.length === 1) {
-    const compacted = vcc.compactWindowLines(window.rawLines, { timeoutMs: 10_000 });
-    if (compacted.ok && compacted.text) {
-      extractionText = compacted.text;
-      source = 'vcc';
-    } else if (!compacted.ok) {
-      console.error('[claude-nexus] vcc pre-extraction compaction failed, using raw window text:', compacted.error);
-    }
-  }
 
   const gate1 = safeRedact(deps.redact ?? redactSecrets, extractionText, 'strict');
   extractionText = gate1.text;
@@ -256,7 +240,7 @@ export async function reflect(
   try {
     rawCandidates = [];
     for (const chunk of extractionChunks) {
-      rawCandidates.push(...await extract(chunk, { project: opts.project, decisions, source }));
+      rawCandidates.push(...await extract(chunk, { project: opts.project, decisions }));
     }
   } catch (err) {
     const message = (err as Error).message;

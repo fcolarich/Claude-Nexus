@@ -129,15 +129,16 @@ async function callOpenAICompatible(
  * nothing", and treating one as the other silently discards input (the
  * 2026-09 capture outage — expired CLI login, cursor advanced anyway).
  */
-export async function callModelStrict(systemPrompt: string, userPrompt: string): Promise<string> {
+export async function callModelStrict(systemPrompt: string, userPrompt: string, modelOverride?: string): Promise<string> {
   const cfg = getNexusConfig().extraction;
+  const model = cfg.provider === 'openai-compatible' ? cfg.model : modelOverride ?? cfg.model;
   try {
     if (cfg.provider === 'openai-compatible') {
-      return await callOpenAICompatible(systemPrompt, userPrompt, cfg.endpoint, cfg.model, cfg.temperature, cfg.timeout_ms);
+      return await callOpenAICompatible(systemPrompt, userPrompt, cfg.endpoint, model, cfg.temperature, cfg.timeout_ms);
     }
-    return await callAgentSdk(systemPrompt, userPrompt, cfg.model, cfg.timeout_ms);
+    return await callAgentSdk(systemPrompt, userPrompt, model, cfg.timeout_ms);
   } catch (err) {
-    throw new Error(`[llm] call failed (${cfg.provider}/${cfg.model}): ${(err as Error).message}`);
+    throw new Error(`[llm] call failed (${cfg.provider}/${model}): ${(err as Error).message}`);
   }
 }
 

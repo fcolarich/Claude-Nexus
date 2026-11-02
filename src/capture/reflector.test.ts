@@ -375,12 +375,13 @@ describe('reflect', () => {
     db.close();
   });
 
-  it('passes vcc-compacted text to extract() when compactWindowLines succeeds', async () => {
+  it('extracts from the condensed window text and never calls compactWindowLines', async () => {
     const db = freshDb();
     const p = makeTranscript(SIGNAL_TRANSCRIPT);
     let receivedText = '';
+    let vccCalled = false;
     const fakeVcc = {
-      compactWindowLines: () => ({ ok: true as const, text: 'compacted' }),
+      compactWindowLines: () => { vccCalled = true; return { ok: true as const, text: 'compacted' }; },
       compactFileInPlace: () => ({ ok: true as const, text: 'shrunk' }),
     };
 
@@ -390,14 +391,12 @@ describe('reflect', () => {
       vcc: fakeVcc,
     });
 
-    expect(receivedText).toBe('compacted');
+    expect(vccCalled).toBe(false);
+    expect(receivedText).toContain("no, don't use global variables here");
     db.close();
   });
 
-  // VCC keeps only the last ~120 blocks plus a recent tail, so on a window this
-  // big it silently drops the front — measured 27 of 85 user messages surviving
-  // on an 11 MB session. Chunking the condensed text loses nothing.
-  it('skips vcc and extracts every condensed chunk when the window needs more than one chunk', async () => {
+  it('extracts every condensed chunk when the window needs more than one chunk', async () => {
     const db = freshDb();
     const filler = 'x'.repeat(2_000);
     const big = [userMsg("FIRST-MESSAGE no, don't use global variables here")];
@@ -407,41 +406,14 @@ describe('reflect', () => {
     }
     const p = makeTranscript(big);
     const received: string[] = [];
-    let vccCalled = false;
-    const fakeVcc = {
-      compactWindowLines: () => { vccCalled = true; return { ok: true as const, text: 'compacted' }; },
-      compactFileInPlace: () => ({ ok: true as const, text: 'shrunk' }),
-    };
 
     await reflect(db, { session_id: 's-big', transcript_path: p, project: 'proj' }, {
-      extract: async (text, ctx) => { received.push(`${ctx.source}:${text}`); return []; },
+      extract: async (text) => { received.push(text); return []; },
       embed: async (t) => vecFromText(t),
-      vcc: fakeVcc,
     });
 
-    expect(vccCalled).toBe(false);
     expect(received.length).toBeGreaterThan(1);
-    expect(received.every((r) => r.startsWith('generic:'))).toBe(true);
     expect(received[0]).toContain('FIRST-MESSAGE');
-    db.close();
-  });
-
-  it('falls back to window.text when compactWindowLines fails', async () => {
-    const db = freshDb();
-    const p = makeTranscript(SIGNAL_TRANSCRIPT);
-    let receivedText = '';
-    const fakeVcc = {
-      compactWindowLines: () => ({ ok: false as const, error: 'boom' }),
-      compactFileInPlace: () => ({ ok: true as const, text: 'shrunk' }),
-    };
-
-    await reflect(db, { session_id: 's8', transcript_path: p, project: 'proj' }, {
-      extract: async (text) => { receivedText = text; return [candA]; },
-      embed: async (t) => vecFromText(t),
-      vcc: fakeVcc,
-    });
-
-    expect(receivedText).toContain("no, don't use global variables here");
     db.close();
   });
 
@@ -575,38 +547,14 @@ describe('reflect', () => {
       }
     }
 
-    it('scrubs strict-kind secrets from extractor input when vcc succeeds', async () => {
+    it('scrubs strict-kind secrets from extractor input', async () => {
       const db = freshDb();
       const p = makeTranscript(SECRET_TRANSCRIPT);
       let receivedText = '';
-      const fakeVcc = {
-        compactWindowLines: () => ({ ok: true as const, text: SECRET_WINDOW_TEXT }),
-        compactFileInPlace: () => ({ ok: true as const, text: 'shrunk' }),
-      };
 
-      await reflect(db, { session_id: 'sec-vcc-ok', transcript_path: p, project: 'proj' }, {
+      await reflect(db, { session_id: 'sec-gate1', transcript_path: p, project: 'proj' }, {
         extract: async (text) => { receivedText = text; return []; },
         embed: async () => null,
-        vcc: fakeVcc,
-      });
-
-      assertGate1Scrubbed(receivedText);
-      db.close();
-    });
-
-    it('scrubs strict-kind secrets from extractor input when vcc fails (raw window.text fallback)', async () => {
-      const db = freshDb();
-      const p = makeTranscript(SECRET_TRANSCRIPT);
-      let receivedText = '';
-      const fakeVcc = {
-        compactWindowLines: () => ({ ok: false as const, error: 'boom' }),
-        compactFileInPlace: () => ({ ok: true as const, text: 'shrunk' }),
-      };
-
-      await reflect(db, { session_id: 'sec-vcc-fail', transcript_path: p, project: 'proj' }, {
-        extract: async (text) => { receivedText = text; return []; },
-        embed: async () => null,
-        vcc: fakeVcc,
       });
 
       assertGate1Scrubbed(receivedText);

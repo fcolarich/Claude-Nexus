@@ -7,6 +7,7 @@
  */
 
 import { callModelStrict, parseJsonLoose } from '../core/llm.js';
+import { getNexusConfig } from '../core/config.js';
 import type { MemoryType, DecayClass, AtomScope, PromotionTarget } from '../core/types.js';
 import { decayFor } from '../core/decay.js';
 
@@ -202,6 +203,6 @@ export async function extractMemories(condensed: string, ctx: { project: string 
   const userPrompt = buildUserPrompt(condensed, ctx);
   // Strict: reflect() advances the transcript cursor on a successful return,
   // so a model failure must propagate rather than look like an empty result.
-  const raw = await callModelStrict(SYSTEM_PROMPT, userPrompt);
+  const raw = await callModelStrict(SYSTEM_PROMPT, userPrompt, getNexusConfig().extraction.capture_model);
   return refineCandidates(parseCandidates(raw));
 }
