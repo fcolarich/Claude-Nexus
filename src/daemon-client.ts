@@ -36,9 +36,6 @@ import {
   type DistillResponse,
   type CrossrefRequest,
   type CrossrefResponse,
-  type PromotionsRequest,
-  type PromotionsResponse,
-  type MarkPromotedRequest,
   type DaemonErrorBody,
   type DaemonErrorCode,
 } from './daemon-protocol.js';
@@ -201,8 +198,6 @@ export interface DaemonClient {
   consolidate(): Promise<ConsolidateResponse>;
   distill(req: DistillRequest): Promise<DistillResponse>;
   crossref(req: CrossrefRequest): Promise<CrossrefResponse>;
-  promotions(req: PromotionsRequest): Promise<PromotionsResponse>;
-  markPromoted(req: MarkPromotedRequest): Promise<string>;
 }
 
 // One in-flight merge call can outlive the budget by its own 120s timeout, plus the sanitize/commit tail.
@@ -240,8 +235,6 @@ function makeClient(cfg: NexusConfig, port: number, token: string): DaemonClient
       port, 'POST', ROUTES.distill, token, req,
     ),
     crossref: (req) => callJson<CrossrefResponse>(cfg, port, 'POST', ROUTES.crossref, token, req),
-    promotions: (req) => callJson<PromotionsResponse>(cfg, port, 'POST', ROUTES.promotions, token, req),
-    markPromoted: (req) => text(ROUTES.markPromoted, req),
   };
 }
 

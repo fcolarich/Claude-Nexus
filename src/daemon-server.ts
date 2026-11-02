@@ -23,7 +23,6 @@ import { runWithBusyRetry } from './core/db-retry.js';
 import { ensureToken, isAuthorized } from './daemon-auth.js';
 import { resolveProjectFromCwd } from './core/project-root.js';
 import { crossref } from './core/crossref.js';
-import { getPromotionCandidates } from './core/promotions.js';
 import { extractIdentifiers, unionIdentifiers } from './core/identifiers.js';
 import type { Atom, MemoryType, DecayClass } from './core/types.js';
 import {
@@ -73,9 +72,6 @@ import {
   type DistillResponse,
   type CrossrefRequest,
   type CrossrefResponse,
-  type PromotionsRequest,
-  type PromotionsResponse,
-  type MarkPromotedRequest,
   type DaemonErrorCode,
 } from './daemon-protocol.js';
 
@@ -653,39 +649,6 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
     writeJson(res, 200, { entries } satisfies CrossrefResponse);
   }
 
-  async function handlePromotions(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const body = (await readJsonBody(req)) as Partial<PromotionsRequest>;
-    const effectiveProject = body.project ?? (body.cwd ? resolveProjectFromCwd(db, body.cwd) : undefined);
-    const rows = getPromotionCandidates(db, { project: effectiveProject, target: body.target });
-    writeJson(res, 200, { rows } satisfies PromotionsResponse);
-  }
-
-  async function handleMarkPromoted(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const body = (await readJsonBody(req)) as Partial<MarkPromotedRequest>;
-    if (typeof body.id !== 'string' || typeof body.artifactRef !== 'string') {
-      writeError(res, 400, 'bad_request', 'missing or invalid required fields: id, artifactRef');
-      return;
-    }
-    const memory = getMemory(db, body.id);
-    if (!memory) {
-      writeJson(res, 200, { text: `Error: memory not found with id ${body.id}` } satisfies TextResponse);
-      return;
-    }
-    const firstSentence = memory.body.split(/(?<=[.!?])\s/)[0].trim();
-    const newBody = firstSentence && !firstSentence.includes(body.artifactRef)
-      ? `${firstSentence} → ${body.artifactRef}`
-      : firstSentence;
-    const newIdentifiers = unionIdentifiers(memory.identifiers, extractIdentifiers(newBody));
-
-    runWithBusyRetry(() => db.prepare(
-      `UPDATE memories SET body = ?, promoted_to = ?, identifiers = ?, updated_at = datetime('now') WHERE id = ?`
-    ).run(newBody, body.artifactRef, JSON.stringify(newIdentifiers), body.id));
-
-    embedMemory(db, body.id).catch(() => {});
-
-    writeJson(res, 200, { text: `"${memory.title}" marked promoted → ${body.artifactRef}` } satisfies TextResponse);
-  }
-
   async function handleShutdown(res: ServerResponse): Promise<void> {
     writeJson(res, 202, { stopping: true });
     setImmediate(() => {
@@ -716,8 +679,6 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
     [ROUTES.consolidate]: 'POST',
     [ROUTES.distill]: 'POST',
     [ROUTES.crossref]: 'POST',
-    [ROUTES.promotions]: 'POST',
-    [ROUTES.markPromoted]: 'POST',
     [ROUTES.shutdown]: 'POST',
   };
 
@@ -768,8 +729,6 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
       case ROUTES.consolidate: return handleConsolidate(req, res);
       case ROUTES.distill: return handleDistill(req, res);
       case ROUTES.crossref: return handleCrossref(req, res);
-      case ROUTES.promotions: return handlePromotions(req, res);
-      case ROUTES.markPromoted: return handleMarkPromoted(req, res);
       case ROUTES.shutdown: return handleShutdown(res);
     }
   }

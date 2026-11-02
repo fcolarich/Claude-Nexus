@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import { getNexusConfig } from '../core/config.js';
 import { ensureDaemonReady, type DaemonClient } from '../daemon-client.js';
-import { formatSearchResults, formatCrossrefResults, formatPromotionCandidates, formatCaptureStatus, formatRecallLedger } from './format.js';
+import { formatSearchResults, formatCrossrefResults, formatCaptureStatus, formatRecallLedger } from './format.js';
 import { getRecallLedgerStats } from '../core/recall-events.js';
 import type { MemoryType, DecayClass } from '../core/types.js';
 
@@ -749,75 +749,6 @@ server.tool(
     const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
     const entries = await crossref(db, query, { project: effectiveProject, limit });
     return { content: [{ type: 'text', text: formatCrossrefResults(entries) }] };
-  }
-);
-
-// ── nexus_promotions ─────────────────────────────────────────────────
-
-server.tool(
-  'nexus_promotions',
-  'List memories flagged as promotion candidates (promotion_target != none, not yet promoted, not rejected, not superseded) that have proven useful: recalled 3+ times or judged helpful at least once. Grouped by target type. Read-only — never writes.',
-  {
-    project: z.string().optional().describe('Filter by project slug'),
-    cwd:     z.string().optional().describe('Caller working directory — derives project slug automatically. Use instead of project.'),
-    target:  z.enum(['adr', 'ddr', 'best_practice', 'recipe', 'note']).optional().describe('Filter by promotion target type'),
-  },
-  async ({ project, cwd, target }) => {
-    const client = await getDaemonClient();
-    if (client) {
-      try {
-        const { rows } = await client.promotions({ project, cwd, target });
-        return { content: [{ type: 'text', text: formatPromotionCandidates(rows) }] };
-      } catch { /* fall through to degraded */ }
-    }
-
-    const db = await getDegradedDb();
-    const { resolveProjectFromCwd } = await import('../core/project-root.js');
-    const { getPromotionCandidates } = await import('../core/promotions.js');
-    const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
-    const rows = getPromotionCandidates(db, { project: effectiveProject, target });
-    return { content: [{ type: 'text', text: formatPromotionCandidates(rows) }] };
-  }
-);
-
-// ── nexus_mark_promoted ──────────────────────────────────────────────
-
-server.tool(
-  'nexus_mark_promoted',
-  'Mark a memory as promoted to an external artifact (ADR, DDR, best-practice doc, etc.). Rewrites the body to a thin pointer (first sentence → artifact_ref) and re-embeds. review_status is never touched.',
-  {
-    id:           z.string().describe('Memory id to promote'),
-    artifact_ref: z.string().describe('Reference to the promoted artifact (e.g. "ADR-013", "ddr-005-promotion-classification.md")'),
-  },
-  async ({ id, artifact_ref }) => {
-    const client = await getDaemonClient();
-    if (client) {
-      try {
-        const text = await client.markPromoted({ id, artifactRef: artifact_ref });
-        return { content: [{ type: 'text', text }] };
-      } catch { /* fall through to degraded */ }
-    }
-
-    const db = await getDegradedDb();
-    const { getMemory, embedMemory } = await import('../core/memories.js');
-    const { extractIdentifiers, unionIdentifiers } = await import('../core/identifiers.js');
-    const memory = getMemory(db, id);
-    if (!memory) {
-      return { content: [{ type: 'text', text: `Error: memory not found with id ${id}` }] };
-    }
-    const firstSentence = memory.body.split(/(?<=[.!?])\s/)[0].trim();
-    const newBody = firstSentence && !firstSentence.includes(artifact_ref)
-      ? `${firstSentence} → ${artifact_ref}`
-      : firstSentence;
-    const newIdentifiers = unionIdentifiers(memory.identifiers, extractIdentifiers(newBody));
-
-    db.prepare(
-      `UPDATE memories SET body = ?, promoted_to = ?, identifiers = ?, updated_at = datetime('now') WHERE id = ?`
-    ).run(newBody, artifact_ref, JSON.stringify(newIdentifiers), id);
-
-    embedMemory(db, id).catch(() => {});
-
-    return { content: [{ type: 'text', text: `"${memory.title}" marked promoted → ${artifact_ref}` }] };
   }
 );
 

@@ -11,12 +11,11 @@
 // inline in mcp/server.ts. This duplicates rendering logic between
 // daemon-server.ts and mcp/server.ts's degraded branch for tools that don't
 // have an extracted core/*+format.ts pair; daemon-contract-parity.test.ts is
-// the guard against the two drifting. /search, /crossref, and /promotions
-// are the exception — they carry structured data because core/crossref.ts,
-// core/promotions.ts, and mcp/format.ts already exist and are shared by both
+// the guard against the two drifting. /search and /crossref
+// are the exception — they carry structured data because core/crossref.ts
+// and mcp/format.ts already exist and are shared by both
 // modes directly, so no duplication exists there to drift.
 import type { CrossrefEntry } from './core/crossref.js';
-import type { PromotionCandidate } from './core/promotions.js';
 import type { hybridSearch, hybridSearchMemories } from './core/search.js';
 import type { MemoryType } from './core/types.js';
 import type { ConsolidateResult } from './core/consolidate.js';
@@ -44,8 +43,6 @@ export const ROUTES = {
   consolidate: '/consolidate',
   distill: '/distill',
   crossref: '/crossref',
-  promotions: '/promotions',
-  markPromoted: '/mark_promoted',
   shutdown: '/shutdown',
 } as const;
 
@@ -191,17 +188,6 @@ export interface CrossrefRequest {
   limit?: number;
 }
 export interface CrossrefResponse { entries: CrossrefEntry[] }
-
-// ── /promotions ──────────────────────────────────────────────────────
-export interface PromotionsRequest {
-  project?: string;
-  cwd?: string;
-  target?: 'adr' | 'ddr' | 'best_practice' | 'recipe' | 'note';
-}
-export interface PromotionsResponse { rows: PromotionCandidate[] }
-
-// ── /mark_promoted ───────────────────────────────────────────────────
-export interface MarkPromotedRequest { id: string; artifactRef: string }
 
 // ── /stats ───────────────────────────────────────────────────────────
 export type StatsRequest = Record<string, never>;

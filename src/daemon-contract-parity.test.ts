@@ -5,7 +5,7 @@
  * JSON-RPC response text is byte-identical between the two. This is the
  * actual black-box contract the design relies on: daemon-server.ts and
  * mcp/server.ts's degraded branch are two hand-duplicated copies of the
- * same rendering logic for most tools (only search/crossref/promotions
+ * same rendering logic for most tools (only search/crossref
  * share code via core/*+format.ts), so only a real end-to-end run can catch
  * drift between them.
  */

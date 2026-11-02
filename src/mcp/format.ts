@@ -6,7 +6,6 @@
  */
 import type { hybridSearch, hybridSearchMemories, getStats } from '../core/search.js';
 import type { CrossrefEntry } from '../core/crossref.js';
-import type { PromotionCandidate } from '../core/promotions.js';
 import type { RecallLedgerStats } from '../core/recall-events.js';
 
 type AtomResult = Awaited<ReturnType<typeof hybridSearch>>[number];
@@ -84,27 +83,4 @@ export function formatCrossrefResults(entries: CrossrefEntry[]): string {
     parts.push(`### ${e.title}${badge}\n_${e.atomType} | score: ${e.score.toFixed(2)}_\n\n${e.snippet}`);
   }
   return parts.join('\n\n');
-}
-
-export function formatPromotionCandidates(rows: PromotionCandidate[]): string {
-  if (rows.length === 0) return 'No promotion candidates found.';
-
-  const grouped = new Map<string, PromotionCandidate[]>();
-  for (const row of rows) {
-    const bucket = grouped.get(row.promotionTarget) ?? [];
-    bucket.push(row);
-    grouped.set(row.promotionTarget, bucket);
-  }
-
-  const sections: string[] = [];
-  for (const [tgt, candidates] of grouped) {
-    const lines = candidates.map(c => {
-      const session = c.sourceSessionId ? ` session:${c.sourceSessionId.slice(0, 8)}` : '';
-      const conf = (c.confidence * 100).toFixed(0);
-      return `- **${c.title}** (${conf}%${session})\n  ${c.body.slice(0, 200).replace(/\n/g, ' ')}\n  _id: ${c.id}_`;
-    });
-    sections.push(`## ${tgt}\n\n${lines.join('\n')}`);
-  }
-
-  return `# Promotion Candidates (${rows.length} total)\n\n${sections.join('\n\n')}`;
 }
