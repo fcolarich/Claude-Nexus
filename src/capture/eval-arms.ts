@@ -5,12 +5,31 @@
  * token usage the cache analysis needs. Nothing here is used by production capture.
  */
 
+import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { parseJsonLoose } from '../core/llm.js';
-import type { MemoryCandidate } from './extract.js';
+import { SYSTEM_PROMPT, EXTRACT_INSTRUCTION, type MemoryCandidate } from './extract.js';
+
+/**
+ * System prompt for every forked call. The production extraction rules cannot sit in the
+ * system prompt of a fork: with them there, both models ignore "Reply OK" in the load turn,
+ * extract anyway, and every fork then carries its parent's own answer in its history.
+ */
+export const NEUTRAL_SYSTEM = 'You are a careful reader of Claude Code session transcripts. Follow the instructions in each user message exactly.';
+
+/** Turn 2 of A1/A2: the production system prompt moved into the user message, then the production closing line. */
+export function buildForkExtractTurn(): string {
+	return `${SYSTEM_PROMPT}\n\n${EXTRACT_INSTRUCTION}`;
+}
+
+/** Stable id of a candidate across arms and modes: identical title and body are the same memory. */
+export function candidateKey(c: Pick<MemoryCandidate, 'title' | 'body'>): string {
+	const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+	return createHash('sha1').update(`${norm(c.title)}\n${norm(c.body)}`).digest('hex').slice(0, 12);
+}
 
 export const PASS2_REASONS = ['derivable', 'narration', 'no_trigger', 'out_of_scope', 'unsupported', 'duplicate', 'ok'] as const;
 export type Pass2Reason = (typeof PASS2_REASONS)[number];
@@ -30,7 +49,7 @@ Keep a candidate only if ALL of these hold:
 Candidates:
 ${list}
 
-Do not rewrite candidates and do not add new ones. This message's output format replaces the one in the system prompt: reply with a JSON array only, one object per candidate, no prose and no fences:
+Do not rewrite candidates and do not add new ones. Reply with a JSON array only, one object per candidate, no prose and no fences:
 [{"id": 1, "verdict": "keep" | "discard", "reason": "<code>"}]
 reason is one of: ${PASS2_REASONS.join(', ')} ("ok" for keep; for discard the main failing criterion; "duplicate" if it restates another candidate).`;
 }
