@@ -5,7 +5,8 @@
  * RUNNER_MIN_NEW_LINES new lines, cut at turn boundaries) and writes
  * .flow/memory-extraction-eval/sample.json with the raw and VCC text per unit.
  *
- * Usage: node scripts/eval-arms-sample.mjs [--seed N] [--per-session 3] [--dry]
+ * Usage: node scripts/eval-arms-sample.mjs [--seed N] [--per-session 3] [--dry] [--out FILE] [--exclude SAMPLE.json]
+ * --out writes a different file (default sample.json); --exclude skips sessions already in another sample.
  * Needs a fresh `npx tsc` (imports from dist/).
  */
 
@@ -24,6 +25,9 @@ const argOf = (name, dflt) => { const i = args.indexOf(name); return i === -1 ? 
 const SEED = Number(argOf('--seed', 20261102));
 const PER_SESSION = Number(argOf('--per-session', 3));
 const dry = args.includes('--dry');
+const OUT_FILE = argOf('--out', 'sample.json');
+const EXCLUDE = argOf('--exclude', null);
+const excludedSessions = new Set(EXCLUDE ? JSON.parse(readFileSync(EXCLUDE, 'utf8')).sessions.map((s) => s.sessionId) : []);
 
 const MIN_NEW_LINES = 150;
 const MIN_USER_TURNS = Number(argOf("--min-turns", 5));
@@ -138,6 +142,7 @@ try {
 			if (statSync(f).size < 20_000) continue;
 			const s = scan(f);
 			if (s.start === null || s.turnStarts.length < MIN_USER_TURNS) continue;
+			if (excludedSessions.has(f.split(/[\\/]/).pop().replace(/\.jsonl$/, ''))) continue;
 			const group = s.start >= RECENT_FROM ? 'recent' : s.start >= OLD_FROM && s.start <= OLD_TO ? 'old' : null;
 			if (group) scanned.push({ file: f, group, ...s });
 		}
@@ -199,6 +204,6 @@ if (dry) {
 } else {
 	const outDir = join(process.cwd(), '.flow', 'memory-extraction-eval');
 	mkdirSync(outDir, { recursive: true });
-	writeFileSync(join(outDir, 'sample.json'), JSON.stringify({ seed: SEED, generatedAt: new Date().toISOString(), shortfalls, sessions, units }, null, 1));
-	console.log(`wrote ${join(outDir, 'sample.json')}`);
+	writeFileSync(join(outDir, OUT_FILE), JSON.stringify({ seed: SEED, generatedAt: new Date().toISOString(), shortfalls, sessions, units }, null, 1));
+	console.log(`wrote ${join(outDir, OUT_FILE)}`);
 }
