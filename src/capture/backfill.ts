@@ -37,6 +37,7 @@ interface SessionRow {
   jsonl_path: string;
   project: string;
   message_count: number;
+  cwd: string | null;
 }
 
 /** Pick the sessions a backfill run would process. */
@@ -51,7 +52,7 @@ export function selectBackfillSessions(db: Database.Database, opts: BackfillOpti
   if (opts.since) { where.push('(last_active >= @since OR started_at >= @since)'); params.since = opts.since; }
 
   return db.prepare(`
-    SELECT session_id, jsonl_path, project, message_count FROM sessions
+    SELECT session_id, jsonl_path, project, message_count, cwd FROM sessions
     WHERE ${where.join(' AND ')}
     ORDER BY last_active DESC
     LIMIT @limit
@@ -84,6 +85,7 @@ export async function backfillSessions(
         session_id: s.session_id,
         transcript_path: s.jsonl_path,
         project: s.project,
+        cwd: s.cwd ?? undefined,
       }, deps);
       result.processed++;
       result.inserted += r.inserted;

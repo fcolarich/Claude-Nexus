@@ -297,6 +297,9 @@ export function buildFindingsSystemPrompt(audit = false): string {
   return audit ? FINDINGS_SYSTEM_PROMPT + AUDIT_ADDENDUM : FINDINGS_SYSTEM_PROMPT;
 }
 
+/** Injectable for testing — reflect() accepts a fake of this shape for the routing path. */
+export type FindingsExtractor = (condensed: string, ctx: { project: string | null; digest?: string }) => Promise<Findings>;
+
 export const FINDINGS_INSTRUCTION = 'Classify the findings in the transcript above. Reply with the JSON array only.';
 
 export function buildFindingsPrompt(condensed: string, ctx: { project: string | null; digest?: string }): string {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { writeFileSync, mkdtempSync } from 'fs';
-import { join } from 'path';
+import { writeFileSync, mkdtempSync, existsSync } from 'fs';
+import { join, basename } from 'path';
 import { tmpdir } from 'os';
 import Database from 'better-sqlite3';
 import { openDatabase, initializeSchema } from '../core/database.js';
@@ -85,6 +85,22 @@ describe('backfillSessions', () => {
     expect(r.processed).toBe(1);
     expect(r.inserted).toBe(1);
     expect((db.prepare(`SELECT COUNT(*) c FROM memories`).get() as { c: number }).c).toBe(1);
+    db.close();
+  });
+
+  it('passes the stored session cwd so routed findings land under the right repo', async () => {
+    const db = freshDb();
+    insertSession(db, { id: 's1', messages: 20, jsonl: makeTranscript() });
+    const cwd = mkdtempSync(join(tmpdir(), 'nexus-bf-repo-'));
+    db.prepare(`UPDATE sessions SET cwd = ? WHERE session_id = 's1'`).run(cwd);
+    const root = join(mkdtempSync(join(tmpdir(), 'nexus-bf-inbox-')), 'inbox');
+    const r = await backfillSessions(db, {}, {
+      routing: 'on',
+      extractFindings: async () => ({ memories: [], routes: [{ kind: 'bug', title: 'A bug', body: 'seen once' }], dropped: [] }),
+      inbox: { root, spool: root + '-spool' },
+    });
+    expect(r.processed).toBe(1);
+    expect(existsSync(join(root, basename(cwd), 'bugs'))).toBe(true);
     db.close();
   });
 });

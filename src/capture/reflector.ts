@@ -21,11 +21,14 @@ import { callModel } from '../core/llm.js';
 import { expandMemory } from './expand.js';
 import { readTranscriptWindow, chunkText } from './transcript.js';
 import { classifyOrigin } from './origin.js';
-import { extractMemories, ADR_REF_RE, type Extractor, type MemoryCandidate } from './extract.js';
+import { extractMemories, extractFindings, type Extractor, type FindingsExtractor, type MemoryCandidate, type RouteFinding } from './extract.js';
 import { readDecisionIndex } from './docspine.js';
+import { buildDestinationDigest } from './destination-digest.js';
+import { writeInboxEntry, type WriteOpts } from './inbox.js';
+import { resolveGitProjectRoot } from '../core/project-root.js';
+import { basename } from 'path';
 import { compactWindowLines, compactFileInPlace, compactToParallelFile } from './vcc-bridge.js';
 import { redactSecrets, redactCandidate, type RedactionMode, type RedactionResult } from './secrets.js';
-import type { Memory } from '../core/types.js';
 
 export interface ReflectOptions {
   session_id: string;
@@ -58,7 +61,14 @@ const LOCK_MINUTES = 10;
 const GLOBAL_ELIGIBLE_TYPES = new Set(['preference', 'correction', 'tool_quirk']);
 
 export interface ReflectDeps {
+  /** Legacy extractor, used when capture.routing is off. */
   extract?: Extractor;
+  /** Routing extractor, used when capture.routing is on. */
+  extractFindings?: FindingsExtractor;
+  /** Overrides capture.routing. */
+  routing?: 'on' | 'off';
+  /** Inbox location overrides (tests). */
+  inbox?: WriteOpts;
   embed?: (text: string) => Promise<Float32Array | null>;
   vcc?: {
     compactWindowLines: typeof compactWindowLines;
@@ -82,8 +92,9 @@ export interface ReflectResult {
   extracted: number;
   inserted: number;
   merged: number;
-  upgraded: number;
   expanded?: number;
+  /** Route findings written to the inbox (or its spool) this run. */
+  routed?: number;
   touchedIds: string[]; // every memory id inserted/reconfirmed/superseded this run — for scoped export
   skipped: boolean;     // Observer gate skipped the LLM call
   deferred?: boolean;                // too few new lines yet — cursor held, retried next firing
@@ -106,23 +117,6 @@ function safeRedact(fn: typeof redactSecrets, text: string, mode: RedactionMode)
     console.error('[claude-nexus] secret redaction failed, text passed through unmodified:', err);
     return { text, redactions: [] };
   }
-}
-
-/**
- * Fix 1 — ADR-reference demotion. A `reference` candidate carrying a real
- * ADR/DDR id supersedes an earlier `decision` row it duplicates, regardless of
- * that row's `promotion_target` (broadened per design Decision 2). Everything
- * else falls through to the ordinary touch-and-continue dedup path.
- */
-function isReferenceUpgrade(candidate: MemoryCandidate, matched: Memory, validIds: Set<string>): boolean {
-  if (candidate.memory_type !== 'reference'
-    || !ADR_REF_RE.test(candidate.body)
-    || matched.memory_type !== 'decision'
-    || matched.superseded_by != null) {
-    return false;
-  }
-  const id = (candidate.body.match(ADR_REF_RE) ?? [])[0]?.toUpperCase();
-  return !!id && validIds.has(id);
 }
 
 /**
@@ -152,7 +146,7 @@ export async function reflect(
   if (origin.excluded) {
     return {
       session_id: opts.session_id, project: opts.project, newLines: 0,
-      extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true,
+      extracted: 0, inserted: 0, merged: 0, touchedIds: [], skipped: true,
       excluded_reason: origin.reason,
     };
   }
@@ -189,7 +183,7 @@ export async function reflect(
   // Observer gate — nothing worth an LLM call. Advance past these lines anyway.
   if (window.newLines === 0 || !window.hasSignal) {
     advanceCursor(window.totalLines, false);
-    return { session_id: opts.session_id, project: opts.project, newLines: window.newLines, extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true };
+    return { session_id: opts.session_id, project: opts.project, newLines: window.newLines, extracted: 0, inserted: 0, merged: 0, touchedIds: [], skipped: true };
   }
 
   // Throttle: wait for a few turns' worth of material rather than paying for
@@ -198,7 +192,7 @@ export async function reflect(
   if (!opts.force && window.newLines < minNewLines) {
     return {
       session_id: opts.session_id, project: opts.project, newLines: window.newLines,
-      extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true, deferred: true,
+      extracted: 0, inserted: 0, merged: 0, touchedIds: [], skipped: true, deferred: true,
     };
   }
 
@@ -211,7 +205,7 @@ export async function reflect(
   if (claimed === 0) {
     return {
       session_id: opts.session_id, project: opts.project, newLines: window.newLines,
-      extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true, busy: true,
+      extracted: 0, inserted: 0, merged: 0, touchedIds: [], skipped: true, busy: true,
     };
   }
   const releaseLock = () =>
@@ -226,32 +220,81 @@ export async function reflect(
   extractionText = gate1.text;
   allRedactions.push(...gate1.redactions);
 
-  const decisions = readDecisionIndex(opts.cwd);
-  const validIds = new Set(decisions.map((d) => d.split(':')[0].trim().toUpperCase()));
-  // Extract the WHOLE window, chunk by chunk. Cropping to the most recent
-  // chunk while advancing the cursor past the rest is exactly how the front
-  // of a long session used to disappear.
-  //
-  // A failed extraction must NOT advance the cursor — those lines would be
-  // skipped permanently. Only a successful pass over every chunk (even one
-  // yielding nothing) means "this window has been processed".
-  const extractionChunks = chunkText(extractionText);
-  let rawCandidates: MemoryCandidate[];
-  try {
-    rawCandidates = [];
-    for (const chunk of extractionChunks) {
-      rawCandidates.push(...await extract(chunk, { project: opts.project, decisions }));
-    }
-  } catch (err) {
+  const routingOn = (deps.routing ?? cfg.routing) === 'on';
+  const repoPath = opts.cwd ? resolveGitProjectRoot(opts.cwd) : undefined;
+  const digest = routingOn ? buildDestinationDigest(repoPath) : '';
+  const decisions = routingOn ? [] : readDecisionIndex(opts.cwd);
+
+  // A failure before the window is fully processed must NOT advance the cursor:
+  // those lines would be skipped permanently.
+  const holdCursor = (what: string, err: unknown): ReflectResult => {
     const message = (err as Error).message;
-    console.error(`[claude-nexus] extraction failed for session ${opts.session_id}, cursor held at ${fromIndex}:`, message);
+    console.error(`[claude-nexus] ${what} failed for session ${opts.session_id}, cursor held at ${fromIndex}:`, message);
     db.prepare(`UPDATE sessions SET last_reflect_error = ? WHERE session_id = ?`).run(message, opts.session_id);
     releaseLock();
     return {
       session_id: opts.session_id, project: opts.project, newLines: window.newLines,
-      extracted: 0, inserted: 0, merged: 0, upgraded: 0, touchedIds: [], skipped: true,
+      extracted: 0, inserted: 0, merged: 0, touchedIds: [], skipped: true,
       extraction_failed: true,
     };
+  };
+
+  // Extract the WHOLE window, chunk by chunk. Cropping to the most recent
+  // chunk while advancing the cursor past the rest is exactly how the front
+  // of a long session used to disappear. Only a successful pass over every
+  // chunk (even one yielding nothing) means "this window has been processed".
+  const extractionChunks = chunkText(extractionText);
+  const rawCandidates: MemoryCandidate[] = [];
+  const rawRoutes: RouteFinding[] = [];
+  try {
+    for (const chunk of extractionChunks) {
+      if (routingOn) {
+        const found = await (deps.extractFindings ?? extractFindings)(chunk, { project: opts.project, digest });
+        rawCandidates.push(...found.memories);
+        rawRoutes.push(...found.routes);
+      } else {
+        rawCandidates.push(...await extract(chunk, { project: opts.project, decisions }));
+      }
+    }
+  } catch (err) {
+    return holdCursor('extraction', err);
+  }
+
+  // Route findings go to the inbox BEFORE any memory is written, so a crash in
+  // between re-extracts the window (entry filenames are content-addressed) rather
+  // than losing the routed half. The inbox falls back to a local spool; only when
+  // both fail is the cursor held.
+  let routed = 0;
+  const redactRoute = (r: RouteFinding): RouteFinding => {
+    try {
+      const { candidate, redactions } = redactCandidate({ ...r, tags: [] as string[] }, deps.redact ?? redactSecrets);
+      allRedactions.push(...redactions);
+      const { tags: _tags, ...clean } = candidate;
+      return clean;
+    } catch (err) {
+      console.error('[claude-nexus] secret redaction failed, route passed through unmodified:', err);
+      return r;
+    }
+  };
+  try {
+    for (const raw of rawRoutes) {
+      const route = redactRoute(raw);
+      writeInboxEntry({
+        kind: route.kind,
+        repo: repoPath ? basename(repoPath) : '_unassigned',
+        repo_path: repoPath ?? '',
+        project_slug: opts.project ?? '',
+        session_id: opts.session_id,
+        source: 'capture',
+        created: new Date().toISOString(),
+        title: route.title,
+        body: route.body,
+        unity_version: route.unity_version,
+      }, deps.inbox);
+      routed++;
+    }
+  } catch (err) {
+    return holdCursor('inbox write', err);
   }
 
   // Gate 2 (D-012): rewrite the candidate array before embed()/findSimilarMemory()/
@@ -271,7 +314,6 @@ export async function reflect(
 
   let inserted = 0;
   let merged = 0;
-  let upgraded = 0;
   let expanded = 0;
   const touchedIds: string[] = [];
 
@@ -288,47 +330,6 @@ export async function reflect(
     if (vec) {
       const sim = findSimilarMemory(db, normalize(vec), { scope: c.scope, project: memProject, excludeSuperseded: true });
       if (sim && sim.similarity >= cfg.dedup_cosine_threshold) {
-        if (isReferenceUpgrade(c, sim.memory, validIds)) {
-          // Fix 1 — supersede-insert. The matched decision row is content-drifted:
-          // insert the reference pointer as its own content-addressed row, then
-          // mark the old decision row superseded. Both writes share one txn so a
-          // throw leaves the pre-existing touch-only state, never a half-state.
-          const review_status = c.confidence >= cfg.auto_approve_confidence ? 'approved' : 'pending';
-          let res: { id: string; inserted: boolean } | undefined;
-          db.transaction(() => {
-            res = insertMemory(db, {
-              title: c.title,
-              body: c.body,
-              memory_type: c.memory_type,
-              scope: c.scope,
-              project: memProject,
-              confidence: c.confidence,
-              decay_class: c.decay_class,
-              review_status,
-              source_session_id: opts.session_id,
-              discovered_from: null,
-              tags: c.tags,
-              promotion_target: c.promotion_target,
-            });
-            db.prepare(`UPDATE memories SET superseded_by = ?, updated_at = datetime('now') WHERE id = ?`)
-              .run(res.id, sim.memory.id);
-          })();
-
-          if (res!.inserted) {
-            const embedded = await embedMemory(db, res!.id, embed);
-            if (embedded) {
-              await linkMemory(db, res!.id, embed);
-            }
-          } else {
-            // The reference row already existed from an earlier window — still
-            // supersede the decision row above; just reconfirm the reference.
-            touchMemory(db, res!.id);
-          }
-          touchedIds.push(res!.id, sim.memory.id);
-          upgraded++;
-          continue;
-        }
-
         const expandedId = await expandMemory(
           db, sim.memory, c, normalize(vec), embed, deps.merge ?? callModel, opts.session_id
         ).catch(() => null);
@@ -426,8 +427,8 @@ export async function reflect(
     extracted: candidates.length,
     inserted,
     merged,
-    upgraded,
     expanded,
+    routed,
     touchedIds,
     skipped: false,
     redactions: allRedactions.length,

@@ -1,11 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { writeFileSync, mkdtempSync, mkdirSync } from 'fs';
-import { join } from 'path';
+import { writeFileSync, mkdtempSync, mkdirSync, existsSync, readdirSync, readFileSync } from 'fs';
+import { join, basename } from 'path';
 import { tmpdir } from 'os';
 import { openDatabase, initializeSchema } from '../core/database.js';
 import { reflect } from './reflector.js';
 import * as reflectorModule from './reflector.js';
-import type { MemoryCandidate } from './extract.js';
+import type { MemoryCandidate, RouteFinding } from './extract.js';
 import { SECRET_SAMPLES, BENIGN_SAMPLES, SECRET_WINDOW_TEXT } from './secrets.fixtures.js';
 import type { RedactionMode, RedactionResult } from './secrets.js';
 import type { ParallelCompactResult } from './vcc-bridge.js';
@@ -17,22 +17,6 @@ function makeTranscript(entries: object[]): string {
   return p;
 }
 
-/**
- * Fixture for readDecisionIndex()'s cwd -> _documents/decisions/ convention
- * (see docspine.ts). Writes short-form filenames (adr-NNN-slug.md) — the only
- * form the current id-derivation parses correctly (timestamp-form ids are a
- * known separate out-of-scope issue, see impl-spec.md Resolved Open Questions).
- * `entries` are bare ids like '042'; returns the cwd root to pass as opts.cwd.
- */
-function makeDecisions(entries: string[]): string {
-  const dir = mkdtempSync(join(tmpdir(), 'nexus-decisions-'));
-  const decisionsDir = join(dir, '_documents', 'decisions');
-  mkdirSync(decisionsDir, { recursive: true });
-  for (const id of entries) {
-    writeFileSync(join(decisionsDir, `adr-${id}-decision.md`), `# ADR-${id}: Test decision\n\nBody.\n`);
-  }
-  return dir;
-}
 const userMsg = (content: unknown) => ({ type: 'user', message: { role: 'user', content } });
 const asstMsg = (content: unknown) => ({ type: 'assistant', message: { role: 'assistant', content } });
 
@@ -854,202 +838,124 @@ describe('reflect', () => {
     });
   });
 
-  describe('Fix 1 — ADR-reference demotion (supersede-insert)', () => {
-    const decisionCand: MemoryCandidate = {
-      title: 'Use supersede-insert', body: 'Chose supersede-insert to preserve content-addressing on dedup upgrade.',
-      memory_type: 'decision', scope: 'project', decay_class: 'architecture', confidence: 0.9, tags: ['arch'], promotion_target: 'adr',
+  describe('routing on', () => {
+    const route = (over: Partial<RouteFinding> = {}): RouteFinding => ({
+      kind: 'bug', title: 'Retire leaves FTS rows', body: 'delete trigger misses memories_fts; seen in retire.ts.', ...over,
+    });
+    const found = (memories: MemoryCandidate[], routes: RouteFinding[]) => async () => ({ memories, routes, dropped: [] });
+    const dirs = () => ({
+      cwd: mkdtempSync(join(tmpdir(), 'nexus-repo-')),
+      root: join(mkdtempSync(join(tmpdir(), 'nexus-inbox-')), 'inbox'),
+      spool: join(mkdtempSync(join(tmpdir(), 'nexus-spool-')), 'spool'),
+    });
+    const filesUnder = (dir: string): string[] => {
+      if (!existsSync(dir)) return [];
+      return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
     };
-    const refCand: MemoryCandidate = {
-      title: 'Supersede-insert pointer', body: 'Supersede-insert dedup upgrade decision → ADR-042',
-      memory_type: 'reference', scope: 'project', decay_class: 'architecture', confidence: 0.9, tags: ['arch'], promotion_target: 'none',
-    };
-    const noRefCand: MemoryCandidate = {
-      title: 'Some pointer', body: 'A reference candidate with no ADR/DDR id in the body at all.',
-      memory_type: 'reference', scope: 'project', decay_class: 'architecture', confidence: 0.9, tags: ['arch'], promotion_target: 'none',
-    };
 
-    it('happy path — upgrades a decision to a reference when a real ADR id is later cited', async () => {
+    it('writes routes to the inbox before memories and never stores them as memories', async () => {
       const db = freshDb();
-      const cwd = makeDecisions(['042']);
-      const p1 = makeTranscript(SIGNAL_TRANSCRIPT);
-      const r1 = await reflect(db, { session_id: 'u1', transcript_path: p1, project: 'proj', cwd },
-        { extract: async () => [decisionCand], embed: async () => FIXED_VEC });
-      expect(r1.inserted).toBe(1);
-
-      const decisionId = (db.prepare(`SELECT id FROM memories WHERE memory_type = 'decision'`).get() as { id: string }).id;
-
-      const p2 = makeTranscript(SIGNAL_TRANSCRIPT);
-      const r2 = await reflect(db, { session_id: 'u2', transcript_path: p2, project: 'proj', cwd },
-        { extract: async () => [refCand], embed: async () => FIXED_VEC });
-
-      expect(r2.upgraded).toBe(1);
-      expect(r2.merged).toBe(0);
-
-      const decisionRow = db.prepare(`SELECT superseded_by FROM memories WHERE id = ?`).get(decisionId) as { superseded_by: string | null };
-      expect(decisionRow.superseded_by).not.toBeNull();
-
-      const newRow = db.prepare(`SELECT id FROM memories WHERE memory_type = 'reference'`).get() as { id: string } | undefined;
-      expect(newRow?.id).toBe(decisionRow.superseded_by);
-
-      const queueCount = (db.prepare(
-        `SELECT COUNT(*) AS c FROM memories WHERE promotion_target != 'none' AND promoted_to IS NULL AND superseded_by IS NULL`
-      ).get() as { c: number }).c;
-      expect(queueCount).toBe(0);
+      const { cwd, root, spool } = dirs();
+      const p = makeTranscript(SIGNAL_TRANSCRIPT);
+      const r = await reflect(db, { session_id: 'r1', transcript_path: p, project: 'proj', cwd },
+        { routing: 'on', extractFindings: found([candA], [route()]), inbox: { root, spool }, embed: async (t) => vecFromText(t) });
+      expect(r.routed).toBe(1);
+      expect(r.inserted).toBe(1);
+      const files = filesUnder(root);
+      expect(files).toHaveLength(1);
+      const entry = readFileSync(files[0], 'utf8');
+      expect(entry).toContain('kind: bug');
+      expect(entry).toContain('source: capture');
+      expect(entry).toContain(`repo: ${basename(cwd)}`);
+      expect(entry).toContain('session_id: r1');
+      expect(countMemories(db)).toBe(1);
       db.close();
     });
 
-    it('negative — reference candidate has no ADR/DDR id in the body: touch-only', async () => {
+    it('passes the destination digest to the findings extractor', async () => {
       const db = freshDb();
-      const p1 = makeTranscript(SIGNAL_TRANSCRIPT);
-      await reflect(db, { session_id: 'v1', transcript_path: p1, project: 'proj' },
-        { extract: async () => [decisionCand], embed: async () => FIXED_VEC });
-      const decisionId = (db.prepare(`SELECT id FROM memories WHERE memory_type = 'decision'`).get() as { id: string }).id;
-
-      const p2 = makeTranscript(SIGNAL_TRANSCRIPT);
-      const r2 = await reflect(db, { session_id: 'v2', transcript_path: p2, project: 'proj' },
-        { extract: async () => [noRefCand], embed: async () => FIXED_VEC });
-
-      expect(r2.merged).toBe(1);
-      expect(r2.upgraded).toBe(0);
-      const decisionRow = db.prepare(`SELECT superseded_by FROM memories WHERE id = ?`).get(decisionId) as { superseded_by: string | null };
-      expect(decisionRow.superseded_by).toBeNull();
+      const { cwd, root, spool } = dirs();
+      mkdirSync(join(cwd, '_documents', 'bugs'), { recursive: true });
+      writeFileSync(join(cwd, '_documents', 'bugs', 'bug-20261101000000-aa-known.md'),
+        '---\nid: BUG-20261101000000-aa\ntitle: Known open bug\nstatus: open\n---\nbody\n');
+      let digest = '';
+      const p = makeTranscript(SIGNAL_TRANSCRIPT);
+      await reflect(db, { session_id: 'r2', transcript_path: p, project: 'proj', cwd },
+        { routing: 'on', extractFindings: async (_t, ctx) => { digest = ctx.digest ?? ''; return { memories: [], routes: [], dropped: [] }; }, inbox: { root, spool } });
+      expect(digest).toContain('Known open bug');
       db.close();
     });
 
-    it('negative — matched row is not a decision (e.g. convention): touch-only', async () => {
+    it('falls back to the spool when the inbox is unreachable and still advances the cursor', async () => {
       const db = freshDb();
-      const conventionCand: MemoryCandidate = { ...candA }; // memory_type: 'convention'
-      const p1 = makeTranscript(SIGNAL_TRANSCRIPT);
-      await reflect(db, { session_id: 'w1', transcript_path: p1, project: 'proj' },
-        { extract: async () => [conventionCand], embed: async () => FIXED_VEC });
-      const conventionId = (db.prepare(`SELECT id FROM memories WHERE memory_type = 'convention'`).get() as { id: string }).id;
-
-      const p2 = makeTranscript(SIGNAL_TRANSCRIPT);
-      const r2 = await reflect(db, { session_id: 'w2', transcript_path: p2, project: 'proj' },
-        { extract: async () => [refCand], embed: async () => FIXED_VEC });
-
-      expect(r2.merged).toBe(1);
-      expect(r2.upgraded).toBe(0);
-      const conventionRow = db.prepare(`SELECT superseded_by FROM memories WHERE id = ?`).get(conventionId) as { superseded_by: string | null };
-      expect(conventionRow.superseded_by).toBeNull();
+      const { cwd, spool } = dirs();
+      const blocker = join(mkdtempSync(join(tmpdir(), 'nexus-block-')), 'file');
+      writeFileSync(blocker, 'x');
+      const p = makeTranscript(SIGNAL_TRANSCRIPT);
+      const r = await reflect(db, { session_id: 'r3', transcript_path: p, project: 'proj', cwd },
+        { routing: 'on', extractFindings: found([candA], [route()]), inbox: { root: join(blocker, 'inbox'), spool }, embed: async (t) => vecFromText(t) });
+      expect(r.extraction_failed).toBeUndefined();
+      expect(r.routed).toBe(1);
+      expect(filesUnder(spool)).toHaveLength(1);
+      expect((db.prepare(`SELECT last_reflected_index FROM sessions WHERE session_id = 'r3'`).get() as { last_reflected_index: number }).last_reflected_index).toBeGreaterThan(0);
       db.close();
     });
 
-    it('positive — broadened trigger: promotion_target=\'none\' decision row also gets superseded', async () => {
+    it('holds the cursor and writes no memory when both the inbox and the spool fail', async () => {
       const db = freshDb();
-      const cwd = makeDecisions(['042']);
-      const noneDecisionCand: MemoryCandidate = { ...decisionCand, promotion_target: 'none' };
-      const p1 = makeTranscript(SIGNAL_TRANSCRIPT);
-      await reflect(db, { session_id: 'x1', transcript_path: p1, project: 'proj', cwd },
-        { extract: async () => [noneDecisionCand], embed: async () => FIXED_VEC });
-      const decisionId = (db.prepare(`SELECT id FROM memories WHERE memory_type = 'decision'`).get() as { id: string }).id;
-
-      const p2 = makeTranscript(SIGNAL_TRANSCRIPT);
-      const r2 = await reflect(db, { session_id: 'x2', transcript_path: p2, project: 'proj', cwd },
-        { extract: async () => [refCand], embed: async () => FIXED_VEC });
-
-      expect(r2.upgraded).toBe(1);
-      expect(r2.merged).toBe(0);
-      const decisionRow = db.prepare(`SELECT superseded_by FROM memories WHERE id = ?`).get(decisionId) as { superseded_by: string | null };
-      expect(decisionRow.superseded_by).not.toBeNull();
+      const { cwd } = dirs();
+      const blocker = join(mkdtempSync(join(tmpdir(), 'nexus-block-')), 'file');
+      writeFileSync(blocker, 'x');
+      const p = makeTranscript(SIGNAL_TRANSCRIPT);
+      const r = await reflect(db, { session_id: 'r4', transcript_path: p, project: 'proj', cwd },
+        { routing: 'on', extractFindings: found([candA], [route()]), inbox: { root: join(blocker, 'a'), spool: join(blocker, 'b') }, embed: async (t) => vecFromText(t) });
+      expect(r.extraction_failed).toBe(true);
+      expect(countMemories(db)).toBe(0);
+      const row = db.prepare(`SELECT last_reflected_index, last_reflect_error, reflecting_until FROM sessions WHERE session_id = 'r4'`).get() as { last_reflected_index: number; last_reflect_error: string | null; reflecting_until: string | null };
+      expect(row.last_reflected_index).toBe(0);
+      expect(row.last_reflect_error).toBeTruthy();
+      expect(row.reflecting_until).toBeNull();
       db.close();
     });
 
-    it('idempotency / convergence — a third window matching the reference row is touch-only, no re-supersede', async () => {
+    it('redacts secrets in route findings before they reach the inbox', async () => {
       const db = freshDb();
-      const cwd = makeDecisions(['042']);
-      const p1 = makeTranscript(SIGNAL_TRANSCRIPT);
-      await reflect(db, { session_id: 'y1', transcript_path: p1, project: 'proj', cwd },
-        { extract: async () => [decisionCand], embed: async () => FIXED_VEC });
-
-      const p2 = makeTranscript(SIGNAL_TRANSCRIPT);
-      const r2 = await reflect(db, { session_id: 'y2', transcript_path: p2, project: 'proj', cwd },
-        { extract: async () => [refCand], embed: async () => FIXED_VEC });
-      expect(r2.upgraded).toBe(1);
-      expect(countMemories(db)).toBe(2); // decision (superseded) + reference
-
-      const referenceId = (db.prepare(`SELECT id FROM memories WHERE memory_type = 'reference'`).get() as { id: string }).id;
-
-      const p3 = makeTranscript(SIGNAL_TRANSCRIPT);
-      const r3 = await reflect(db, { session_id: 'y3', transcript_path: p3, project: 'proj', cwd },
-        { extract: async () => [refCand], embed: async () => FIXED_VEC });
-
-      expect(r3.upgraded).toBe(0);
-      expect(r3.merged).toBe(1);
-      expect(r3.inserted).toBe(0);
-      expect(countMemories(db)).toBe(2); // no new row, no second supersede
-      const referenceRow = db.prepare(`SELECT superseded_by FROM memories WHERE id = ?`).get(referenceId) as { superseded_by: string | null };
-      expect(referenceRow.superseded_by).toBeNull();
+      const { cwd, root, spool } = dirs();
+      const secret = SECRET_SAMPLES.find((s) => s.kind === 'aws_access_key')!.value;
+      const p = makeTranscript(SIGNAL_TRANSCRIPT);
+      await reflect(db, { session_id: 'r5', transcript_path: p, project: 'proj', cwd },
+        { routing: 'on', extractFindings: found([], [route({ body: `deploy uses key ${secret} in config` })]), inbox: { root, spool } });
+      const text = readFileSync(filesUnder(root)[0], 'utf8');
+      expect(text).not.toContain(secret);
+      expect(text).toContain('[REDACTED:');
       db.close();
     });
 
-    it('rollback — a throw during the supersede UPDATE persists neither the new row nor superseded_by', async () => {
+    it('keeps a route-only window from touching the memories table', async () => {
       const db = freshDb();
-      const cwd = makeDecisions(['042']);
-      const p1 = makeTranscript(SIGNAL_TRANSCRIPT);
-      await reflect(db, { session_id: 'z1', transcript_path: p1, project: 'proj', cwd },
-        { extract: async () => [decisionCand], embed: async () => FIXED_VEC });
-      const decisionId = (db.prepare(`SELECT id FROM memories WHERE memory_type = 'decision'`).get() as { id: string }).id;
-      const beforeCount = countMemories(db);
-
-      const originalPrepare = db.prepare.bind(db);
-      const spy = (sql: string) => {
-        if (sql.includes('SET superseded_by')) {
-          throw new Error('boom — forced supersede failure');
-        }
-        return originalPrepare(sql);
-      };
-      (db as unknown as { prepare: typeof db.prepare }).prepare = spy as unknown as typeof db.prepare;
-
-      const p2 = makeTranscript(SIGNAL_TRANSCRIPT);
-      await expect(reflect(db, { session_id: 'z2', transcript_path: p2, project: 'proj', cwd },
-        { extract: async () => [refCand], embed: async () => FIXED_VEC })).rejects.toThrow();
-
-      (db as unknown as { prepare: typeof db.prepare }).prepare = originalPrepare;
-
-      expect(countMemories(db)).toBe(beforeCount); // no new reference row persisted
-      const decisionRow = db.prepare(`SELECT superseded_by FROM memories WHERE id = ?`).get(decisionId) as { superseded_by: string | null };
-      expect(decisionRow.superseded_by).toBeNull();
+      const { cwd, root, spool } = dirs();
+      const p = makeTranscript(SIGNAL_TRANSCRIPT);
+      const r = await reflect(db, { session_id: 'r6', transcript_path: p, project: 'proj', cwd },
+        { routing: 'on', extractFindings: found([], [route(), route({ kind: 'unity-knowledge', title: 'Addressables leak', body: 'Release handles.', unity_version: '6000.0' })]), inbox: { root, spool } });
+      expect(r.routed).toBe(2);
+      expect(countMemories(db)).toBe(0);
+      expect(filesUnder(root).some((f) => f.includes('UnityKB'))).toBe(true);
       db.close();
     });
+  });
 
-    it('negative — hallucinated citation: candidate cites a plausible but nonexistent ADR id: touch-only', async () => {
+  describe('routing off', () => {
+    it('uses the legacy extractor, never the findings extractor, and writes no inbox entry', async () => {
       const db = freshDb();
-      const cwd = makeDecisions(['042']); // fixture does not contain ADR-999
-      const hallucinatedRefCand: MemoryCandidate = {
-        ...refCand, body: 'Supersede-insert dedup upgrade decision → ADR-999',
-      };
-      const p1 = makeTranscript(SIGNAL_TRANSCRIPT);
-      await reflect(db, { session_id: 'aa1', transcript_path: p1, project: 'proj', cwd },
-        { extract: async () => [decisionCand], embed: async () => FIXED_VEC });
-      const decisionId = (db.prepare(`SELECT id FROM memories WHERE memory_type = 'decision'`).get() as { id: string }).id;
-
-      const p2 = makeTranscript(SIGNAL_TRANSCRIPT);
-      const r2 = await reflect(db, { session_id: 'aa2', transcript_path: p2, project: 'proj', cwd },
-        { extract: async () => [hallucinatedRefCand], embed: async () => FIXED_VEC });
-
-      expect(r2.upgraded).toBe(0);
-      expect(r2.merged).toBe(1);
-      const decisionRow = db.prepare(`SELECT superseded_by FROM memories WHERE id = ?`).get(decisionId) as { superseded_by: string | null };
-      expect(decisionRow.superseded_by).toBeNull();
-      db.close();
-    });
-
-    it('negative — no doc-spine (opts.cwd omitted): fail-closed, touch-only despite a real-shaped citation', async () => {
-      const db = freshDb();
-      const p1 = makeTranscript(SIGNAL_TRANSCRIPT);
-      await reflect(db, { session_id: 'bb1', transcript_path: p1, project: 'proj' },
-        { extract: async () => [decisionCand], embed: async () => FIXED_VEC });
-      const decisionId = (db.prepare(`SELECT id FROM memories WHERE memory_type = 'decision'`).get() as { id: string }).id;
-
-      const p2 = makeTranscript(SIGNAL_TRANSCRIPT);
-      const r2 = await reflect(db, { session_id: 'bb2', transcript_path: p2, project: 'proj' }, // no cwd
-        { extract: async () => [refCand], embed: async () => FIXED_VEC });
-
-      expect(r2.upgraded).toBe(0);
-      expect(r2.merged).toBe(1);
-      const decisionRow = db.prepare(`SELECT superseded_by FROM memories WHERE id = ?`).get(decisionId) as { superseded_by: string | null };
-      expect(decisionRow.superseded_by).toBeNull();
+      const root = join(mkdtempSync(join(tmpdir(), 'nexus-inbox-')), 'inbox');
+      const findings = vi.fn(async () => ({ memories: [], routes: [], dropped: [] }));
+      const p = makeTranscript(SIGNAL_TRANSCRIPT);
+      const r = await reflect(db, { session_id: 'o1', transcript_path: p, project: 'proj', cwd: root },
+        { routing: 'off', extract: async () => [candA], extractFindings: findings, inbox: { root, spool: root + '-spool' }, embed: async (t) => vecFromText(t) });
+      expect(r.inserted).toBe(1);
+      expect(r.routed).toBe(0);
+      expect(findings).not.toHaveBeenCalled();
+      expect(existsSync(root)).toBe(false);
       db.close();
     });
   });
