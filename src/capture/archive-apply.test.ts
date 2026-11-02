@@ -1,0 +1,287 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDatabase, initializeSchema } from '../core/database.js';
+import { writeInboxEntry, type InboxEntry } from './inbox.js';
+import {
+	acquireLock, alreadyFiled, applyDecisions, ArchivistBusy, listPending, parseDecisions, payloadProblem, writeProjectRule,
+	type Decision, type Writers,
+} from './archive-apply.js';
+
+const git = (cwd: string, ...args: string[]) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+
+function makeRepo(): string {
+	const repo = mkdtempSync(join(tmpdir(), 'arch-repo-'));
+	git(repo, 'init', '-q', '-b', 'main');
+	git(repo, 'config', 'user.email', 't@example.com');
+	git(repo, 'config', 'user.name', 'T');
+	git(repo, 'config', 'commit.gpgsign', 'false');
+	writeFileSync(join(repo, 'README.md'), 'x\n');
+	git(repo, 'add', '.');
+	git(repo, 'commit', '-q', '-m', 'init');
+	return repo;
+}
+
+const commits = (repo: string) => git(repo, 'log', '--format=%s').stdout.trim().split('\n').filter(Boolean);
+const lastFiles = (repo: string) => git(repo, 'show', '--name-only', '--format=', 'HEAD').stdout.trim().split('\n').filter(Boolean);
+
+let root: string;
+let repo: string;
+let calls: string[];
+
+/** Stub writer: mimics the real scripts by writing the record, the db file and an index, tagged with the entry hash. */
+function writers(extra?: (repo: string) => void): Writers {
+	return {
+		unavailable: () => null,
+		async file(kind, { repo: r, hash, payload }) {
+			calls.push(kind);
+			const dir = join(r, '_documents', 'bugs');
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, `bug-${hash}.md`), `---\ntags: ["inbox:${hash}"]\n---\n${String(payload.summary)}\n`);
+			writeFileSync(join(r, '_documents', 'records.db'), 'db');
+			writeFileSync(join(r, '_documents', 'bugs.md'), '# Bugs\n');
+			extra?.(r);
+			return 'BUG-1';
+		},
+		async updateBug(r, id, status) {
+			calls.push(`update:${id}:${status}`);
+			mkdirSync(join(r, '_documents'), { recursive: true });
+			writeFileSync(join(r, '_documents', 'bugs.md'), `# Bugs\n${id} ${status}\n`);
+			return id;
+		},
+	};
+}
+
+function entry(over: Partial<InboxEntry> = {}): { rel: string; hash: string } {
+	const e: InboxEntry = {
+		kind: 'bug', repo: 'repo', repo_path: repo, project_slug: 'p', session_id: 's1', source: 'capture',
+		created: '2026-11-02T00:00:00Z', title: 'Crash on load', body: 'NRE in Loader when the save is empty.', ...over,
+	};
+	const { path } = writeInboxEntry(e, { root, spool: join(root, '..', 'spool') });
+	const rel = path.slice(root.length + 1).replace(/\\/g, '/');
+	return { rel, hash: rel.split('/').pop()!.replace(/\.md$/, '') };
+}
+
+const fileBug = (rel: string, summary = 'NRE in Loader when the save is empty.'): Decision =>
+	({ entry: rel, verdict: 'file', payload: { title: 'Crash on load', summary } });
+
+const apply = (decisions: Decision[], over: Record<string, unknown> = {}) =>
+	applyDecisions({ inboxRoot: root, decisions, allowedRepos: [repo], proposeOnly: false, writers: writers(), now: new Date('2026-11-03T03:30:00Z'), ...over } as never);
+
+beforeEach(() => {
+	root = join(mkdtempSync(join(tmpdir(), 'arch-inbox-')), 'inbox');
+	mkdirSync(root, { recursive: true });
+	repo = makeRepo();
+	calls = [];
+});
+
+describe('applyDecisions: filing', () => {
+	it('files a bug, commits only the expected paths, moves the entry to _done and never pushes', async () => {
+		const { rel } = entry();
+		const report = await apply([fileBug(rel)], { writers: writers((r) => writeFileSync(join(r, 'stray.txt'), 'x')) });
+
+		expect(report.filed).toEqual([rel]);
+		expect(commits(repo)[0]).toBe('nexus-archivist: file bug "Crash on load"');
+		expect(lastFiles(repo).sort()).toEqual(['_documents/bugs.md', `_documents/bugs/bug-${rel.split('/').pop()!.replace('.md', '')}.md`, '_documents/records.db'].sort());
+		expect(git(repo, 'status', '--porcelain').stdout).toContain('stray.txt');
+		expect(existsSync(join(root, rel))).toBe(false);
+		expect(existsSync(join(root, '_done', '2026-11-03', rel))).toBe(true);
+		expect(readFileSync(join(root, '_logs', '2026-11-03.md'), 'utf8')).toContain('outside the expected paths');
+	});
+
+	it('does not file the same entry twice: the hash found at the destination skips the writer and the commit', async () => {
+		const { rel, hash } = entry();
+		await apply([fileBug(rel)]);
+		const before = commits(repo).length;
+		expect(alreadyFiled('bug', repo, hash)).toBe(true);
+
+		const again = entry();
+		expect(again.hash).toBe(hash);
+		await apply([fileBug(again.rel)]);
+		expect(calls).toEqual(['bug']);
+		expect(commits(repo).length).toBe(before);
+	});
+
+	it('redacts secrets in the payload before the writer sees it', async () => {
+		const { rel } = entry();
+		let seen = '';
+		await apply([fileBug(rel, 'deploy uses key AKIAIOSFODNN7EXAMPLE in config')], {
+			writers: { ...writers(), async file(_k: string, ctx: { payload: Record<string, unknown> }) { seen = String(ctx.payload.summary); return 'x'; } },
+		});
+		expect(seen).not.toContain('AKIAIOSFODNN7EXAMPLE');
+		expect(seen).toContain('[REDACTED:');
+	});
+
+	it('retires the entry memories after filing and flags one superseded in the meantime', async () => {
+		const db = openDatabase(':memory:');
+		initializeSchema(db);
+		const add = (id: string, by: string | null = null) => {
+			db.prepare(`INSERT INTO memories (id, title, body, memory_type, review_status, content_hash) VALUES (?, ?, ?, 'insight', 'approved', ?)`).run(id, `t ${id}`, `b ${id}`, `h-${id}`);
+			if (by) db.prepare(`UPDATE memories SET superseded_by = ? WHERE id = ?`).run(by, id);
+		};
+		add('live');
+		add('new');
+		add('old', 'new');
+		const { rel } = entry({ memory_ids: ['live', 'old'] });
+		const report = await apply([fileBug(rel)], { db });
+		expect(report.retired).toEqual(['live']);
+		expect(db.prepare(`SELECT id FROM memories WHERE id = 'live'`).get()).toBeUndefined();
+		expect(existsSync(join(root, '_needs-human', 'superseded-old.txt'))).toBe(true);
+		db.close();
+	});
+});
+
+describe('applyDecisions: gates', () => {
+	it('defers when records.db has uncommitted changes and leaves the entry in place', async () => {
+		mkdirSync(join(repo, '_documents'), { recursive: true });
+		writeFileSync(join(repo, '_documents', 'records.db'), 'v1');
+		git(repo, 'add', '.');
+		git(repo, 'commit', '-q', '-m', 'db');
+		writeFileSync(join(repo, '_documents', 'records.db'), 'v2');
+		const { rel } = entry();
+		const report = await apply([fileBug(rel)]);
+		expect(report.deferred).toEqual([rel]);
+		expect(existsSync(join(root, rel))).toBe(true);
+		expect(readFileSync(join(root, '_logs', '2026-11-03.md'), 'utf8')).toContain('records.db has uncommitted changes');
+		expect(calls).toEqual([]);
+	});
+
+	it('defers off the default branch and during a merge', async () => {
+		const { rel } = entry();
+		git(repo, 'checkout', '-q', '-b', 'feature');
+		expect((await apply([fileBug(rel)])).deferred).toEqual([rel]);
+		git(repo, 'checkout', '-q', 'main');
+		writeFileSync(join(repo, '.git', 'MERGE_HEAD'), 'deadbeef\n');
+		expect((await apply([fileBug(rel)])).deferred).toEqual([rel]);
+		expect(calls).toEqual([]);
+	});
+
+	it('sends an entry for a repo that is not on the allowed list to _needs-human', async () => {
+		const { rel } = entry();
+		const report = await apply([fileBug(rel)], { allowedRepos: [] });
+		expect(report.needsHuman).toEqual([rel]);
+		expect(readFileSync(join(root, '_needs-human', `${rel}.reason.txt`), 'utf8')).toContain('repo not allowed');
+	});
+
+	it('sends an entry with an incomplete payload or an unavailable writer to _needs-human', async () => {
+		const a = entry({ title: 'A' });
+		const b = entry({ title: 'B' });
+		const r1 = await apply([{ entry: a.rel, verdict: 'file', payload: { title: 'A' } }]);
+		expect(r1.needsHuman).toEqual([a.rel]);
+		const r2 = await apply([fileBug(b.rel)], { writers: { ...writers(), unavailable: () => 'LOCAL_MARKETPLACE is not set' } });
+		expect(r2.needsHuman).toEqual([b.rel]);
+	});
+
+	it('ignores decisions that point outside the pending inbox', async () => {
+		entry();
+		const report = await apply([fileBug('../outside.md'), fileBug('_done/2026-11-03/x.md')]);
+		expect(report.filed).toEqual([]);
+		expect(report.log.filter((l) => l.startsWith('skipped decision'))).toHaveLength(2);
+	});
+});
+
+describe('applyDecisions: modes and lanes', () => {
+	it('propose-only records the proposal and changes nothing else', async () => {
+		const { rel, hash } = entry();
+		const report = await apply([fileBug(rel)], { proposeOnly: true });
+		expect(report.proposed).toEqual([rel]);
+		expect(existsSync(join(root, '_proposed', `${hash}.json`))).toBe(true);
+		expect(existsSync(join(root, rel))).toBe(true);
+		expect(commits(repo)).toEqual(['init']);
+		expect(calls).toEqual([]);
+	});
+
+	it('moves reject and skip verdicts to their lanes', async () => {
+		const a = entry({ title: 'A' });
+		const b = entry({ title: 'B' });
+		const report = await apply([{ entry: a.rel, verdict: 'reject', reason: 'already fixed' }, { entry: b.rel, verdict: 'skip', reason: 'in ADR-3' }]);
+		expect(report.rejected).toEqual([a.rel]);
+		expect(report.skipped).toEqual([b.rel]);
+		expect(readFileSync(join(root, '_rejected', '2026-11-03', `${a.rel}.reason.txt`), 'utf8')).toContain('already fixed');
+		expect(existsSync(join(root, '_done', '2026-11-03', b.rel))).toBe(true);
+	});
+
+	it('updates a bug status behind the same gates', async () => {
+		const report = await apply([{ action: 'update-bug', repo_path: repo, bug_id: 'BUG-20261101000000-aa', status: 'fixed', reason: 'fixed in abc123' }]);
+		expect(report.bugUpdates).toEqual(['BUG-20261101000000-aa -> fixed']);
+		expect(commits(repo)[0]).toBe('nexus-archivist: mark BUG-20261101000000-aa fixed');
+	});
+
+	it('prunes dated lane folders past 30 days and rejects _unassigned entries older than 14 days', async () => {
+		mkdirSync(join(root, '_done', '2026-09-01'), { recursive: true });
+		mkdirSync(join(root, '_done', '2026-10-25'), { recursive: true });
+		const stale = join(root, '_unassigned', 'bugs', 'old.md');
+		mkdirSync(join(root, '_unassigned', 'bugs'), { recursive: true });
+		writeFileSync(stale, 'x');
+		const old = new Date('2026-10-01T00:00:00Z');
+		utimesSync(stale, old, old);
+		const report = await apply([]);
+		expect(report.pruned).toBe(1);
+		expect(existsSync(join(root, '_done', '2026-09-01'))).toBe(false);
+		expect(existsSync(join(root, '_done', '2026-10-25'))).toBe(true);
+		expect(existsSync(join(root, '_rejected', '2026-11-03', '_unassigned', 'bugs', 'old.md'))).toBe(true);
+	});
+});
+
+describe('listPending', () => {
+	it('lists settled entries only, hides lanes and entries that already have a proposal', () => {
+		const fresh = entry({ title: 'Fresh' });
+		const settled = entry({ title: 'Settled' });
+		const proposed = entry({ title: 'Proposed' });
+		const old = new Date(Date.now() - 3600_000);
+		for (const e of [settled, proposed]) utimesSync(join(root, e.rel), old, old);
+		mkdirSync(join(root, '_proposed'), { recursive: true });
+		writeFileSync(join(root, '_proposed', `${proposed.hash}.json`), '{}');
+		mkdirSync(join(root, '_done', '2026-11-01'), { recursive: true });
+		writeFileSync(join(root, '_done', '2026-11-01', 'x.md'), '---\nkind: bug\ntitle: t\nsource: agent\n---\nb');
+		const listed = listPending(root, new Date(), 5 * 60_000, join(root, '..', 'spool'));
+		expect(listed.map((e) => e.entry)).toEqual([settled.rel]);
+		expect(listed.map((e) => e.entry)).not.toContain(fresh.rel);
+	});
+});
+
+describe('lock', () => {
+	it('refuses a second live run and takes over a stale one', () => {
+		const release = acquireLock(root);
+		expect(() => acquireLock(root)).toThrow(ArchivistBusy);
+		release();
+		writeFileSync(join(root, '.archivist.lock'), JSON.stringify({ pid: process.pid, started: '2020-01-01T00:00:00Z' }));
+		const again = acquireLock(root);
+		again();
+		expect(readdirSync(root)).not.toContain('.archivist.lock');
+	});
+});
+
+describe('project rules writer', () => {
+	it('adds one pointer to CLAUDE.md, appends hashed rules, and puts a critical rule straight into CLAUDE.md', () => {
+		writeFileSync(join(repo, 'CLAUDE.md'), '# Proj\n\n## Notes\n\n- keep it flat\n');
+		writeProjectRule(repo, 'Use tabs in .cs files', 'aaa111', false);
+		writeProjectRule(repo, 'Never edit generated indexes', 'bbb222', false);
+		writeProjectRule(repo, 'Never push to main', 'ccc333', true);
+		const claude = readFileSync(join(repo, 'CLAUDE.md'), 'utf8');
+		expect(claude.match(/inbox-pointer/g)).toHaveLength(1);
+		expect(claude).toContain('- Never push to main <!-- inbox:ccc333 -->');
+		const rules = readFileSync(join(repo, '_documents', 'project-rules.md'), 'utf8');
+		expect(rules).toContain('- Use tabs in .cs files <!-- inbox:aaa111 -->');
+		expect(rules).toContain('- Never edit generated indexes <!-- inbox:bbb222 -->');
+		expect(alreadyFiled('project-rule', repo, 'bbb222')).toBe(true);
+		expect(alreadyFiled('project-rule', repo, 'zzz999')).toBe(false);
+	});
+});
+
+describe('decision parsing and payload checks', () => {
+	it('accepts an array or { decisions } and rejects malformed rows', () => {
+		expect(parseDecisions({ decisions: [{ entry: 'a/b.md', verdict: 'reject' }] })).toHaveLength(1);
+		expect(() => parseDecisions([{ entry: 'a.md', verdict: 'maybe' }])).toThrow();
+		expect(() => parseDecisions([{ action: 'update-bug', repo_path: 'x', bug_id: 'BUG-1', status: 'closed' }])).toThrow();
+	});
+
+	it('names what is missing per kind', () => {
+		expect(payloadProblem('bug', { title: 't' })).toBe('payload missing: summary');
+		expect(payloadProblem('architecture', { title: 't', decision: 'd', alternatives: 'a', reason: 'r' })).toBeNull();
+		expect(payloadProblem('unity-knowledge', { type: 'bp', title: 't' })).toContain('domain');
+		expect(payloadProblem('project-rule', { rule: 'a\nb' })).toContain('one line');
+	});
+});

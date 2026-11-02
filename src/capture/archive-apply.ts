@@ -1,0 +1,547 @@
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type Database from 'better-sqlite3';
+import { flushSpool, parseInboxEntry, type InboxEntry } from './inbox.js';
+import { redactSecrets } from './secrets.js';
+import { purgeRetired, retireMemory } from '../core/retire.js';
+
+/**
+ * The write side of the archivist. The scheduled agent only DECIDES (a decision file);
+ * everything that touches a repo happens here, behind the same gates every time:
+ * allowed roots, default branch, clean target files, no merge/rebase, redaction,
+ * hash-based idempotency, commits scoped to the files the writer is expected to change,
+ * never a push.
+ */
+
+export type Verdict = 'file' | 'reject' | 'needs-human' | 'skip';
+export interface EntryDecision { entry: string; verdict: Verdict; reason?: string; payload?: Record<string, unknown> }
+export interface UpdateBugDecision { action: 'update-bug'; repo_path: string; bug_id: string; status: string; reason?: string }
+export type Decision = EntryDecision | UpdateBugDecision;
+
+export interface FileCtx { repo: string; entry: InboxEntry; hash: string; payload: Record<string, unknown> }
+
+export interface Writers {
+	/** A reason string when the writer for this kind cannot run (e.g. env not set), else null. */
+	unavailable(kind: string): string | null;
+	/** Perform the write and the destination's index rebuild. Returns a reference for the log. */
+	file(kind: string, ctx: FileCtx): Promise<string>;
+	updateBug(repo: string, id: string, status: string): Promise<string>;
+}
+
+export interface ApplyOptions {
+	inboxRoot: string;
+	decisions: Decision[];
+	/** Repo roots the archivist may write to (capture.archivist_repos). */
+	allowedRepos: string[];
+	/** Root of the Unity KB repo; unity-knowledge entries go here. */
+	kbRepo?: string;
+	proposeOnly: boolean;
+	writers: Writers;
+	db?: Database.Database;
+	now?: Date;
+	spool?: string;
+}
+
+export interface ApplyReport {
+	filed: string[];
+	rejected: string[];
+	needsHuman: string[];
+	skipped: string[];
+	proposed: string[];
+	deferred: string[];
+	bugUpdates: string[];
+	retired: string[];
+	redactions: number;
+	pruned: number;
+	log: string[];
+}
+
+export class ArchivistBusy extends Error {}
+
+const LANES = ['_done', '_rejected', '_needs-human', '_filing', '_proposed', '_logs', '_decisions', '_unassigned'];
+const BUG_STATUSES = new Set(['open', 'in-progress', 'fixed', 'wontfix']);
+const LOCK_STALE_MS = 3 * 3600_000;
+const RETENTION_DAYS = 30;
+const UNASSIGNED_DAYS = 14;
+
+/** Paths a writer for each kind is expected to change, relative to the destination repo. */
+export const EXPECTED_PATHS: Record<string, string[]> = {
+	bug: ['_documents/bugs', '_documents/bugs.md', '_documents/records.db'],
+	feature: ['_documents/features', '_documents/features.md', '_documents/records.db'],
+	architecture: ['_documents/decisions', '_documents/architecture.md', '_documents/design.md', '_documents/records.db'],
+	design: ['_documents/decisions', '_documents/architecture.md', '_documents/design.md', '_documents/records.db'],
+	'project-rule': ['_documents/project-rules.md', 'CLAUDE.md'],
+	'unity-knowledge': ['Knowledge', 'Recipes', 'Sources', 'knowledge.db'],
+};
+
+const dateStr = (d: Date) => d.toISOString().slice(0, 10);
+
+// ───────────────────────────── validation ─────────────────────────────
+
+const str = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
+
+const REQUIRED: Record<string, string[]> = {
+	bug: ['title', 'summary'],
+	feature: ['title', 'summary'],
+	architecture: ['title', 'decision', 'alternatives', 'reason'],
+	design: ['title', 'decision', 'alternatives', 'reason'],
+	'project-rule': ['rule'],
+};
+const RECIPE_FIELDS = ['problem', 'domain', 'unity_version', 'approach', 'code', 'adapting'];
+const BP_FIELDS = ['title', 'domain', 'practice', 'why', 'unity_version'];
+
+/** What is wrong with a payload for this kind, or null when it is complete. */
+export function payloadProblem(kind: string, payload: Record<string, unknown> | undefined): string | null {
+	if (!payload || typeof payload !== 'object') return 'payload missing';
+	const need = kind === 'unity-knowledge' ? (payload.type === 'recipe' ? RECIPE_FIELDS : payload.type === 'bp' ? BP_FIELDS : null) : REQUIRED[kind];
+	if (!need) return kind === 'unity-knowledge' ? 'unity-knowledge payload.type must be "recipe" or "bp"' : `no writer for kind "${kind}"`;
+	const missing = need.filter((f) => !str(payload[f]));
+	if (missing.length) return `payload missing: ${missing.join(', ')}`;
+	if (kind === 'project-rule' && (String(payload.rule).includes('\n') || String(payload.rule).length > 300)) return 'project-rule text must be one line under 300 characters';
+	return null;
+}
+
+export function parseDecisions(raw: unknown): Decision[] {
+	const list = Array.isArray(raw) ? raw : (raw as { decisions?: unknown })?.decisions;
+	if (!Array.isArray(list)) throw new Error('decision file must be an array or { decisions: [...] }');
+	return list.map((d, i) => {
+		const o = d as Record<string, unknown>;
+		if (o?.action === 'update-bug') {
+			if (!str(o.repo_path) || !str(o.bug_id) || !BUG_STATUSES.has(String(o.status)) || !/^BUG-[0-9A-Za-z-]+$/.test(String(o.bug_id))) throw new Error(`decision ${i}: bad update-bug`);
+			return { action: 'update-bug', repo_path: String(o.repo_path), bug_id: String(o.bug_id), status: String(o.status), reason: str(o.reason) ? String(o.reason) : undefined };
+		}
+		if (!str(o?.entry) || !['file', 'reject', 'needs-human', 'skip'].includes(String(o.verdict))) throw new Error(`decision ${i}: needs entry and verdict file|reject|needs-human|skip`);
+		return { entry: String(o.entry), verdict: o.verdict as Verdict, reason: str(o.reason) ? String(o.reason) : undefined, payload: o.payload as Record<string, unknown> | undefined };
+	});
+}
+
+// ───────────────────────────── git ─────────────────────────────
+
+function git(repo: string, args: string[]): { ok: boolean; out: string } {
+	const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true });
+	return { ok: r.status === 0, out: (r.stdout ?? '').toString() };
+}
+
+function porcelain(repo: string): Set<string> {
+	const r = git(repo, ['status', '--porcelain=v1', '-z', '-uall']);
+	const out = new Set<string>();
+	for (const rec of r.out.split('\0')) if (rec.length > 3) out.add(rec.slice(3).replace(/\\/g, '/'));
+	return out;
+}
+
+const under = (path: string, roots: string[]) => roots.some((r) => path === r || path.startsWith(r + '/'));
+
+function defaultBranch(repo: string): string | null {
+	const head = git(repo, ['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD']);
+	if (head.ok && head.out.trim()) return head.out.trim().replace(/^origin\//, '');
+	for (const b of ['main', 'master']) if (git(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${b}`]).ok) return b;
+	return null;
+}
+
+/** A reason string when the repo must not be written to right now, else null. */
+export function gateProblem(repo: string, expected: string[]): string | null {
+	if (!existsSync(repo)) return 'repo path does not exist';
+	if (!git(repo, ['rev-parse', '--git-dir']).ok) return 'not a git repository';
+	const branch = git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']);
+	const want = defaultBranch(repo);
+	if (!branch.ok || !want || branch.out.trim() !== want) return `not on the default branch (on ${branch.out.trim() || 'detached HEAD'}, default ${want ?? 'unknown'})`;
+	for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply']) {
+		const p = git(repo, ['rev-parse', '--git-path', marker]).out.trim();
+		if (p && existsSync(isAbsolute(p) ? p : join(repo, p))) return `a ${marker.replace(/_HEAD$/, '').toLowerCase()} is in progress`;
+	}
+	const dirty = [...porcelain(repo)].filter((p) => under(p, expected));
+	if (dirty.length) return dirty.includes('_documents/records.db') ? 'records.db has uncommitted changes' : `target files have uncommitted changes: ${dirty.slice(0, 3).join(', ')}`;
+	return null;
+}
+
+/** Commit only what the writer changed inside the expected paths. Returns the committed paths. */
+function commitChanges(repo: string, before: Set<string>, expected: string[], message: string, log: string[]): string[] {
+	const after = porcelain(repo);
+	const changed = [...after].filter((p) => !before.has(p));
+	const inScope = changed.filter((p) => under(p, expected));
+	const outside = changed.filter((p) => !under(p, expected));
+	if (outside.length) log.push(`outside the expected paths, left uncommitted: ${outside.join(', ')}`);
+	if (!inScope.length) return [];
+	const add = git(repo, ['add', '--', ...inScope]);
+	if (!add.ok) throw new Error(`git add failed for ${inScope.join(', ')}`);
+	const commit = git(repo, ['commit', '-q', '-m', message, '--', ...inScope]);
+	if (!commit.ok) throw new Error('git commit failed');
+	return inScope;
+}
+
+// ───────────────────────────── filesystem helpers ─────────────────────────────
+
+function move(from: string, to: string): void {
+	mkdirSync(dirname(to), { recursive: true });
+	renameSync(from, to);
+}
+
+function* walk(dir: string): Generator<string> {
+	if (!existsSync(dir)) return;
+	for (const name of readdirSync(dir)) {
+		const p = join(dir, name);
+		if (statSync(p).isDirectory()) yield* walk(p);
+		else yield p;
+	}
+}
+
+function containsText(dir: string, needle: string, exts: string[]): boolean {
+	for (const f of walk(dir)) if (exts.some((e) => f.endsWith(e)) && readFileSync(f, 'utf8').includes(needle)) return true;
+	return false;
+}
+
+/** Has this entry hash already been recorded at the destination? */
+export function alreadyFiled(kind: string, repo: string, hash: string): boolean {
+	if (kind === 'project-rule') {
+		return ['_documents/project-rules.md', 'CLAUDE.md'].some((f) => existsSync(join(repo, f)) && readFileSync(join(repo, f), 'utf8').includes(`inbox:${hash}`));
+	}
+	if (kind === 'unity-knowledge') return ['Knowledge', 'Recipes'].some((d) => containsText(join(repo, d), `inbox_hash: ${hash}`, ['.md']));
+	const dir = kind === 'bug' ? 'bugs' : kind === 'feature' ? 'features' : 'decisions';
+	return containsText(join(repo, '_documents', dir), `inbox:${hash}`, ['.md']);
+}
+
+const POINTER = '<!-- inbox-pointer -->';
+
+function appendToSection(text: string, heading: string, line: string): string {
+	const lines = text.replace(/\r\n/g, '\n').split('\n');
+	const start = lines.findIndex((l) => l.trim() === heading);
+	if (start === -1) return `${text.replace(/\n*$/, '\n')}\n${heading}\n\n${line}\n`;
+	let end = lines.length;
+	for (let i = start + 1; i < lines.length; i++) if (/^#{1,2}\s/.test(lines[i])) { end = i; break; }
+	while (end > start + 1 && lines[end - 1].trim() === '') end--;
+	lines.splice(end, 0, line);
+	return lines.join('\n').replace(/\n*$/, '\n');
+}
+
+/** Direct writer for project-rule entries: project-rules.md plus a pointer line in CLAUDE.md, or a critical rule straight into CLAUDE.md. */
+export function writeProjectRule(repo: string, rule: string, hash: string, critical: boolean): string {
+	const line = `- ${rule.trim()} <!-- inbox:${hash} -->`;
+	const claude = join(repo, 'CLAUDE.md');
+	let text = existsSync(claude) ? readFileSync(claude, 'utf8') : `# ${basename(repo)}\n`;
+	if (!text.includes(POINTER)) {
+		text = appendToSection(text, '## Project rules', `- Project rules live in [_documents/project-rules.md](_documents/project-rules.md); read it before changing how files are handled or formatted. ${POINTER}`);
+	}
+	if (critical) {
+		text = appendToSection(text, '## Project rules', line);
+		writeFileSync(claude, text);
+		return 'CLAUDE.md';
+	}
+	writeFileSync(claude, text);
+	const rules = join(repo, '_documents', 'project-rules.md');
+	mkdirSync(dirname(rules), { recursive: true });
+	if (!existsSync(rules)) writeFileSync(rules, '# Project rules\n\nRules for working in this project. Filed by the nexus archivist; read before changing how files are handled or formatted.\n\n');
+	appendFileSync(rules, `${line}\n`);
+	return '_documents/project-rules.md';
+}
+
+// ───────────────────────────── real writers ─────────────────────────────
+
+function run(cmd: string, args: string[]): string {
+	const r = spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true });
+	if (r.status !== 0) throw new Error(`${basename(args[0] ?? cmd)} failed: ${(r.stderr || r.stdout || '').toString().trim().slice(0, 300)}`);
+	return (r.stdout ?? '').toString().trim();
+}
+
+/** Writers backed by the marketplace record scripts and the Unity KB scripts. */
+export function defaultWriters(env: NodeJS.ProcessEnv = process.env): Writers {
+	const python = env.NEXUS_PYTHON || 'python';
+	const market = env.LOCAL_MARKETPLACE ? join(env.LOCAL_MARKETPLACE, 'plugins', 'flow-initialize-project', 'scripts') : null;
+	const kbScripts = env.UNITY_KNOWLEDGE_ROOT ? join(dirname(resolve(env.UNITY_KNOWLEDGE_ROOT)), 'scripts') : null;
+	const script = (name: string) => join(market as string, name);
+
+	return {
+		unavailable(kind) {
+			if (kind === 'project-rule') return null;
+			if (kind === 'unity-knowledge') return kbScripts ? null : 'UNITY_KNOWLEDGE_ROOT is not set';
+			return market ? null : 'LOCAL_MARKETPLACE is not set';
+		},
+		async file(kind, { repo, entry, hash, payload }) {
+			const tags = [...((payload.tags as string[]) ?? []), `inbox:${hash}`];
+			const provenance = `\n\nFiled from ${entry.source} entry${entry.session_id ? ` (session ${entry.session_id})` : ''}.`;
+			if (kind === 'project-rule') return writeProjectRule(repo, String(payload.rule), hash, payload.critical === true);
+			if (kind === 'unity-knowledge') {
+				const tmp = join(repo, `.archivist-${hash}.json`);
+				const source = `observed in ${entry.repo}`;
+				const item = { ...payload, source, inbox_hash: hash, tags: payload.tags ?? [] };
+				writeFileSync(tmp, JSON.stringify([item]));
+				try {
+					const w = payload.type === 'recipe' ? 'add_recipes.py' : 'add_bps.py';
+					const out = run(python, [join(kbScripts as string, w), '--input', tmp]);
+					run(python, [join(kbScripts as string, 'rebuild_index.py')]);
+					return out.split('\n').pop() ?? w;
+				} finally {
+					rmSync(tmp, { force: true });
+				}
+			}
+			const writer = kind === 'bug' ? 'add_bug.py' : kind === 'feature' ? 'add_feature.py' : kind === 'architecture' ? 'add_adr.py' : 'add_ddr.py';
+			const body = kind === 'bug' || kind === 'feature'
+				? { title: payload.title, summary: `${payload.summary}${provenance}`, tags, links: payload.links ?? [] }
+				: { title: payload.title, decision: payload.decision, alternatives: payload.alternatives, reason: `${payload.reason}${provenance}`, tags, supersedes: payload.supersedes };
+			const out = run(python, [script(writer), '--project-root', repo, '--payload', JSON.stringify(body)]);
+			const rebuild = kind === 'bug' ? 'rebuild_bugs_index.py' : kind === 'feature' ? 'rebuild_features_index.py' : 'rebuild_index.py';
+			run(python, [script(rebuild), '--project-root', repo]);
+			return out.split('\n').pop() ?? writer;
+		},
+		async updateBug(repo, id, status) {
+			const out = run(python, [script('update_bug.py'), '--project-root', repo, '--id', id, '--status', status]);
+			run(python, [script('rebuild_bugs_index.py'), '--project-root', repo]);
+			return out.split('\n').pop() ?? id;
+		},
+	};
+}
+
+// ───────────────────────────── lock ─────────────────────────────
+
+function pidAlive(pid: number): boolean {
+	try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+export function acquireLock(root: string, now = new Date()): () => void {
+	const path = join(root, '.archivist.lock');
+	mkdirSync(root, { recursive: true });
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			writeFileSync(path, JSON.stringify({ pid: process.pid, started: now.toISOString() }), { flag: 'wx' });
+			return () => rmSync(path, { force: true });
+		} catch {
+			let held: { pid?: number; started?: string } = {};
+			try { held = JSON.parse(readFileSync(path, 'utf8')); } catch { /* unreadable lock counts as stale */ }
+			const age = now.getTime() - Date.parse(held.started ?? '');
+			if (held.pid && pidAlive(held.pid) && age < LOCK_STALE_MS) throw new ArchivistBusy(`archivist already running (pid ${held.pid})`);
+			rmSync(path, { force: true });
+		}
+	}
+	throw new ArchivistBusy('could not take the archivist lock');
+}
+
+// ───────────────────────────── apply ─────────────────────────────
+
+function insideAllowed(repo: string, allowed: string[]): boolean {
+	const norm = (p: string) => resolve(p).replace(/[\\/]+$/, '').toLowerCase();
+	return allowed.some((a) => norm(a) === norm(repo));
+}
+
+function redactDeep(value: unknown, counter: { n: number }): unknown {
+	if (typeof value === 'string') {
+		const r = redactSecrets(value, 'strict');
+		counter.n += r.redactions.length;
+		return r.text;
+	}
+	if (Array.isArray(value)) return value.map((v) => redactDeep(v, counter));
+	if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDeep(v, counter)]));
+	return value;
+}
+
+function orchestratorBusy(kbRepo: string): boolean {
+	const p = join(kbRepo, 'orchestrator.pid');
+	if (!existsSync(p)) return false;
+	try {
+		const pid = JSON.parse(readFileSync(p, 'utf8')).pid;
+		return typeof pid === 'number' && pidAlive(pid);
+	} catch { return false; }
+}
+
+export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
+	const now = opts.now ?? new Date();
+	const day = dateStr(now);
+	const root = opts.inboxRoot;
+	const report: ApplyReport = { filed: [], rejected: [], needsHuman: [], skipped: [], proposed: [], deferred: [], bugUpdates: [], retired: [], redactions: 0, pruned: 0, log: [] };
+	const say = (m: string) => report.log.push(m);
+	const release = acquireLock(root, now);
+	const counter = { n: 0 };
+	try {
+		const moved = flushSpool({ root, spool: opts.spool });
+		if (moved) say(`flushed ${moved} spooled entr${moved === 1 ? 'y' : 'ies'} into the inbox`);
+
+		for (const d of opts.decisions) {
+			try {
+				if ('action' in d) await applyBugUpdate(d);
+				else await applyEntry(d);
+			} catch (err) {
+				say(`ERROR ${'action' in d ? d.bug_id : d.entry}: ${(err as Error).message}`);
+			}
+		}
+		pruneLanes();
+		if (opts.db) {
+			const purged = purgeRetired(opts.db, RETENTION_DAYS);
+			if (purged) say(`purged ${purged} retired memor${purged === 1 ? 'y' : 'ies'} past ${RETENTION_DAYS} days`);
+		}
+	} finally {
+		report.redactions = counter.n;
+		writeLog();
+		release();
+	}
+	return report;
+
+	function lane(name: string, rel: string, dated = true) { return join(root, name, ...(dated ? [day] : []), rel); }
+
+	function park(from: string, name: string, rel: string, reason: string, dated: boolean) {
+		const to = lane(name, rel, dated);
+		move(from, to);
+		writeFileSync(`${to}.reason.txt`, `${reason}\n`);
+	}
+
+	function resolveEntry(rel: string): string | null {
+		const abs = resolve(root, rel);
+		const back = relative(root, abs);
+		if (back.startsWith('..') || isAbsolute(back)) return null;
+		if (LANES.includes(back.split(sep)[0])) return null;
+		return existsSync(abs) && statSync(abs).isFile() ? abs : null;
+	}
+
+	async function applyEntry(d: EntryDecision) {
+		const abs = resolveEntry(d.entry);
+		if (!abs) { say(`skipped decision for ${d.entry}: not a pending inbox entry`); return; }
+		const rel = relative(root, abs).split(sep).join('/');
+		const hash = basename(abs).replace(/\.md$/, '');
+		const parsed = parseInboxEntry(readFileSync(abs, 'utf8'));
+		if (!parsed) { park(abs, '_needs-human', rel, 'unparseable inbox entry', false); report.needsHuman.push(rel); return; }
+
+		if (opts.proposeOnly) {
+			mkdirSync(join(root, '_proposed'), { recursive: true });
+			writeFileSync(join(root, '_proposed', `${hash}.json`), JSON.stringify({ entry: rel, verdict: d.verdict, reason: d.reason, payload: d.payload, at: now.toISOString() }, null, 1));
+			report.proposed.push(rel);
+			return;
+		}
+		if (d.verdict === 'reject') { park(abs, '_rejected', rel, d.reason ?? 'rejected', true); report.rejected.push(rel); return; }
+		if (d.verdict === 'needs-human') { park(abs, '_needs-human', rel, d.reason ?? 'needs a human', false); report.needsHuman.push(rel); return; }
+		if (d.verdict === 'skip') {
+			retireAll(parsed, `already recorded${d.reason ? `: ${d.reason}` : ''}`);
+			park(abs, '_done', rel, `already recorded${d.reason ? `: ${d.reason}` : ''}`, true);
+			report.skipped.push(rel);
+			return;
+		}
+
+		const kind = parsed.kind;
+		const problem = payloadProblem(kind, d.payload);
+		if (problem) { park(abs, '_needs-human', rel, problem, false); report.needsHuman.push(rel); return; }
+		const repo = kind === 'unity-knowledge' ? opts.kbRepo : parsed.repo_path;
+		if (!repo || parsed.repo === '_unassigned') { park(abs, '_needs-human', rel, 'no resolvable repo', false); report.needsHuman.push(rel); return; }
+		if (!insideAllowed(repo, [...opts.allowedRepos, ...(opts.kbRepo ? [opts.kbRepo] : [])])) { park(abs, '_needs-human', rel, `repo not allowed: ${repo} (add it to capture.archivist_repos)`, false); report.needsHuman.push(rel); return; }
+		const unavailable = opts.writers.unavailable(kind);
+		if (unavailable) { park(abs, '_needs-human', rel, `writer unavailable: ${unavailable}`, false); report.needsHuman.push(rel); return; }
+
+		const expected = EXPECTED_PATHS[kind];
+		const blocked = kind === 'unity-knowledge' && orchestratorBusy(repo) ? 'the KB orchestrator is running' : gateProblem(repo, expected);
+		if (blocked) { say(`deferred ${rel}: ${blocked}`); report.deferred.push(rel); return; }
+
+		const filing = lane('_filing', rel, false);
+		move(abs, filing);
+		try {
+			const payload = redactDeep(d.payload, counter) as Record<string, unknown>;
+			const before = porcelain(repo);
+			let ref = 'already filed';
+			if (!alreadyFiled(kind, repo, hash)) ref = await opts.writers.file(kind, { repo, entry: parsed, hash, payload });
+			const committed = commitChanges(repo, before, expected, `nexus-archivist: file ${kind} "${String(payload.title ?? payload.rule ?? payload.problem).slice(0, 80)}"`, report.log);
+			say(`filed ${rel} -> ${ref}${committed.length ? ` (committed ${committed.length} file(s) in ${repo})` : ''}`);
+			retireAll(parsed, `${kind}: ${ref}`);
+			park(filing, '_done', rel, `filed: ${ref}`, true);
+			report.filed.push(rel);
+		} catch (err) {
+			park(filing, '_needs-human', rel, `writer failed: ${(err as Error).message}`, false);
+			report.needsHuman.push(rel);
+			say(`ERROR writing ${rel}: ${(err as Error).message}`);
+		}
+	}
+
+	function retireAll(entry: InboxEntry, to: string) {
+		if (!opts.db) return;
+		for (const id of entry.memory_ids ?? []) {
+			const r = retireMemory(opts.db, id, to, 'routed by the archivist');
+			if (r.note === 'superseded') {
+				mkdirSync(join(root, '_needs-human'), { recursive: true });
+				writeFileSync(join(root, '_needs-human', `superseded-${id}.txt`), `Memory ${id} was superseded before its entry was filed (${to}). Review the survivor by hand.\n`);
+				say(`memory ${id} superseded before filing: logged for review`);
+			} else report.retired.push(...r.retired);
+		}
+	}
+
+	async function applyBugUpdate(d: UpdateBugDecision) {
+		if (!insideAllowed(d.repo_path, opts.allowedRepos)) { say(`update-bug ${d.bug_id}: repo not allowed (${d.repo_path})`); return; }
+		const unavailable = opts.writers.unavailable('bug');
+		if (unavailable) { say(`update-bug ${d.bug_id}: writer unavailable: ${unavailable}`); return; }
+		if (opts.proposeOnly) {
+			mkdirSync(join(root, '_proposed'), { recursive: true });
+			writeFileSync(join(root, '_proposed', `update-${d.bug_id}-${d.status}.json`), JSON.stringify({ ...d, at: now.toISOString() }, null, 1));
+			report.proposed.push(`update-bug ${d.bug_id}`);
+			return;
+		}
+		const expected = EXPECTED_PATHS.bug;
+		const blocked = gateProblem(d.repo_path, expected);
+		if (blocked) { say(`deferred update-bug ${d.bug_id}: ${blocked}`); report.deferred.push(`update-bug ${d.bug_id}`); return; }
+		const before = porcelain(d.repo_path);
+		await opts.writers.updateBug(d.repo_path, d.bug_id, d.status);
+		commitChanges(d.repo_path, before, expected, `nexus-archivist: mark ${d.bug_id} ${d.status}`, report.log);
+		report.bugUpdates.push(`${d.bug_id} -> ${d.status}`);
+		say(`bug ${d.bug_id} -> ${d.status}${d.reason ? ` (${d.reason})` : ''}`);
+	}
+
+	function pruneLanes() {
+		const cutoff = now.getTime() - RETENTION_DAYS * 86_400_000;
+		for (const lane of ['_done', '_rejected']) {
+			const dir = join(root, lane);
+			if (!existsSync(dir)) continue;
+			for (const name of readdirSync(dir)) {
+				if (/^\d{4}-\d{2}-\d{2}$/.test(name) && Date.parse(name) < cutoff) { rmSync(join(dir, name), { recursive: true, force: true }); report.pruned++; }
+			}
+		}
+		const unassigned = join(root, '_unassigned');
+		for (const f of walk(unassigned)) {
+			if (now.getTime() - statSync(f).mtimeMs > UNASSIGNED_DAYS * 86_400_000) {
+				const rel = relative(root, f).split(sep).join('/');
+				park(f, '_rejected', rel, `no resolvable repo after ${UNASSIGNED_DAYS} days`, true);
+				report.rejected.push(rel);
+			}
+		}
+	}
+
+	function writeLog() {
+		const lines = [
+			`## Run ${now.toISOString()}${opts.proposeOnly ? ' (propose-only)' : ''}`,
+			`filed ${report.filed.length}, rejected ${report.rejected.length}, needs-human ${report.needsHuman.length}, skipped ${report.skipped.length}, proposed ${report.proposed.length}, deferred ${report.deferred.length}, bug updates ${report.bugUpdates.length}, memories retired ${report.retired.length}, redactions ${report.redactions}`,
+			...report.rejected.map((r) => `- rejected: ${r} (review it in _rejected/${day})`),
+			...report.log.map((l) => `- ${l}`),
+			'',
+		];
+		mkdirSync(join(root, '_logs'), { recursive: true });
+		appendFileSync(join(root, '_logs', `${day}.md`), lines.join('\n') + '\n');
+	}
+}
+
+export interface PendingEntry {
+	entry: string;
+	kind: string;
+	repo: string;
+	title: string;
+	body: string;
+	source: string;
+	created: string;
+	session_id?: string;
+	memory_ids?: string[];
+	unity_version?: string;
+}
+
+/**
+ * Entries the agent should decide on: settled for at least `minAgeMs`, not in a lane,
+ * and without a proposal on file. Flushes the spool first so nothing waits there.
+ */
+export function listPending(root: string, now = new Date(), minAgeMs = 5 * 60_000, spool?: string): PendingEntry[] {
+	flushSpool({ root, spool });
+	const out: PendingEntry[] = [];
+	if (!existsSync(root)) return out;
+	for (const name of readdirSync(root)) {
+		if (LANES.includes(name) || name.startsWith('.') || name === 'POLICY.md') continue;
+		const dir = join(root, name);
+		if (!statSync(dir).isDirectory()) continue;
+		for (const file of walk(dir)) {
+			if (!file.endsWith('.md') || now.getTime() - statSync(file).mtimeMs < minAgeMs) continue;
+			const hash = basename(file).replace(/\.md$/, '');
+			if (existsSync(join(root, '_proposed', `${hash}.json`))) continue;
+			const e = parseInboxEntry(readFileSync(file, 'utf8'));
+			if (!e) continue;
+			out.push({ entry: relative(root, file).split(sep).join('/'), kind: e.kind, repo: e.repo, title: e.title, body: e.body, source: e.source, created: e.created, session_id: e.session_id, memory_ids: e.memory_ids, unity_version: e.unity_version });
+		}
+	}
+	return out.sort((a, b) => a.created.localeCompare(b.created));
+}
