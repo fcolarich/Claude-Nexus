@@ -205,6 +205,9 @@ export interface DaemonClient {
   markPromoted(req: MarkPromotedRequest): Promise<string>;
 }
 
+// One in-flight merge call can outlive the budget by its own 120s timeout, plus the sanitize/commit tail.
+const DISTILL_TIMEOUT_SLACK_MS = 180_000;
+
 function makeClient(cfg: NexusConfig, port: number, token: string): DaemonClient {
   const text = async (route: string, body: unknown): Promise<string> => {
     const r = await callJson<TextResponse>(cfg, port, 'POST', route, token, body);
@@ -229,7 +232,13 @@ function makeClient(cfg: NexusConfig, port: number, token: string): DaemonClient
     verify: (req) => text(ROUTES.verify, req),
     feedback: (req) => text(ROUTES.feedback, req),
     consolidate: () => callJson<ConsolidateResponse>(cfg, port, 'POST', ROUTES.consolidate, token, {}),
-    distill: (req) => callJson<DistillResponse>(cfg, port, 'POST', ROUTES.distill, token, req),
+    // The daemon stops itself at distill_budget_ms; the slack lets its answer arrive before
+    // this side gives up. Both must stay under the 1800s MCP tool timeout, or the caller
+    // never sees this error.
+    distill: (req) => callJson<DistillResponse>(
+      { ...cfg, daemon: { ...cfg.daemon, request_timeout_ms: cfg.daemon.distill_budget_ms + DISTILL_TIMEOUT_SLACK_MS } },
+      port, 'POST', ROUTES.distill, token, req,
+    ),
     crossref: (req) => callJson<CrossrefResponse>(cfg, port, 'POST', ROUTES.crossref, token, req),
     promotions: (req) => callJson<PromotionsResponse>(cfg, port, 'POST', ROUTES.promotions, token, req),
     markPromoted: (req) => text(ROUTES.markPromoted, req),
@@ -245,6 +254,7 @@ function makeClient(cfg: NexusConfig, port: number, token: string): DaemonClient
 const SPAWN_ENV_ALLOWLIST = [
   'PATH', 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'TEMP', 'TMP',
   'LLAMA_SWAP_BASE_URL', 'PYTHON_BIN', 'VCC_COMPACT_MODULES_PATH', 'NEXUS_DB', 'NEXUS_DAEMON_PORT',
+  'NEXUS_MODEL', 'NEXUS_CAPTURE_MODEL',
 ];
 
 function buildSpawnEnv(): NodeJS.ProcessEnv {

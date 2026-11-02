@@ -637,27 +637,29 @@ server.tool(
   async ({ project, cwd, limit, dry_run, since }) => {
     const client = await getDaemonClient();
     if (client) {
+      // No fallback here: a failure after the request left means the daemon may still be
+      // running the job, and re-running it in this process doubled the work and hid the error.
       try {
         const { text } = await client.distill({ project, cwd, limit, dryRun: dry_run, since });
         return { content: [{ type: 'text', text }] };
-      } catch { /* fall through to degraded */ }
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `nexus_distill failed via the daemon: ${(err as Error).message}. Progress already committed is kept (check memories.distilled_at); do not retry until daemon.log shows the job has stopped.` }],
+        };
+      }
     }
 
     const db = await getDegradedDb();
-    const { distillMemories } = await import('../core/distill.js');
+    const { distillMemories, formatDistillResult } = await import('../core/distill.js');
     const { confirmMemoryDuplicate } = await import('../core/memory-dedup-confirm.js');
     const { callModel } = await import('../core/llm.js');
+    const { getNexusConfig } = await import('../core/config.js');
     const r = await distillMemories(
-      db, { project, cwd, limit, dryRun: dry_run, since }, undefined, callModel,
+      db, { project, cwd, limit, dryRun: dry_run, since, signal: AbortSignal.timeout(getNexusConfig().daemon.distill_budget_ms) }, undefined, callModel,
       (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel)
     );
-    const remainingNote = r.eligibleRemaining > 0
-      ? ` ${r.eligibleRemaining} memories under this scope have not been examined yet — re-invoke to continue (even if this run found 0 clusters).`
-      : ' Sweep complete for this scope — nothing left un-examined.';
-    const text = r.dryRun
-      ? `Dry run: ${r.processed} memor${r.processed === 1 ? 'y' : 'ies'} would be processed under scope '${r.scope}'.${remainingNote}`
-      : `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${remainingNote}`;
-    return { content: [{ type: 'text', text }] };
+    return { content: [{ type: 'text', text: formatDistillResult(r) }] };
   }
 );
 

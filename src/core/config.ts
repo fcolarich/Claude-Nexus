@@ -38,6 +38,8 @@ export interface NexusConfig {
     provider: string;
     endpoint: string;
     model: string;
+    /** Model for memory extraction only; distill, claims and dedup keep `model`. Ignored for openai-compatible. */
+    capture_model?: string;
     timeout_ms: number;
     temperature: number;
   };
@@ -85,6 +87,7 @@ export interface NexusConfig {
     poll_interval_ms: number;
     busy_timeout_ms: number;
     consolidate_every_hours: number; // 0 disables the scheduled consolidate
+    distill_budget_ms: number;       // wall-clock cap per nexus_distill call; must stay well under request_timeout_ms
   };
 }
 
@@ -108,7 +111,7 @@ const DEFAULTS: NexusConfig = {
   extraction: {
     provider: 'claude-agent-sdk',
     endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
-    model: 'claude-haiku-4-5-20251001',
+    model: 'claude-haiku-5-5',
     timeout_ms: 120000,
     temperature: 0.2,
   },
@@ -163,6 +166,7 @@ const DEFAULTS: NexusConfig = {
     poll_interval_ms: 200,
     busy_timeout_ms: 5_000,
     consolidate_every_hours: 24,
+    distill_budget_ms: 600_000,
   },
 };
 
@@ -204,6 +208,10 @@ export function getNexusConfig(): NexusConfig {
     llamaSwap: { ...DEFAULTS.llamaSwap, ...loaded.llamaSwap },
     daemon: { ...DEFAULTS.daemon, ...loaded.daemon },
   };
+  // Env beats yaml beats defaults, so a model bump needs no code or yaml edit.
+  // Empty strings are ignored. Read at process start: hooks inherit Claude Code's env, the daemon its spawn env.
+  cached.extraction.model = process.env.NEXUS_MODEL?.trim() || cached.extraction.model;
+  cached.extraction.capture_model = process.env.NEXUS_CAPTURE_MODEL?.trim() || cached.extraction.capture_model;
   cached.capture.export_dir = expandHome(cached.capture.export_dir);
   return cached;
 }

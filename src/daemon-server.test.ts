@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -122,5 +122,59 @@ describe('daemon-server', () => {
     // Second call's start must be >= first call's end (no overlap), in either order.
     const [a, b] = calls.sort((x, y) => x.start - y.start);
     expect(b.start).toBeGreaterThanOrEqual(a.end);
+  });
+
+  const distillResult = {
+    embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, sanitized: 0, backendFailed: false, interrupted: false,
+    processed: 0, eligibleRemaining: 0, scope: 'all', dryRun: false,
+  };
+
+  it('a /distill dry run answers immediately instead of queuing behind a long real run', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const fakeDistill = async (_db: unknown, opts?: { dryRun?: boolean }) => {
+      if (!opts?.dryRun) await gate;
+      return { ...distillResult, dryRun: !!opts?.dryRun };
+    };
+    handle = await startDaemon({ port: 0 }, { db, distillMemoriesFn: fakeDistill as never });
+    const token = await tokenFor();
+    const call = (body: object) => fetch(`http://127.0.0.1:${handle!.port}/distill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Nexus-Token': token },
+      body: JSON.stringify(body),
+    });
+
+    const real = call({});
+    const dry = await call({ dryRun: true });
+    expect(dry.status).toBe(200);
+    expect((await dry.json()).dryRun).toBe(true);
+    release();
+    expect((await real).status).toBe(200);
+  });
+
+  it('/distill aborts the job when the client disconnects, so the next call is not stuck behind it', async () => {
+    let seen: AbortSignal | undefined;
+    const fakeDistill = async (_db: unknown, opts?: { signal?: AbortSignal }) => {
+      seen = opts?.signal;
+      await new Promise<void>(resolve => {
+        if (opts?.signal?.aborted) return resolve();
+        opts?.signal?.addEventListener('abort', () => resolve());
+      });
+      return { ...distillResult, interrupted: true };
+    };
+    handle = await startDaemon({ port: 0 }, { db, distillMemoriesFn: fakeDistill as never });
+    const token = await tokenFor();
+
+    const ac = new AbortController();
+    const pending = fetch(`http://127.0.0.1:${handle.port}/distill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Nexus-Token': token },
+      body: '{}',
+      signal: ac.signal,
+    }).catch(() => undefined);
+    await vi.waitFor(() => expect(seen).toBeDefined());
+    ac.abort();
+    await pending;
+    await vi.waitFor(() => expect(seen!.aborted).toBe(true));
   });
 });

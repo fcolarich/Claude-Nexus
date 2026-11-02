@@ -18,7 +18,10 @@ embedding:
 #   provider: openai-compatible -> POSTs to a local llama.cpp / Ollama /v1 chat endpoint
 extraction:
   provider: claude-agent-sdk
-  model: claude-haiku-4-5-20251001
+  model: claude-haiku-5-5
+  # Memory extraction (reflector) only. Sonnet judged useful 72% vs Haiku 44% on the
+  # 2026-11 extraction-arms eval, at ~2.5x the cost. Remove to fall back to `model`.
+  capture_model: claude-sonnet-5-5
   timeout_ms: 120000
   # endpoint + temperature are used only when provider is openai-compatible:
   endpoint: http://127.0.0.1:11434/v1/chat/completions
@@ -93,3 +96,4 @@ daemon:
   poll_interval_ms: 200
   busy_timeout_ms: 5000
   consolidate_every_hours: 24  # scheduled consolidate (retirement, contradictions, governance); 0 disables
+  distill_budget_ms: 600000    # nexus_distill stops between candidates after this long and returns a partial result (cursor progress is kept)

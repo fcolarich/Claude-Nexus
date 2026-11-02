@@ -115,6 +115,54 @@ describe('distillMemories — contradictionGuardFn (claim-level cluster-membersh
   });
 });
 
+describe('distillMemories — guard cost cap and abort signal', () => {
+  it('vets at most MAX_CLUSTER - 1 neighbours per candidate instead of every KNN hit', async () => {
+    const db = freshDb();
+    insertMemory(db, { ...base, title: 'Head', body: 'ALPHA head', confidence: 0.95 });
+    for (let i = 0; i < 6; i++) insertMemory(db, { ...base, title: `B${i}`, body: `BETA variant ${i}`, confidence: 0.7 });
+
+    // Count only the head's vetting; later candidates legitimately vet the fresh merge.
+    let headGuardCalls = 0;
+    const guard = async (_db: unknown, a: { body: string }) => {
+      if (a.body.includes('ALPHA head')) headGuardCalls++;
+      return 'confirmed' as const;
+    };
+    const r = await distillMemories(db, undefined, fakeEmbed, fakeMerge, guard as never);
+    expect(headGuardCalls).toBe(2);
+    expect(r.merged).toBe(3);  // head + the 2 vetted neighbours
+    db.close();
+  });
+
+  it('a signal already aborted stamps nothing and reports interrupted', async () => {
+    const db = freshDb();
+    insertMemory(db, { ...base, title: 'One', body: 'ALPHA first phrasing' });
+    insertMemory(db, { ...base, title: 'Two', body: 'BETA second phrasing' });
+
+    const r = await distillMemories(db, { signal: AbortSignal.abort() }, fakeEmbed, fakeMerge, confirmedGuard);
+    expect(r.interrupted).toBe(true);
+    expect(r.created).toBe(0);
+    expect(countEligible(db, { kind: 'all' })).toBe(2);
+    db.close();
+  });
+
+  it('a signal that fires mid-vetting releases the current candidate and keeps earlier progress', async () => {
+    const db = freshDb();
+    insertMemory(db, { ...base, title: 'Solo', body: 'GAMMA solo', confidence: 0.99 });  // examined first, stays stamped
+    insertMemory(db, { ...base, title: 'One', body: 'ALPHA first phrasing', confidence: 0.9 });
+    insertMemory(db, { ...base, title: 'Two', body: 'BETA second phrasing', confidence: 0.7 });
+
+    const ac = new AbortController();
+    const guard = async () => { ac.abort(); return 'confirmed' as const; };
+    const r = await distillMemories(db, { signal: ac.signal }, fakeEmbed, fakeMerge, guard);
+    expect(r.interrupted).toBe(true);
+    expect(r.created).toBe(0);
+    // Solo is examined; the candidate cut off mid-vetting and its neighbour are not.
+    expect(countEligible(db, { kind: 'all' })).toBe(2);
+    expect(liveCount(db)).toBe(3);
+    db.close();
+  });
+});
+
 describe('distillMemories — Phase 1: identifier set-union on merge', () => {
   it('merged memory carries every source identifier even when the merge prose drops them', async () => {
     const db = freshDb();

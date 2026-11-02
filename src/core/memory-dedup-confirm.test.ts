@@ -34,6 +34,31 @@ function fakeEmbedFn(overrides: Record<string, Float32Array> = {}) {
 	};
 }
 
+describe('confirmMemoryDuplicate — decomposition reuse', () => {
+	it('never decomposes a memory twice: sequential and overlapping callers share one LLM pass per memory', async () => {
+		const db = freshDb();
+		const mA = insertConfirmable(db, 'A', 'ALPHA fact one.');
+		const mB = insertConfirmable(db, 'B', 'BETA fact two.');
+		const mC = insertConfirmable(db, 'C', 'GAMMA fact three.');
+		const calls: string[] = [];
+		const callFn = async (_s: string, user: string) => {
+			calls.push(user);
+			await new Promise((r) => setTimeout(r, 10));
+			return JSON.stringify([{ fact: user.replace(/<\/?memory-text>|\n/g, '') }]);
+		};
+
+		// Two overlapping verdicts both need A and B, a third reuses A afterwards.
+		await Promise.all([
+			confirmMemoryDuplicate(db, mA, mB, callFn, fakeEmbedFn()),
+			confirmMemoryDuplicate(db, mA, mB, callFn, fakeEmbedFn()),
+		]);
+		await confirmMemoryDuplicate(db, mA, mC, callFn, fakeEmbedFn());
+
+		expect(calls).toHaveLength(3);  // A, B, C once each
+		db.close();
+	});
+});
+
 describe('confirmMemoryDuplicate', () => {
 	it('returns "contradicts" when any claim pair carries a numeric contradiction, without checking similarity', async () => {
 		const db = freshDb();

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { openDatabase, initializeSchema } from '../core/database.js';
 import { insertMemory } from '../core/memories.js';
 import { listClaimsForMemory } from '../core/claims.js';
-import { missingIdentifiers, claimExtractPrompt, extractClaimsForMemory } from './claim-extract.js';
+import { missingIdentifiers, claimExtractPrompt, extractClaimsForMemory, settleMemoryClaims } from './claim-extract.js';
 
 function freshDb() {
 	const db = openDatabase(':memory:');
@@ -129,16 +129,16 @@ describe('extractClaimsForMemory', () => {
 		db.close();
 	});
 
-	it('rejects and writes NO claims after exhausting retries — never a partial write', async () => {
+	it('covers identifiers the model keeps dropping with the memory own sentences, after exhausting retries', async () => {
 		const db = freshDb();
-		const mem = insertMemory(db, { ...baseMem, title: 'M', body: 'Uses src/core/distill.ts and MERGE_COVERAGE_FLOOR' });
+		const body = 'Uses src/core/distill.ts. MERGE_COVERAGE_FLOOR gates merges.';
+		const mem = insertMemory(db, { ...baseMem, title: 'M', body });
 		const callFn = async () => JSON.stringify([{ fact: 'Uses src/core/distill.ts for merge logic.' }]); // always drops MERGE_COVERAGE_FLOOR
 
-		const result = await extractClaimsForMemory(db, { id: mem.id, body: 'Uses src/core/distill.ts and MERGE_COVERAGE_FLOOR', memory_type: 'decision', confidence: 0.8 }, callFn);
-		expect(result.rejected).toBe(true);
-		expect(result.reason).toBe('missing-identifiers');
-		expect(result.claims).toHaveLength(0);
-		expect(listClaimsForMemory(db, mem.id)).toHaveLength(0);
+		const result = await extractClaimsForMemory(db, { id: mem.id, body, memory_type: 'decision', confidence: 0.8 }, callFn);
+		expect(result.rejected).toBe(false);
+		expect(result.claims.map((c) => c.fact)).toContain('MERGE_COVERAGE_FLOOR gates merges.');
+		expect(missingIdentifiers(body, listClaimsForMemory(db, mem.id).map((c) => c.fact))).toEqual([]);
 		db.close();
 	});
 
@@ -176,6 +176,57 @@ describe('extractClaimsForMemory', () => {
 		const result = await extractClaimsForMemory(db, { id: mem.id, body: 'plain prose', memory_type: 'decision', confidence: 0.8 }, callFn);
 		expect(result.rejected).toBe(true);
 		expect(result.reason).toBe('empty');
+		db.close();
+	});
+});
+
+describe('settleMemoryClaims: a memory ends with claims or out of the corpus, never marked with none', () => {
+	const row = (db: ReturnType<typeof freshDb>, id: string) =>
+		db.prepare(`SELECT review_status, claims_extracted_at FROM memories WHERE id = ?`).get(id) as { review_status: string; claims_extracted_at: string | null };
+	const mem = (db: ReturnType<typeof freshDb>, body: string) => {
+		const { id } = insertMemory(db, { ...baseMem, title: 't', body });
+		return { id, body, memory_type: baseMem.memory_type, confidence: baseMem.confidence };
+	};
+
+	it('claimed: writes claims and sets the marker', async () => {
+		const db = freshDb();
+		const m = mem(db, 'Plain durable fact about the daemon.');
+		const outcome = await settleMemoryClaims(db, m, async () => JSON.stringify([{ fact: 'The daemon owns one DB connection.' }]));
+		expect(outcome).toBe('claimed');
+		expect(listClaimsForMemory(db, m.id)).toHaveLength(1);
+		expect(row(db, m.id).claims_extracted_at).not.toBeNull();
+		db.close();
+	});
+
+	it('retry: an empty backend answer leaves no marker and the memory live', async () => {
+		const db = freshDb();
+		const m = mem(db, 'Plain durable fact about the daemon.');
+		const outcome = await settleMemoryClaims(db, m, async () => '');
+		expect(outcome).toBe('retry');
+		expect(row(db, m.id)).toEqual({ review_status: 'approved', claims_extracted_at: null });
+		db.close();
+	});
+
+	it.each([
+		['unparseable', async () => 'sorry, I cannot do that'],
+		['empty array', async () => '[]'],
+	])('removed: %s answer rejects the memory and leaves no marker', async (_name, callFn) => {
+		const db = freshDb();
+		const m = mem(db, 'Plain durable fact about the daemon.');
+		const outcome = await settleMemoryClaims(db, m, callFn);
+		expect(outcome).toBe('removed');
+		expect(row(db, m.id)).toEqual({ review_status: 'rejected', claims_extracted_at: null });
+		expect(listClaimsForMemory(db, m.id)).toHaveLength(0);
+		db.close();
+	});
+
+	it('claimed: a model that never covers the identifiers still ends with claims, not a removal', async () => {
+		const db = freshDb();
+		const m = mem(db, 'MERGE_COVERAGE_FLOOR lives in src/core/distill.ts');
+		const outcome = await settleMemoryClaims(db, m, async () => JSON.stringify([{ fact: 'A generic fact.' }]));
+		expect(outcome).toBe('claimed');
+		expect(row(db, m.id).review_status).toBe('approved');
+		expect(listClaimsForMemory(db, m.id).length).toBeGreaterThanOrEqual(2);
 		db.close();
 	});
 });

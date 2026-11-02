@@ -19,7 +19,7 @@
 
 import Database from 'better-sqlite3';
 import type { MemoryType } from './types.js';
-import { extractClaimsForMemory, type ClaimExtractSourceMemory } from '../capture/claim-extract.js';
+import { settleMemoryClaims, type ClaimExtractSourceMemory } from '../capture/claim-extract.js';
 import { listClaimsForMemory, embedClaim } from './claims.js';
 import { detectNumericContradiction } from './claim-contradiction.js';
 import { fuzzyStringSimilarity, claimCosineSimilarity, combinedSimilarity } from './claim-dedup.js';
@@ -69,17 +69,29 @@ const CONFIRM_COVERAGE = 0.5;
 // cross-memory context was the bug, not memory-level dedup being sound.
 const CLAIM_MATCH_THRESHOLD = 0.78;
 
+// Decompositions in flight in this process, keyed by memory id. The persisted
+// marker is only written after the (minutes-long) LLM calls finish, so a second
+// caller (scheduled consolidate overlapping a distill) would otherwise see NULL
+// and pay for the same decomposition again.
+const decomposing = new Map<string, Promise<void>>();
+
 async function ensureClaims(
 	db: Database.Database,
 	memory: ConfirmMemoryInput,
 	callFn: (system: string, user: string) => Promise<string>,
 ): Promise<void> {
 	const row = db.prepare(`SELECT claims_extracted_at FROM memories WHERE id = ?`).get(memory.id) as { claims_extracted_at: string | null } | undefined;
-	if (row?.claims_extracted_at) return; // already decomposed — reuse persisted claims
+	if (row?.claims_extracted_at) return; // already decomposed, reuse persisted claims
+
+	const inFlight = decomposing.get(memory.id);
+	if (inFlight) return inFlight;
 
 	const source: ClaimExtractSourceMemory = { id: memory.id, body: memory.body, memory_type: memory.memory_type, confidence: memory.confidence };
-	await extractClaimsForMemory(db, source, callFn);
-	db.prepare(`UPDATE memories SET claims_extracted_at = datetime('now') WHERE id = ?`).run(memory.id);
+	// settleMemoryClaims marks the memory only on success: a failed or empty answer
+	// no longer leaves a "decomposed" marker over zero claims.
+	const job = settleMemoryClaims(db, source, callFn).then(() => {}).finally(() => decomposing.delete(memory.id));
+	decomposing.set(memory.id, job);
+	return job;
 }
 
 async function ensureEmbedded(

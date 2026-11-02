@@ -12,7 +12,7 @@
 
 import Database from 'better-sqlite3';
 import { callModel } from './llm.js';
-import { extractClaimsForMemory } from '../capture/claim-extract.js';
+import { settleMemoryClaims } from '../capture/claim-extract.js';
 import type { MemoryType } from './types.js';
 
 // Same rationale as distill.ts: a dead backend must not burn through the
@@ -29,6 +29,7 @@ export interface ClaimsSweepResult {
 	processed: number;
 	accepted: number;
 	rejected: number;
+	removed: number;  // subset of rejected: undecomposable memories marked rejected (consolidate prunes them)
 	claimsWritten: number;
 	backendFailed: boolean;
 	eligibleRemaining: number;
@@ -79,7 +80,7 @@ export async function decomposeMemoriesToClaims(
 	const all = db.prepare(sql).all(params) as EligibleMemoryRow[];
 
 	const result: ClaimsSweepResult = {
-		processed: all.length, accepted: 0, rejected: 0, claimsWritten: 0, backendFailed: false, eligibleRemaining: 0,
+		processed: all.length, accepted: 0, rejected: 0, removed: 0, claimsWritten: 0, backendFailed: false, eligibleRemaining: 0,
 	};
 
 	const markExtracted = db.prepare(`UPDATE memories SET claims_extracted_at = ? WHERE id = ?`);
@@ -90,21 +91,28 @@ export async function decomposeMemoriesToClaims(
 
 	for (const [index, m] of Array.from(all.entries())) {
 		// Stamp before work — a crash mid-sweep must not cost progress already made.
+		// settleMemoryClaims then clears it again unless the memory ended up with claims.
 		markExtracted.run(runStamp, m.id);
 
-		const extraction = await extractClaimsForMemory(db, m, callFn);
-		if (extraction.rejected) {
-			result.rejected++;
-			if (++consecutiveFailures >= LLM_FAILURE_ABORT) {
-				for (const rest of all.slice(index + 1)) unmarkExtracted.run(rest.id);
-				result.backendFailed = true;
-				break;
-			}
+		const outcome = await settleMemoryClaims(db, m, callFn);
+		if (outcome === 'claimed') {
+			consecutiveFailures = 0;
+			result.accepted++;
+			result.claimsWritten += (db.prepare(`SELECT COUNT(*) c FROM claims WHERE memory_id = ?`).get(m.id) as { c: number }).c;
 			continue;
 		}
-		consecutiveFailures = 0;
-		result.accepted++;
-		result.claimsWritten += extraction.claims.length;
+		result.rejected++;
+		if (outcome === 'removed') {
+			// The model answered; the memory is the problem, not the backend.
+			result.removed++;
+			consecutiveFailures = 0;
+			continue;
+		}
+		if (++consecutiveFailures >= LLM_FAILURE_ABORT) {
+			for (const rest of all.slice(index + 1)) unmarkExtracted.run(rest.id);
+			result.backendFailed = true;
+			break;
+		}
 	}
 
 	result.eligibleRemaining = countEligibleMemories(db, opts?.project, opts?.since);

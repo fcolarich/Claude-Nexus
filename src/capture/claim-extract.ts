@@ -88,14 +88,14 @@ export interface ClaimExtractSourceMemory {
 export interface ClaimExtractResult {
 	claims: { id: string; claim_type: MemoryType; fact: string }[];
 	rejected: boolean;
-	reason?: 'unparseable' | 'empty' | 'missing-identifiers';
+	reason?: 'no-response' | 'unparseable' | 'empty';
 }
 
 /**
- * Extract claims for one memory, verify identifier coverage, retry with the
- * missing set named, and on final failure reject WITHOUT writing anything —
- * the memory (source) is never touched, per the design's never-supersede-
- * on-failed-verify constraint (mirrors distill.ts's coverage-gate rejection).
+ * Extract claims for one memory, verify identifier coverage, and retry with the
+ * missing set named. Whatever identifiers the model still omits are covered by
+ * the memory's own sentences. An unparseable or empty answer is rejected
+ * WITHOUT writing anything; the memory (source) is never touched here.
  */
 export async function extractClaimsForMemory(
 	db: Database.Database,
@@ -108,6 +108,9 @@ export async function extractClaimsForMemory(
 	for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
 		const wrappedBody = `<memory-text>\n${memory.body}\n</memory-text>`;
 		const raw = await callFn(claimExtractPrompt(attempt > 0 ? missing : undefined), wrappedBody);
+		// callModel swallows backend failures and timeouts into ''. That says nothing
+		// about the memory, so it must not be mistaken for a bad extraction.
+		if (!raw?.trim()) return { claims: [], rejected: true, reason: 'no-response' };
 		const arr = firstJsonArray(raw);
 		if (!arr) return { claims: [], rejected: true, reason: 'unparseable' };
 
@@ -118,7 +121,16 @@ export async function extractClaimsForMemory(
 
 		missing = missingIdentifiers(memory.body, facts);
 		if (missing.length === 0) break;
-		if (attempt === MAX_RETRIES) return { claims: [], rejected: true, reason: 'missing-identifiers' };
+		if (attempt === MAX_RETRIES) {
+			// Short, identifier-heavy memories kept failing this check, and rejecting them
+			// deleted useful ones (2026-11-02, 54 of 118). The model's claims stand; the
+			// sentences it would not carry are added verbatim, so coverage is complete.
+			const sentences = memory.body.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+			for (const id of missing) {
+				const s = sentences.find((x) => x.includes(id));
+				if (s && !facts.includes(s)) facts.push(s);
+			}
+		}
 	}
 
 	const inserted: { id: string; claim_type: MemoryType; fact: string }[] = [];
@@ -135,4 +147,34 @@ export async function extractClaimsForMemory(
 	}
 
 	return { claims: inserted, rejected: false };
+}
+
+export type SettleOutcome = 'claimed' | 'removed' | 'retry';
+
+/**
+ * Give a memory claims or get it out of the corpus. A memory with a
+ * claims_extracted_at marker but no claims is a state this must never create:
+ *   claimed  extraction succeeded; claims written and the marker set.
+ *   retry    the backend gave no answer (timeout, outage). Nothing is recorded
+ *            about the memory, so a later pass tries again.
+ *   removed  the model answered but the memory could not be decomposed (not
+ *            JSON, no claims, identifiers it will not carry). It is marked
+ *            rejected, which consolidate prunes; it is not left half-processed.
+ */
+export async function settleMemoryClaims(
+	db: Database.Database,
+	memory: ClaimExtractSourceMemory,
+	callFn: (system: string, user: string) => Promise<string>,
+): Promise<SettleOutcome> {
+	const r = await extractClaimsForMemory(db, memory, callFn);
+	if (!r.rejected) {
+		db.prepare(`UPDATE memories SET claims_extracted_at = datetime('now') WHERE id = ?`).run(memory.id);
+		return 'claimed';
+	}
+	if (r.reason === 'no-response') {
+		db.prepare(`UPDATE memories SET claims_extracted_at = NULL WHERE id = ?`).run(memory.id);
+		return 'retry';
+	}
+	db.prepare(`UPDATE memories SET review_status = 'rejected', claims_extracted_at = NULL, updated_at = datetime('now') WHERE id = ?`).run(memory.id);
+	return 'removed';
 }

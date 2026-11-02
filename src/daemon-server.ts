@@ -47,7 +47,7 @@ import { confirmMemoryDuplicate } from './core/memory-dedup-confirm.js';
 import { callModel } from './core/llm.js';
 import { formatCaptureStatus, formatRecallLedger } from './mcp/format.js';
 import { getRecallLedgerStats } from './core/recall-events.js';
-import { distillMemories } from './core/distill.js';
+import { distillMemories, formatDistillResult } from './core/distill.js';
 import {
   DAEMON_PROTOCOL_VERSION,
   ROUTES,
@@ -625,19 +625,21 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
 
   async function handleDistill(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = (await readJsonBody(req)) as Partial<DistillRequest>;
-    const r = await serialize(() => distillChain, (p) => { distillChain = p; }, () =>
-      distillMemoriesFn(
-        db, { project: body.project, cwd: body.cwd, limit: body.limit, dryRun: body.dryRun, since: body.since },
-        undefined, callModel, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel)
-      )
+    // Client gone (timeout, cancelled call) before we answered: stop the job so it
+    // neither keeps burning LLM calls nor holds distillChain against later callers.
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) ac.abort(); });
+    // The budget starts when the job does, not when the request queued.
+    const run = () => distillMemoriesFn(
+      db, {
+        project: body.project, cwd: body.cwd, limit: body.limit, dryRun: body.dryRun, since: body.since,
+        signal: AbortSignal.any([ac.signal, AbortSignal.timeout(cfg.daemon.distill_budget_ms)]),
+      },
+      undefined, callModel, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel)
     );
-    const remainingNote = r.eligibleRemaining > 0
-      ? ` ${r.eligibleRemaining} memories under this scope have not been examined yet — re-invoke to continue (even if this run found 0 clusters).`
-      : ' Sweep complete for this scope — nothing left un-examined.';
-    const text = r.dryRun
-      ? `Dry run: ${r.processed} memor${r.processed === 1 ? 'y' : 'ies'} would be processed under scope '${r.scope}'.${remainingNote}`
-      : `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${remainingNote}`;
-    writeJson(res, 200, { ...r, text } satisfies DistillResponse);
+    // A dry run only counts rows, so it must not queue behind a long real run.
+    const r = body.dryRun ? await run() : await serialize(() => distillChain, (p) => { distillChain = p; }, run);
+    writeJson(res, 200, { ...r, text: formatDistillResult(r) } satisfies DistillResponse);
   }
 
   async function handleCrossref(req: IncomingMessage, res: ServerResponse): Promise<void> {

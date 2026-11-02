@@ -80,6 +80,7 @@ export interface DistillOptions {
   limit?: number;      // max candidate memories pulled into the clustering pool (default 200, hard cap 500)
   dryRun?: boolean;    // count eligibility only; never call callFn or embedFn
   since?: string;      // sweep cursor cutoff: also re-examine memories whose distilled_at is older than this. Omit to only take never-examined ones.
+  signal?: AbortSignal; // wall-clock budget or client disconnect: stop between candidates and return the partial result
 }
 
 export interface DistillResult {
@@ -90,7 +91,8 @@ export interface DistillResult {
   rejected: number;   // merges discarded by the coverage gate; their sources left intact
   sanitized: number;  // verbose singletons tightened in place
   backendFailed: boolean;  // run aborted on consecutive model-call failures; unprocessed candidates were un-stamped
-  processed: number;          // candidate memories examined this run (<= limit)
+  interrupted: boolean;    // opts.signal fired mid-run; the unprocessed tail was never stamped and stays eligible
+  processed: number;         // candidate memories examined this run (<= limit)
   eligibleRemaining: number;  // eligible memories under this scope still un-examined AFTER this run — reaches 0 when the sweep is complete
   scope: string;              // resolved scope label: project slug, "global", or "all"
   dryRun: boolean;
@@ -348,6 +350,18 @@ function relatedMemories(
   return out;
 }
 
+/** The one-line summary both the daemon and the degraded MCP path return. */
+export function formatDistillResult(r: DistillResult): string {
+  const remainingNote = r.eligibleRemaining > 0
+    ? ` ${r.eligibleRemaining} memories under this scope have not been examined yet. Re-invoke to continue (even if this run found 0 clusters).`
+    : ' Sweep complete for this scope: nothing left un-examined.';
+  if (r.dryRun) {
+    return `Dry run: ${r.processed} memor${r.processed === 1 ? 'y' : 'ies'} would be processed under scope '${r.scope}'.${remainingNote}`;
+  }
+  const stopNote = r.interrupted ? ' Stopped early at the time budget; progress so far is saved.' : '';
+  return `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${stopNote}${remainingNote}`;
+}
+
 export async function distillMemories(
   db: Database.Database,
   opts?: DistillOptions,
@@ -363,7 +377,7 @@ export async function distillMemories(
     const countEligibleSnapshot = countEligible(db, scope, since);
     const processed = Math.min(countEligibleSnapshot, clampedLimit);
     return {
-      embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, sanitized: 0, backendFailed: false,
+      embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, sanitized: 0, backendFailed: false, interrupted: false,
       processed,
       // Projection, not a measurement: a dry run marks nothing, so this is what
       // the real run would leave behind.
@@ -381,7 +395,7 @@ export async function distillMemories(
 
   const assigned = new Set<string>();
   const result: DistillResult = {
-    embedded, clusters: 0, merged: 0, created: 0, rejected: 0, sanitized: 0, backendFailed: false,
+    embedded, clusters: 0, merged: 0, created: 0, rejected: 0, sanitized: 0, backendFailed: false, interrupted: false,
     processed: all.length,
     eligibleRemaining: 0,  // measured after the sweep advances the cursor, below
     scope: scopeLabel(scope),
@@ -405,6 +419,8 @@ export async function distillMemories(
     // eligibility on their own, while members of a cluster whose merge failed
     // were deliberately released and must stay eligible for a later run.
     if (assigned.has(m.id)) continue;
+    // Checked before stamping: the tail this run never reached stays un-stamped.
+    if (opts?.signal?.aborted) { result.interrupted = true; break; }
     // Advance the cursor before any work that can fail — a crash mid-sweep must
     // not cost progress already made, and the next run must start past here.
     markDistilled.run(runStamp, m.id);
@@ -433,10 +449,21 @@ export async function distillMemories(
       .filter(r => !assigned.has(r.memory.id));
     if (related.length === 0) { assigned.add(m.id); continue; }
 
+    // The cluster keeps at most MAX_CLUSTER - 1 neighbours (best similarity first),
+    // so stop vetting once that many are safe. Vetting every KNN hit decomposed up
+    // to 11 memories per candidate into claims via serial LLM calls: a 118-candidate
+    // window took ~79 minutes (2026-11-01).
     const safe = [];
     for (const r of related) {
+      if (safe.length >= MAX_CLUSTER - 1 || opts?.signal?.aborted) break;
       const verdict = await contradictionGuardFn(db, m, r.memory);
       if (verdict !== 'contradicts') safe.push(r);
+    }
+    if (opts?.signal?.aborted) {
+      // Vetting was cut short, so this candidate was never fully examined.
+      unmarkDistilled.run(m.id);
+      result.interrupted = true;
+      break;
     }
     related = safe;
     if (related.length === 0) { assigned.add(m.id); continue; } // every candidate conflicted — nothing safe to merge with
@@ -548,8 +575,9 @@ export async function distillMemories(
 
   // ── Sanitize verbose singletons ────────────────────────────────────
   // Re-read each memory's current state: skip any the merge step superseded.
-  // Skipped entirely on backend failure — every call would fail the same way.
-  for (const m of result.backendFailed ? [] : all) {
+  // Skipped entirely on backend failure (every call would fail the same way)
+  // and when interrupted, since the budget is already spent.
+  for (const m of result.backendFailed || result.interrupted ? [] : all) {
     const fresh = db.prepare(`SELECT superseded_by, body FROM memories WHERE id = ?`)
       .get(m.id) as { superseded_by: string | null; body: string } | undefined;
     if (!fresh || fresh.superseded_by) continue;
