@@ -39,6 +39,14 @@ if (existsSync(join(OUT, 'judge'))) {
 		if (j.done) judge.set(j.unitId, j.scores);
 	}
 }
+// VCC-mode memories are scored against the VCC text; units without that pass fall back to the raw-text judge
+const judgeVcc = new Map();
+if (existsSync(join(OUT, 'judge-vcc'))) {
+	for (const f of readdirSync(join(OUT, 'judge-vcc'))) {
+		const j = JSON.parse(readFileSync(join(OUT, 'judge-vcc', f), 'utf8'));
+		if (j.done) judgeVcc.set(j.unitId, j.scores);
+	}
+}
 for (const c of cells) c.sessionId = unitById.get(c.unitId)?.sessionId;
 
 // ---------- arm outputs ----------
@@ -58,7 +66,11 @@ function kept(cell, arm) {
 	const keep = new Set(s.verdicts.filter((v) => v.verdict === 'keep').map((v) => v.id));
 	return parent.filter((_, i) => keep.has(i + 1));
 }
-const scoreOf = (cell, c) => judge.get(cell.unitId)?.[candidateKey(c)] ?? null;
+const scoreOf = (cell, c) => {
+	const k = candidateKey(c);
+	if (cell.mode === 'vcc' && judgeVcc.has(cell.unitId)) return judgeVcc.get(cell.unitId)[k] ?? null;
+	return judge.get(cell.unitId)?.[k] ?? null;
+};
 
 // ---------- statistics ----------
 const rand = (() => { let a = 12345; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
@@ -393,7 +405,7 @@ if (results.modes.raw) {
 }
 w('## Limits');
 w('- The judge rubric overlaps the pass-2 keep criteria, so part of the pass-2 useful-rate gain is circular. Helped-recall and the human check are the independent signals.');
-w('- The judge reads only the raw transcript. VCC adds tool detail the raw text truncates, so VCC memories can look unsupported: the VCC-vs-raw comparison is biased against VCC and should not be read as a conclusion.');
+w(`- Raw-mode memories are judged against the raw text and VCC-mode memories against the VCC text (${judgeVcc.size} units re-judged; others fall back to the raw-text judge). The two texts differ, so "supported" is mode-relative; the other criteria should not be. Helped-recall is independent of this.`);
 w('- Pass 2 only removes memories, so helped-recall of A3-A6 cannot exceed its parent; it measures filtering loss, not precision.');
 w('- The sample prefers sessions that have a helped production memory (needed for the recall ground truth), which biases it toward sessions that produced useful memories. Huey has no older sessions. Helped-recall rests on a small number of helped memories and a 0.85 cosine threshold calibrated on 20 hand-labelled pairs.');
 w('- Arms cover only the sampled windows of each session, so helped-recall is deflated equally for every arm. Effective n is the session count (20), not the cell count.');

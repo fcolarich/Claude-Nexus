@@ -33,10 +33,12 @@ const ONLY = argOf('--only', null);
 const CALLS = Number(argOf('--calls', 3));
 const OPUS = 'claude-opus-5-5';
 const BATCH = 30;
+// --vcc: judge only the VCC-mode memories against the VCC text they were extracted from
+const VCC = args.includes('--vcc');
 
 const OUT = join(ROOT, '.flow', 'memory-extraction-eval');
 const CELLS = join(OUT, 'cells');
-const JUDGE = join(OUT, 'judge');
+const JUDGE = join(OUT, VCC ? 'judge-vcc' : 'judge');
 mkdirSync(JUDGE, { recursive: true });
 const sample = JSON.parse(readFileSync(join(OUT, 'sample.json'), 'utf8'));
 
@@ -77,7 +79,7 @@ const call = (prompt, opts) => limitCall(async () => {
 
 function poolFor(unitId) {
 	const pool = new Map();
-	for (const mode of ['raw', 'vcc']) {
+	for (const mode of VCC ? ['vcc'] : ['raw', 'vcc']) {
 		const f = join(CELLS, `${unitId}.${mode}.json`);
 		if (!existsSync(f)) continue;
 		const cell = JSON.parse(readFileSync(f, 'utf8'));
@@ -102,7 +104,7 @@ async function judgeUnit(unit) {
 	const sessions = [];
 	const scores = {};
 	try {
-		const load = await call(`${buildTranscriptBlock(unit.rawText, { project: unit.slug })}\n\nReply with the single word OK.`, { model: OPUS });
+		const load = await call(`${buildTranscriptBlock(VCC ? unit.vccText : unit.rawText, { project: unit.slug })}\n\nReply with the single word OK.`, { model: OPUS });
 		sessions.push(load.sessionId);
 		let usage = [load.usage];
 		for (let i = 0; i < entries.length; i += BATCH) {
@@ -133,7 +135,7 @@ async function judgeUnit(unit) {
 const ready = new Set(readdirSync(CELLS).filter((f) => f.endsWith('.json') && JSON.parse(readFileSync(join(CELLS, f), 'utf8')).done).map((f) => f.split('.')[0]));
 // a unit is judged once, so both of its modes must be finished
 for (const u of sample.units) if (u.vccText && !existsSync(join(CELLS, `${u.unitId}.vcc.json`))) ready.delete(u.unitId);
-const units = sample.units.filter((u) => ready.has(u.unitId) && (!ONLY || u.unitId === ONLY));
+const units = sample.units.filter((u) => ready.has(u.unitId) && (!VCC || u.vccText) && (!ONLY || u.unitId === ONLY));
 console.log(`${units.length} units to judge`);
 const tally = {};
 let next = 0;
