@@ -120,9 +120,11 @@ function costs(rows, arm) {
 		const tot = last.input + last.cacheRead + last.cacheCreate;
 		if (tot) share.push(last.cacheRead / tot);
 		marginal.push(m); prodEq.push(p); secs.push(s);
-		tok.push(CHAIN[arm].reduce((a, n) => a + usageOf(cell, n).input + usageOf(cell, n).cacheCreate + usageOf(cell, n).cacheRead + usageOf(cell, n).output, 0));
+		const sum = (k) => CHAIN[arm].reduce((a, n) => a + usageOf(cell, n)[k], 0);
+		tok.push({ input: sum('input'), cacheRead: sum('cacheRead'), cacheCreate: sum('cacheCreate'), output: sum('output') });
 	}
-	return { marginal: mean(marginal), prodEq: mean(prodEq), secs: mean(secs), cacheShare: mean(share), tokens: mean(tok) };
+	const tokens = Object.fromEntries(['input', 'cacheRead', 'cacheCreate', 'output'].map((k) => [k, mean(tok.map((t) => t[k]))]));
+	return { marginal: mean(marginal), prodEq: mean(prodEq), secs: mean(secs), cacheShare: mean(share), tokens };
 }
 
 // ---------- main comparison ----------
@@ -166,15 +168,20 @@ for (const mode of ['raw', 'vcc']) {
 	const rows = valid.filter((c) => c.mode === mode).map((cell) => ({ cell }));
 	if (!rows.length) continue;
 	w(`## Mode: ${mode} (${rows.length} cells)`);
-	w('| arm | kept/cell | useful/cell | useful rate | durable | actionable | scope ok | supported | marginal $ | prod-equiv $ | sec | cache read share |');
-	w('|---|---|---|---|---|---|---|---|---|---|---|---|');
+	w('| arm | kept/cell | useful/cell | useful rate | durable | actionable | scope ok | supported | marginal $ | prod-equiv $ | $ per useful | sec | cache read share |');
+	w('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
 	const table = {};
 	for (const arm of ARMS) {
 		const b = bootstrap(rows, (r) => metrics(r, arm));
 		const c = costs(rows, arm);
 		table[arm] = { ...b, ...c };
-		w(`| ${arm} ${LABEL[arm]} | ${ci(b.keptPerCell)} | ${ci(b.usefulPerCell)} | ${ci(b.usefulRate, pct)} | ${pct(b.durable_nonderivable.est)} | ${pct(b.actionable.est)} | ${pct(b.scope_ok.est)} | ${pct(b.supported.est)} | ${c.marginal.toFixed(3)} | ${c.prodEq.toFixed(3)} | ${c.secs.toFixed(0)} | ${pct(c.cacheShare)} |`);
+		w(`| ${arm} ${LABEL[arm]} | ${ci(b.keptPerCell)} | ${ci(b.usefulPerCell)} | ${ci(b.usefulRate, pct)} | ${pct(b.durable_nonderivable.est)} | ${pct(b.actionable.est)} | ${pct(b.scope_ok.est)} | ${pct(b.supported.est)} | ${c.marginal.toFixed(3)} | ${c.prodEq.toFixed(3)} | ${(c.marginal / b.usefulPerCell.est).toFixed(3)} | ${c.secs.toFixed(0)} | ${pct(c.cacheShare)} |`);
 	}
+	w();
+	w('Tokens per cell by type (thousands, whole chain of the arm):');
+	w('| arm | uncached input | cache read | cache create | output |');
+	w('|---|---|---|---|---|');
+	for (const arm of ARMS) { const t = table[arm].tokens; w(`| ${arm} | ${(t.input / 1000).toFixed(1)} | ${(t.cacheRead / 1000).toFixed(1)} | ${(t.cacheCreate / 1000).toFixed(1)} | ${(t.output / 1000).toFixed(1)} |`); }
 	w();
 	w('Pass-2 effect vs its pass-1 parent (paired, same cells):');
 	w('| arm | vs | delta useful rate | delta useful/cell | delta kept/cell |');
@@ -246,7 +253,8 @@ if (wantRecall) {
 		const emb = async (key, text) => { if (!embCache.has(key)) embCache.set(key, await generateEmbedding(text)); return embCache.get(key); };
 		const cos = (a, b) => { let d = 0, na = 0, nb = 0; for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; } return d / Math.sqrt(na * nb); };
 
-		const oldSessions = sample.sessions.filter((s) => s.helped);
+		// Every sampled session is joined, so sessions with no helped memory are listed instead of vanishing.
+		const oldSessions = sample.sessions.filter((s) => !cells.some((c) => c.sessionId === s.sessionId && !valid.includes(c)));
 		const zero = [];
 		const perMode = {};
 		const calib = [];
@@ -343,21 +351,53 @@ if (args.includes('--make-human-check')) {
 }
 if (args.includes('--human')) {
 	const marks = {};
-	for (const m of readFileSync(argOf('--human'), 'utf8').matchAll(/###\s+(m\d+)[\s\S]*?\nmark:\s*(keep|discard)/gi)) marks[m[1]] = m[2].toLowerCase();
+	let unmarked = 0;
+	for (const section of readFileSync(argOf('--human'), 'utf8').split(/^### /m).slice(1)) {
+		const bid = section.match(/^(m\d+)/)?.[1];
+		const mark = section.match(/^mark:[ \t]*(keep|discard)\b/im)?.[1];
+		if (!bid) continue;
+		if (mark) marks[bid] = mark.toLowerCase();
+		else unmarked++;
+	}
 	const { key, items } = JSON.parse(readFileSync(KEY, 'utf8'));
 	const marked = Object.entries(marks).map(([bid, mark]) => ({ ...items[key[bid]], mark }));
-	w(`## Human check (${marked.length} marked)`);
+	w(`## Human check (${marked.length} marked, ${unmarked} unmarked and skipped)`);
 	const rate = (xs) => (xs.length ? `${pct(xs.filter((x) => x.mark === 'keep').length / xs.length)} keep (n=${xs.length})` : 'n/a');
 	w('| stratum | your keep rate |');
 	w('|---|---|');
 	for (const st of ['haiku-keep-sonnet-discard', 'haiku-discard-sonnet-keep', 'both-keep', 'both-discard']) w(`| ${st} | ${rate(marked.filter((m) => m.stratum === st))} |`);
 	const agree = (who) => marked.filter((m) => (m[who] === 'keep') === (m.mark === 'keep')).length / (marked.length || 1);
 	w();
-	w(`Agreement with your marks: Haiku pass 2 ${pct(agree('haiku'))}, Sonnet pass 2 ${pct(agree('sonnet'))}.`);
+	if (marked.length) w(`Agreement with your marks: Haiku pass 2 ${pct(agree('haiku'))}, Sonnet pass 2 ${pct(agree('sonnet'))}.`);
 	w('Reading: where Haiku keeps and Sonnet discards, a high keep rate means Haiku was right (Sonnet is too strict); the reverse stratum shows the opposite. Both-keep and both-discard show whether the shared prompt agrees with you at all.');
 	results.human = { marked: marked.length };
 	w();
 }
+
+// ---------- pass criterion and limits ----------
+if (results.modes.raw) {
+	w('## Pass criterion (fixed before the full run), raw mode');
+	w('A two-pass arm beats its parent only if useful rate rises >= 10 points with an interval above 0 AND helped-recall falls by no more than 10% relative. A Sonnet arm beats its Haiku counterpart only if the same holds and cost per useful memory is at most 3x.');
+	w('| arm | vs | useful rate +10 pts, CI > 0 | helped-recall drop <= 10% | verdict |');
+	w('|---|---|---|---|---|');
+	const rc = recall?.perMode?.raw;
+	for (const arm of ['A3', 'A4', 'A5', 'A6']) {
+		const d = results.modes.raw.pairs[arm].rate;
+		const rateOk = d.est >= 0.1 && d.lo > 0;
+		const parent = PARENT[arm];
+		const rel = rc && rc[parent].matched ? (rc[arm].matched - rc[parent].matched) / rc[parent].matched : NaN;
+		const recOk = Number.isFinite(rel) && rel >= -0.1;
+		w(`| ${arm} ${LABEL[arm]} | ${parent} | ${rateOk ? 'yes' : 'no'} (${(100 * d.est).toFixed(1)} pts) | ${recOk ? 'yes' : 'no'} (${Number.isFinite(rel) ? pct(rel) : 'n/a'}) | ${rateOk && recOk ? 'beats parent' : 'does not beat parent'} |`);
+	}
+	w();
+}
+w('## Limits');
+w('- The judge rubric overlaps the pass-2 keep criteria, so part of the pass-2 useful-rate gain is circular. Helped-recall and the human check are the independent signals.');
+w('- The judge reads only the raw transcript. VCC adds tool detail the raw text truncates, so VCC memories can look unsupported: the VCC-vs-raw comparison is biased against VCC and should not be read as a conclusion.');
+w('- Pass 2 only removes memories, so helped-recall of A3-A6 cannot exceed its parent; it measures filtering loss, not precision.');
+w('- The sample prefers sessions that have a helped production memory (needed for the recall ground truth), which biases it toward sessions that produced useful memories. Huey has no older sessions. Helped-recall rests on a small number of helped memories and a 0.85 cosine threshold calibrated on 20 hand-labelled pairs.');
+w('- Arms cover only the sampled windows of each session, so helped-recall is deflated equally for every arm. Effective n is the session count (20), not the cell count.');
+w();
 
 writeFileSync(join(OUT, 'report.md'), lines.join('\n'));
 writeFileSync(join(OUT, 'results.json'), JSON.stringify(results, null, 1));

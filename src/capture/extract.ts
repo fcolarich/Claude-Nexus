@@ -183,7 +183,6 @@ export const EXTRACT_INSTRUCTION = 'Extract the durable memories from the transc
 
 type PromptCtx = { project: string | null; decisions?: string[] };
 
-/** The session part of the user prompt: everything up to the closing instruction. */
 export function buildTranscriptBlock(condensed: string, ctx: PromptCtx): string {
   const decisionsBlock = ctx.decisions && ctx.decisions.length
     ? `\n\nExisting canonical decisions (already recorded as ADR/DDR — do NOT restate these; emit a reference pointer if relevant):\n${ctx.decisions.map(d => `- ${d}`).join('\n')}`

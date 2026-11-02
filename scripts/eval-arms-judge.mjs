@@ -130,7 +130,9 @@ async function judgeUnit(unit) {
 	}
 }
 
-const ready = new Set(readdirSync(CELLS).filter((f) => f.endsWith('.json')).map((f) => f.split('.')[0]));
+const ready = new Set(readdirSync(CELLS).filter((f) => f.endsWith('.json') && JSON.parse(readFileSync(join(CELLS, f), 'utf8')).done).map((f) => f.split('.')[0]));
+// a unit is judged once, so both of its modes must be finished
+for (const u of sample.units) if (u.vccText && !existsSync(join(CELLS, `${u.unitId}.vcc.json`))) ready.delete(u.unitId);
 const units = sample.units.filter((u) => ready.has(u.unitId) && (!ONLY || u.unitId === ONLY));
 console.log(`${units.length} units to judge`);
 const tally = {};

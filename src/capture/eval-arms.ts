@@ -1,10 +1,3 @@
-/**
- * Building blocks for the extraction-arms experiment (scripts/eval-arms-*.mjs):
- * the shared pass-2 filter prompt and its verdict parser, blinding for the judge
- * and the human-check file, and a fork-aware Agent SDK call that reports the
- * token usage the cache analysis needs. Nothing here is used by production capture.
- */
-
 import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -20,7 +13,6 @@ import { SYSTEM_PROMPT, EXTRACT_INSTRUCTION, type MemoryCandidate } from './extr
  */
 export const NEUTRAL_SYSTEM = 'You are a careful reader of Claude Code session transcripts. Follow the instructions in each user message exactly.';
 
-/** Turn 2 of A1/A2: the production system prompt moved into the user message, then the production closing line. */
 export function buildForkExtractTurn(): string {
 	return `${SYSTEM_PROMPT}\n\n${EXTRACT_INSTRUCTION}`;
 }
@@ -95,7 +87,6 @@ function mulberry32(seed: number): () => number {
 	};
 }
 
-/** Shuffle with a seed and hand out opaque ids; `key` maps each id back to the index in `items`. */
 export function blind<T>(items: T[], seed: number): { entries: Blinded<T>[]; key: Record<string, number> } {
 	const rand = mulberry32(seed);
 	const order = items.map((_, i) => i);
@@ -130,7 +121,6 @@ export interface ForkCallOpts {
 	timeoutMs?: number;
 }
 
-/** Where the SDK stores a session file for `cwd`. */
 export function sessionFilePath(cwd: string, sessionId: string): string {
 	return join(homedir(), '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${sessionId}.jsonl`);
 }
