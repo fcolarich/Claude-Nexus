@@ -1,0 +1,174 @@
+import type { MemoryType } from '../core/types.js';
+
+/**
+ * Single source of truth for what a finding is and where it goes. The extractor
+ * prompt, the generated POLICY.md read by working agents and the archivist, and
+ * the inbox folder layout are all rendered from this table.
+ */
+
+export type KindClass = 'route' | 'memory';
+
+export interface KindDef {
+	kind: string;
+	class: KindClass;
+	/** Folder under the inbox root; `<repo>` is replaced by the repo directory name. Route kinds only. */
+	inbox?: string;
+	/** memory_type values the extractor may pair with this kind. Memory kinds only. */
+	memoryTypes?: MemoryType[];
+	/** What belongs here, as shown to the model and to agents. */
+	description: string;
+	/** Where it ends up. */
+	destination: string;
+}
+
+export const KINDS: KindDef[] = [
+	{
+		kind: 'unity-knowledge', class: 'route', inbox: 'UnityKB',
+		description: 'A technique, API behavior, asset or editor behavior that holds in any Unity project, not only this one.',
+		destination: 'Unity knowledge base: a Recipe when there is worked code or an approach, otherwise an observed Best Practice.',
+	},
+	{
+		kind: 'project-rule', class: 'route', inbox: '<repo>/rules',
+		description: 'A rule for working in this project: how files are handled or formatted, workflow steps, where information lives.',
+		destination: "The project's _documents/project-rules.md with a pointer line in CLAUDE.md; a one-line critical rule goes into CLAUDE.md itself.",
+	},
+	{
+		kind: 'bug', class: 'route', inbox: '<repo>/bugs',
+		description: 'A bug found while working that was not fixed in this session.',
+		destination: "The project's bug tracker (add-bug).",
+	},
+	{
+		kind: 'feature', class: 'route', inbox: '<repo>/features',
+		description: 'A planned or deferred feature or improvement that is not built yet.',
+		destination: "The project's features documents (add-feature).",
+	},
+	{
+		kind: 'architecture', class: 'route', inbox: '<repo>/architecture',
+		description: 'A structural or technical decision with its reason, not yet recorded as an ADR.',
+		destination: 'An ADR (add-adr).',
+	},
+	{
+		kind: 'design', class: 'route', inbox: '<repo>/design',
+		description: 'A design decision (UX, API shape, data model, naming, game mechanic) with its reason, not yet recorded as a DDR.',
+		destination: 'A DDR (add-ddr).',
+	},
+	{
+		kind: 'gotcha', class: 'memory', memoryTypes: ['insight', 'tool_quirk', 'convention'],
+		description: "A non-obvious fact about how this project's systems, assets or tools behave that will bite again and cannot be read from the code.",
+		destination: 'Memory, project scope.',
+	},
+	{
+		kind: 'preference', class: 'memory', memoryTypes: ['preference', 'correction'],
+		description: 'How the user wants work done, or an explicit correction of the assistant. Global scope when it applies everywhere.',
+		destination: 'Memory.',
+	},
+	{
+		kind: 'dead-end', class: 'memory', memoryTypes: ['failure'],
+		description: 'An approach that was tried and failed, with the reason, so it is not tried again.',
+		destination: 'Memory, project scope.',
+	},
+	{
+		kind: 'tool-quirk', class: 'memory', memoryTypes: ['tool_quirk'],
+		description: 'Surprising behavior of a third-party tool, platform or environment that applies across projects.',
+		destination: 'Memory, global scope.',
+	},
+];
+
+export const ROUTE_KINDS = KINDS.filter((k) => k.class === 'route').map((k) => k.kind);
+export const MEMORY_KINDS = KINDS.filter((k) => k.class === 'memory').map((k) => k.kind);
+
+export function kindDef(kind: string): KindDef | undefined {
+	return KINDS.find((k) => k.kind === kind);
+}
+
+export function isRouteKind(kind: string): boolean {
+	return kindDef(kind)?.class === 'route';
+}
+
+/** Folder (relative to the inbox root) for a route kind in a given repo. */
+export function inboxFolder(kind: string, repoName: string): string | null {
+	const def = kindDef(kind);
+	if (!def?.inbox) return null;
+	return def.inbox.replace('<repo>', repoName);
+}
+
+/** True when the extractor's (kind, memory_type) pair is allowed. Route kinds carry no memory_type. */
+export function validPair(kind: string, memoryType: string | undefined): boolean {
+	const def = kindDef(kind);
+	if (!def) return false;
+	if (def.class === 'route') return true;
+	return !!memoryType && (def.memoryTypes as string[]).includes(memoryType);
+}
+
+export const DECISION_ORDER: string[] = [
+	'Already stated in the "Existing destinations" list given with the transcript, or already filed earlier in this session (a write into an _Inboxes folder or an add-* skill call): DROP.',
+	'Transient: a bug that was fixed in the session, a one-off decision, an outdated fact, session narration, how a documented command works: DROP.',
+	'Useful in any Unity project, not only this one: unity-knowledge. Check this before dropping a fact as general knowledge.',
+	'General or book-derived knowledge that is not about this user\'s code, tools or preferences: DROP.',
+	'An unfixed bug, a planned feature, a structural decision or a design decision not already recorded: bug, feature, architecture or design. A problem in the user\'s own tool, skill or plugin is a bug or feature for that tool\'s repo.',
+	'A rule for working in this project (file handling, formatting, workflow, where information lives): project-rule.',
+	'Otherwise keep it as a memory only if it will bite again: gotcha, preference, dead-end or tool-quirk. Behavior of third-party tools or platforms is a tool-quirk.',
+	'Unsure it is worth keeping: DROP. Unsure between route kinds: pick the most specific one.',
+];
+
+function kindLines(): string {
+	return KINDS.map((k) => {
+		const extra = k.class === 'memory' ? ` memory_type: ${(k.memoryTypes ?? []).join(' | ')}.` : '';
+		return `- ${k.kind} (${k.class}): ${k.description}${extra}`;
+	}).join('\n');
+}
+
+/** The classification rules embedded in the extractor system prompt. */
+export function renderPromptSection(): string {
+	return `Every finding gets a kind. Route kinds are filed into project documents later, memory kinds are stored as memories.
+
+${kindLines()}
+
+Decide in this order and stop at the first rule that applies:
+${DECISION_ORDER.map((d, i) => `${i + 1}. ${d}`).join('\n')}
+
+Dropped findings are simply left out of the output.`;
+}
+
+/** POLICY.md: what working agents and the archivist read. */
+export function renderPolicyMarkdown(): string {
+	const rows = KINDS.map((k) => `| ${k.kind} | ${k.class} | ${k.inbox ?? 'n/a'} | ${k.destination} |`).join('\n');
+	return `# Memory routing policy
+
+Generated from src/capture/routing-policy.ts. Do not edit by hand.
+
+A finding is anything worth keeping that you learn while working. Decide where it goes with the order below, then either write an inbox entry (route kinds) or call nexus_remember (memory kinds). Inbox root: C:\\Fran\\_Inboxes.
+
+## Kinds
+
+| kind | class | inbox folder | destination |
+|---|---|---|---|
+${rows}
+
+${KINDS.map((k) => `- **${k.kind}**: ${k.description}`).join('\n')}
+
+## Decision order
+
+${DECISION_ORDER.map((d, i) => `${i + 1}. ${d}`).join('\n')}
+
+## Writing an inbox entry
+
+One markdown file per finding in the folder for its kind, named \`<slug>-<random6>.md\`. Write it to a temporary name first and rename it when complete, so the archivist never reads a half-written file. Frontmatter:
+
+\`\`\`
+---
+kind: bug
+repo: <repo directory name>
+repo_path: <absolute path of the repo root>
+project_slug: <nexus project slug>
+session_id: <session id, if known>
+source: agent
+created: <ISO timestamp>
+title: <short noun phrase>
+---
+<the finding: terse, with the evidence that supports it>
+\`\`\`
+
+unity-knowledge entries also carry \`unity_version\`. Fixed a bug you filed? Close it with update-bug.
+`;
+}
