@@ -241,6 +241,12 @@ describe('parseFindings', () => {
     expect(out.memories.map(m => [m.memory_type, m.scope])).toEqual([['failure', 'project'], ['tool_quirk', 'global'], ['insight', 'project']]);
   });
 
+  it('treats a memory_type that is not a memory type at all (the kind name) as missing', () => {
+    const out = parseFindings(JSON.stringify([{ ...mem, kind: 'gotcha', memory_type: 'gotcha' }]));
+    expect(out.memories.map(m => m.memory_type)).toEqual(['insight']);
+    expect(out.dropped).toHaveLength(0);
+  });
+
   it('records an unknown kind as dropped and the old memory_type-only shape as dropped', () => {
     const out = parseFindings(JSON.stringify([{ ...mem, kind: 'decision' }, { title: 'x', body: 'y', memory_type: 'insight' }]));
     expect(out.memories).toHaveLength(0);

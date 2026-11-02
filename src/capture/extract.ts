@@ -251,7 +251,9 @@ export function parseFindings(raw: string, maxItems: number = MAX_CANDIDATES): F
       continue;
     }
 
-    const memory_type = (typeof o.memory_type === 'string' && o.memory_type ? o.memory_type : def.memoryTypes?.[0]) as MemoryType;
+    // The model sometimes writes the kind name (or nothing) here; a known type that the kind does not allow is a real mismatch.
+    const typed = typeof o.memory_type === 'string' ? o.memory_type.trim() : '';
+    const memory_type = (MEMORY_TYPES.has(typed) ? typed : def.memoryTypes?.[0]) as MemoryType;
     if (!validPair(kind, memory_type)) { out.dropped.push({ title: title.slice(0, 120), reason: `invalid pair ${kind}/${memory_type}` }); continue; }
     const scope = SCOPES.has(o.scope as string) ? (o.scope as AtomScope) : MEMORY_KIND_DEFAULT_SCOPE[kind] ?? 'project';
     const decay_class = decayFor(memory_type, DECAY_CLASSES.has(o.decay_class as string) ? (o.decay_class as DecayClass) : 'implementation');
@@ -272,7 +274,7 @@ Output fields:
 - kind: one of ${KINDS.map(k => k.kind).join(', ')}
 - title: a short noun phrase, under 60 characters
 - body: 1-3 terse sentences or fragments, telegraphic. Drop articles, filler and hedging; lead with the concrete fact and the keywords someone would search for. State the finding AND its WHY or the evidence. Self-contained: must read clearly with no other context.
-- memory_type (memory kinds only): one of the types listed for that kind above
+- memory_type (memory kinds only): one of the memory_type values listed for that kind above; never the kind name itself
 - scope (memory kinds only): project (default), global for a cross-project user preference or tool quirk, shared for team-level knowledge
 - decay_class (memory kinds only): stable (preferences, conventions), architecture, api_contract, implementation (current state, changes fast)
 - confidence (memory kinds only): 0.0-1.0; explicit user statements high, inferred patterns lower

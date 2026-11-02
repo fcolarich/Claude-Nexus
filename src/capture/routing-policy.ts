@@ -102,12 +102,12 @@ export function validPair(kind: string, memoryType: string | undefined): boolean
 
 export const DECISION_ORDER: string[] = [
 	'Already stated in the "Existing destinations" list given with the transcript, or already filed earlier in this session (a write into an _Inboxes folder or an add-* skill call): DROP.',
-	'Transient: a bug that was fixed in the session, a one-off decision, an outdated fact, session narration, how a documented command works: DROP.',
+	'Transient: a bug that was fixed in the session, a fix or change made in the session and the reasoning behind it (the commit records it), a one-off decision, an outdated fact, session narration, how a documented command works, an instruction that only applies to one test or experiment: DROP. Exception: a correction of how the assistant should behave is a preference; keep it even when the answer it corrected was replaced.',
 	'Useful in any Unity project, not only this one: unity-knowledge. Check this before dropping a fact as general knowledge.',
 	'General or book-derived knowledge that is not about this user\'s code, tools or preferences: DROP.',
 	'An unfixed bug, a planned feature, a structural decision or a design decision not already recorded: bug, feature, architecture or design. A problem in the user\'s own tool, skill or plugin is a bug or feature for that tool\'s repo.',
 	'A rule for working in this project (file handling, formatting, workflow, where information lives): project-rule.',
-	'Otherwise keep it as a memory only if it will bite again: gotcha, preference, dead-end or tool-quirk. Behavior of third-party tools or platforms is a tool-quirk.',
+	'Otherwise keep it as a memory only if it will bite again and stays true after the work is done: gotcha, preference, dead-end or tool-quirk. Behavior of third-party tools or platforms is a tool-quirk. The troubleshooting trail of one specific error, or a fact true only of one feature\'s current implementation, is too specific: DROP.',
 	'Unsure it is worth keeping: DROP. Unsure between route kinds: pick the most specific one.',
 ];
 

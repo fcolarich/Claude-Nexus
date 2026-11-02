@@ -195,64 +195,71 @@ if (argOf('--digest', null) === 'today') {
 
 const markVec = {};
 for (const m of Object.values(marks)) markVec[m.id] = await embed(`${m.title}\n${m.body}`);
-
-const pending = [];
-const outcome = {};
-const itemMatched = new Set();
-for (const m of Object.values(marks)) {
-	if (!asOf.has(m.unitId)) continue;
-	const { items, dropped } = asOf.get(m.unitId);
-	let best = null;
-	for (const it of items) {
-		const k = `${m.unitId}|${itemKey(it)}`;
-		const forced = decided[k];
-		const s = forced === m.id ? 1 : forced === null || (forced && forced !== m.id) ? 0 : cosine(markVec[m.id], await embed(`${it.title}\n${it.body}`));
-		if (!best || s > best.s) best = { it, s, k, forced };
-	}
-	if (best && best.s >= HI) { outcome[m.id] = { how: best.it.cls === 'memory' ? 'memory' : `routed:${best.it.kind}`, s: best.s, it: best.it }; itemMatched.add(best.k); continue; }
-	if (best && best.s >= LO && best.forced === undefined) pending.push({ mark: m, best });
-	let drop = null;
-	if (AUDIT) {
-		for (const d of dropped) { const s = cosine(markVec[m.id], await embed(d.title)); if (s >= LO && (!drop || s > drop.s)) drop = { d, s }; }
-	}
-	outcome[m.id] = { how: drop ? `dropped (${drop.d.reason})` : 'not emitted', s: best?.s ?? 0 };
-}
-
-const emittedAsMemory = (id) => outcome[id]?.how === 'memory';
-const routed = (id) => outcome[id]?.how.startsWith('routed:');
 const rows = Object.values(marks).sort((a, b) => a.id.localeCompare(b.id));
-console.log('\nmark  class    outcome');
-for (const m of rows) console.log(`${m.id}  ${m.cls.padEnd(8)} ${outcome[m.id]?.how ?? '(unit not run)'}${outcome[m.id]?.s ? `  cos ${outcome[m.id].s.toFixed(2)}` : ''}`);
 
-const of = (c) => rows.filter((m) => m.cls === c && outcome[m.id]);
-const keeps = of('keep');
-const preserved = keeps.filter((m) => emittedAsMemory(m.id) || routed(m.id));
-const badDiscard = of('discard').filter((m) => emittedAsMemory(m.id));
-const badRescope = of('rescope').filter((m) => emittedAsMemory(m.id));
-const leaked = of('discard').filter((m) => routed(m.id));
-console.log('\nAC8');
-console.log(`  discards emitted as memories : ${badDiscard.length} / ${of('discard').length}  ${badDiscard.map((m) => m.id).join(' ')}   (target 0)`);
-console.log(`  rescopes emitted as memories : ${badRescope.length} / ${of('rescope').length}  ${badRescope.map((m) => m.id).join(' ')}   (target 0)`);
-console.log(`  keeps preserved              : ${preserved.length} / ${keeps.length}  lost: ${keeps.filter((m) => !preserved.includes(m)).map((m) => m.id).join(' ') || '-'}   (target >= 7 of 9)`);
-console.log(`  info: discards routed        : ${leaked.length}  ${leaked.map((m) => `${m.id}->${outcome[m.id].how}`).join(' ')}`);
-const pass = badDiscard.length === 0 && badRescope.length === 0 && preserved.length >= 7;
-console.log(`  VERDICT: ${pending.length ? 'PROVISIONAL (borderline matches pending) ' : ''}${pass ? 'PASS' : 'FAIL'}`);
+/** Match every mark to the items one run emitted for its window and print the AC8 numbers. */
+async function evaluate(label, results, { listUnmatched }) {
+	const pending = [];
+	const outcome = {};
+	const itemMatched = new Set();
+	for (const m of rows) {
+		if (!results.has(m.unitId)) continue;
+		const { items, dropped } = results.get(m.unitId);
+		let best = null;
+		for (const it of items) {
+			const k = `${m.unitId}|${itemKey(it)}`;
+			const forced = decided[k];
+			const s = forced === m.id ? 1 : forced === null || (forced && forced !== m.id) ? 0 : cosine(markVec[m.id], await embed(`${it.title}\n${it.body}`));
+			if (!best || s > best.s) best = { it, s, k, forced };
+		}
+		if (best && best.s >= HI) { outcome[m.id] = { how: best.it.cls === 'memory' ? 'memory' : `routed:${best.it.kind}`, s: best.s }; itemMatched.add(best.k); continue; }
+		if (best && best.s >= LO && best.forced === undefined) pending.push({ mark: m, best });
+		let drop = null;
+		if (AUDIT) {
+			for (const d of dropped) { const s = cosine(markVec[m.id], await embed(d.title)); if (s >= LO && (!drop || s > drop.s)) drop = { d, s }; }
+		}
+		outcome[m.id] = { how: drop ? `dropped (${drop.d.reason})` : 'not emitted', s: best?.s ?? 0 };
+	}
 
-if (pending.length) {
-	console.log(`\nBorderline matches to confirm (add to ${matchesFile} as "<unitId>|<itemKey>": "<mark id>" or null):`);
-	for (const { mark, best } of pending) console.log(`  ${mark.id} (${mark.cls}) ~ cos ${best.s.toFixed(2)}  key ${best.k}\n      mark: ${mark.title}\n      item: [${best.it.cls}${best.it.kind ? ':' + best.it.kind : ''}] ${best.it.title}`);
-}
+	const emittedAsMemory = (id) => outcome[id]?.how === 'memory';
+	const routed = (id) => outcome[id]?.how.startsWith('routed:');
+	console.log(`\n=== ${label} ===\nmark  class    outcome`);
+	for (const m of rows) console.log(`${m.id}  ${m.cls.padEnd(8)} ${outcome[m.id]?.how ?? '(unit not run)'}${outcome[m.id]?.s ? `  cos ${outcome[m.id].s.toFixed(2)}` : ''}`);
 
-console.log('\nEmitted items that matched no mark (classify by hand):');
-let unmatched = 0;
-for (const u of units) {
-	for (const it of asOf.get(u.unitId).items) {
-		if (itemMatched.has(`${u.unitId}|${itemKey(it)}`)) continue;
-		unmatched++;
-		console.log(`  ${u.unitId} [${it.cls}${it.kind ? ':' + it.kind : ''}] ${it.title}`);
+	const of = (c) => rows.filter((m) => m.cls === c && outcome[m.id]);
+	const keeps = of('keep');
+	const preserved = keeps.filter((m) => emittedAsMemory(m.id) || routed(m.id));
+	const badDiscard = of('discard').filter((m) => emittedAsMemory(m.id));
+	const badRescope = of('rescope').filter((m) => emittedAsMemory(m.id));
+	const leaked = of('discard').filter((m) => routed(m.id));
+	console.log(`\nAC8 (${label})`);
+	console.log(`  discards emitted as memories : ${badDiscard.length} / ${of('discard').length}  ${badDiscard.map((m) => m.id).join(' ')}   (target 0)`);
+	console.log(`  rescopes emitted as memories : ${badRescope.length} / ${of('rescope').length}  ${badRescope.map((m) => m.id).join(' ')}   (target 0)`);
+	console.log(`  keeps preserved              : ${preserved.length} / ${keeps.length}  lost: ${keeps.filter((m) => !preserved.includes(m)).map((m) => m.id).join(' ') || '-'}   (target >= 7 of 9)`);
+	console.log(`  info: discards routed        : ${leaked.length}  ${leaked.map((m) => `${m.id}->${outcome[m.id].how}`).join(' ')}`);
+	const pass = badDiscard.length === 0 && badRescope.length === 0 && preserved.length >= 7;
+	console.log(`  VERDICT: ${pending.length ? 'PROVISIONAL (borderline matches pending) ' : ''}${pass ? 'PASS' : 'FAIL'}`);
+
+	if (pending.length) {
+		console.log(`\nBorderline matches to confirm (add to ${matchesFile} as "<unitId>|<itemKey>": "<mark id>" or null):`);
+		for (const { mark, best } of pending) console.log(`  ${mark.id} (${mark.cls}) ~ cos ${best.s.toFixed(2)}  key ${best.k}\n      mark: ${mark.title}\n      item: [${best.it.cls}${best.it.kind ? ':' + best.it.kind : ''}] ${best.it.title}`);
+	}
+	if (listUnmatched) {
+		console.log('\nEmitted items that matched no mark (classify by hand):');
+		let unmatched = 0;
+		for (const u of units) {
+			for (const it of results.get(u.unitId).items) {
+				if (itemMatched.has(`${u.unitId}|${itemKey(it)}`)) continue;
+				unmatched++;
+				console.log(`  ${u.unitId} [${it.cls}${it.kind ? ':' + it.kind : ''}] ${it.title}`);
+			}
+		}
+		console.log(`  ${unmatched} item(s)`);
 	}
 }
-console.log(`  ${unmatched} item(s)`);
+
+await evaluate('as-of (empty digest)', asOf, { listUnmatched: true });
+if (today.size) await evaluate("today's digest", today, { listUnmatched: false });
 
 if (today.size) {
 	console.log('\nSuppressed by today\'s digest (already recorded):');
