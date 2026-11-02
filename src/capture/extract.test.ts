@@ -7,7 +7,7 @@ vi.mock('../core/llm.js', async (importOriginal) => ({
   callModelStrict: callModelMock,
 }));
 
-import { parseCandidates, refineCandidates, extractMemories, type MemoryCandidate } from './extract.js';
+import { parseCandidates, refineCandidates, extractMemories, parseFindings, extractFindings, buildFindingsSystemPrompt, type MemoryCandidate } from './extract.js';
 
 function cand(overrides: Partial<MemoryCandidate>): MemoryCandidate {
   return {
@@ -206,6 +206,92 @@ describe('extractMemories — cap', () => {
     callModelMock.mockResolvedValue(manyRaw(50));
     const out = await extractMemories('some transcript', { project: 'p', source });
     expect(out).toHaveLength(40);
+  });
+});
+
+describe('parseFindings', () => {
+  const mem = { kind: 'preference', title: 'Terse replies', body: 'Wants compact answers. Why: stated.', memory_type: 'preference', scope: 'global', decay_class: 'stable', confidence: 0.9, tags: ['style'] };
+  const route = { kind: 'bug', title: 'Retire leaves FTS rows', body: 'delete trigger misses memories_fts; seen in retire.ts.' };
+
+  it('splits memories from routes and keeps unity_version only on unity-knowledge', () => {
+    const out = parseFindings(JSON.stringify([
+      mem,
+      route,
+      { kind: 'unity-knowledge', title: 'Addressables handle leak', body: 'Release handles or memory grows.', unity_version: '6000.0' },
+      { ...route, title: 'Other bug', unity_version: '6000.0' },
+    ]));
+    expect(out.memories.map(m => m.title)).toEqual(['Terse replies']);
+    expect(out.routes.map(r => [r.kind, r.unity_version])).toEqual([['bug', undefined], ['unity-knowledge', '6000.0'], ['bug', undefined]]);
+    expect(out.memories[0].promotion_target).toBe('none');
+  });
+
+  it('drops a memory kind paired with a memory_type it does not allow', () => {
+    const out = parseFindings(JSON.stringify([{ ...mem, kind: 'dead-end', memory_type: 'preference' }]));
+    expect(out.memories).toHaveLength(0);
+    expect(out.dropped[0].reason).toMatch(/invalid pair dead-end\/preference/);
+  });
+
+  it('gives a missing memory_type the first type of its kind and tool-quirk a global default', () => {
+    const { memory_type: _t, scope: _s, ...bare } = mem;
+    const out = parseFindings(JSON.stringify([
+      { ...bare, kind: 'dead-end', title: 'A' },
+      { ...bare, kind: 'tool-quirk', title: 'B' },
+      { ...bare, kind: 'gotcha', title: 'C' },
+    ]));
+    expect(out.memories.map(m => [m.memory_type, m.scope])).toEqual([['failure', 'project'], ['tool_quirk', 'global'], ['insight', 'project']]);
+  });
+
+  it('records an unknown kind as dropped and the old memory_type-only shape as dropped', () => {
+    const out = parseFindings(JSON.stringify([{ ...mem, kind: 'decision' }, { title: 'x', body: 'y', memory_type: 'insight' }]));
+    expect(out.memories).toHaveLength(0);
+    expect(out.routes).toHaveLength(0);
+    expect(out.dropped.map(d => d.reason)).toEqual(['unknown kind "decision"', 'unknown kind ""']);
+  });
+
+  it('parses audit drop rows and keeps them out of memories and routes', () => {
+    const out = parseFindings(JSON.stringify([mem, { kind: 'drop', title: 'Fixed typo', reason: 'rule 2: fixed in session' }]));
+    expect(out.memories).toHaveLength(1);
+    expect(out.dropped).toEqual([{ title: 'Fixed typo', reason: 'rule 2: fixed in session' }]);
+  });
+
+  it('caps memories and routes together', () => {
+    const many = Array.from({ length: 50 }, (_, i) => (i % 2 ? { ...route, title: `R${i}` } : { ...mem, title: `M${i}` }));
+    const out = parseFindings(JSON.stringify(many), 30);
+    expect(out.memories.length + out.routes.length).toBe(30);
+  });
+
+  it('returns empty findings for non-array input', () => {
+    expect(parseFindings('not json')).toEqual({ memories: [], routes: [], dropped: [] });
+  });
+});
+
+describe('extractFindings', () => {
+  beforeEach(() => callModelMock.mockReset());
+
+  it('puts the destination digest and the policy in the prompts and filters completion narration', async () => {
+    callModelMock.mockResolvedValue(JSON.stringify([
+      { kind: 'gotcha', title: 'Real gotcha', body: 'Retire needs chain first.', memory_type: 'insight' },
+      { kind: 'gotcha', title: 'Doc spine initialized', body: 'scaffold complete', memory_type: 'insight' },
+    ]));
+    const out = await extractFindings('User: x', { project: 'p', digest: 'Open bugs:\n- BUG-1: known bug' });
+    expect(out.memories.map(m => m.title)).toEqual(['Real gotcha']);
+    const [system, user] = callModelMock.mock.calls[0] as string[];
+    expect(user).toContain('Existing destinations');
+    expect(user).toContain('- BUG-1: known bug');
+    expect(system).toContain('unity-knowledge (route)');
+    expect(system).not.toContain('AUDIT MODE');
+  });
+
+  it('asks for drop rows only in audit mode', async () => {
+    callModelMock.mockResolvedValue('[]');
+    await extractFindings('User: x', { project: 'p' }, { audit: true });
+    expect(callModelMock.mock.calls[0][0]).toBe(buildFindingsSystemPrompt(true));
+    expect(callModelMock.mock.calls[0][0]).toContain('AUDIT MODE');
+  });
+
+  it('skips the model call for an empty transcript', async () => {
+    expect(await extractFindings('  ', { project: 'p' })).toEqual({ memories: [], routes: [], dropped: [] });
+    expect(callModelMock).not.toHaveBeenCalled();
   });
 });
 

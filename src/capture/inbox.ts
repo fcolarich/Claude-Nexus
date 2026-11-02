@@ -45,7 +45,7 @@ export function entryFileName(e: Pick<InboxEntry, 'kind' | 'repo' | 'title' | 'b
 	return `${createHash('sha1').update(`${e.kind}\n${norm(e.repo)}\n${norm(e.title)}\n${norm(e.body)}`).digest('hex').slice(0, 12)}.md`;
 }
 
-const safeSegment = (s: string) => {
+export const safeSegment = (s: string) => {
 	const seg = s.replace(/[^A-Za-z0-9._-]/g, '_').replace(/\.{2,}/g, '_');
 	return /^\.*$/.test(seg) ? '_unassigned' : seg;
 };

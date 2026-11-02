@@ -11,13 +11,17 @@
  *     each be scanned independently -- a regression here means only the first phase's
  *     facts get extracted.
  *
+ * Runs the policy-driven extractor with an empty destination digest. A retained fact may
+ * come back as a memory or as a routed finding (route kinds are filed elsewhere, not lost),
+ * so the check searches both.
+ *
  * Not part of `npm test` -- makes real extraction-model calls (cost + latency).
- * Run manually before landing any SYSTEM_PROMPT change:
+ * Run manually before landing any prompt or routing-policy change:
  *
  *   npm run build && node scripts/validate-extraction.mjs
  */
 
-import { extractMemories } from '../dist/capture/extract.js';
+import { extractFindings } from '../dist/capture/extract.js';
 
 // Each case: fixture input text, plus the distinctive tokens/phrases that MUST
 // survive into at least one extracted candidate's title+body. An array entry means
@@ -87,7 +91,8 @@ for (const c of CASES) {
 	let candidates;
 	const t0 = Date.now();
 	try {
-		candidates = await extractMemories(c.text, { project: 'validate-extraction-harness', source: 'vcc' });
+		const found = await extractFindings(c.text, { project: 'validate-extraction-harness', digest: '' });
+		candidates = [...found.memories, ...found.routes];
 	} catch (err) {
 		errored++;
 		console.log(`FAIL  ${c.name}\n      call error: ${err.message}\n`);
