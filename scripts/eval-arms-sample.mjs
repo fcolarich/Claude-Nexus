@@ -12,6 +12,7 @@
 import { readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { readTranscriptWindow, chunkText } from '../dist/capture/transcript.js';
 import { classifyOrigin } from '../dist/capture/origin.js';
 import { compactWindowLines } from '../dist/capture/vcc-bridge.js';
@@ -28,7 +29,7 @@ const MIN_NEW_LINES = 150;
 const MIN_USER_TURNS = Number(argOf("--min-turns", 5));
 const MIN_TEXT_CHARS = 6000;
 const PER_GROUP = { recent: 2, old: 3 };
-// Transcripts older than about 3 weeks are already cleaned up, so "old" can only reach back to early October.
+// Huey's project folder has no sessions before 2026-10-26 and Lands of Old before 2026-10-10, so "old" starts in early October.
 const OLD_FROM = Date.parse(argOf('--old-from', '2026-10-01') + 'T00:00:00Z');
 const OLD_TO = Date.parse(argOf('--old-to', '2026-10-21') + 'T23:59:59Z');
 const RECENT_FROM = Date.now() - 7 * 86_400_000;
@@ -112,6 +113,10 @@ function tryUnit(scanned, [from, end], tmp) {
 }
 
 const excludeCfg = getNexusConfig().exclude;
+// Sessions with a production memory that later helped come first: they are the only ground truth for helped-recall.
+const ndb = new Database(join(homedir(), '.claude', 'memories', 'nexus.db'), { readonly: true, fileMustExist: true });
+const helpedStmt = ndb.prepare('SELECT 1 FROM recall_events r JOIN memories m ON m.id = r.memory_id WHERE m.source_session_id = ? AND r.helped = 1 LIMIT 1');
+const hasHelped = (file) => (helpedStmt.get(file.split(/[\\/]/).pop().replace(/\.jsonl$/, '')) ? 1 : 0);
 const tmp = mkdtempSync(join(tmpdir(), 'eval-arms-sample-'));
 const sessions = [];
 const units = [];
@@ -140,7 +145,7 @@ try {
 
 		const used = new Set();
 		const take = (group, want) => {
-			const pool = shuffle(scanned.filter((s) => s.group === group && !used.has(s.file)));
+			const pool = shuffle(scanned.filter((s) => s.group === group && !used.has(s.file))).sort((a, b) => hasHelped(b.file) - hasHelped(a.file));
 			let taken = 0;
 			for (const s of pool) {
 				if (taken >= want) break;
@@ -156,7 +161,7 @@ try {
 				taken++;
 				used.add(s.file);
 				const sessionId = s.file.split(/[\\/]/).pop().replace(/\.jsonl$/, '');
-				sessions.push({ project: proj.name, slug: proj.slug, group, sessionId, file: s.file, start: new Date(s.start).toISOString(), userTurns: s.turnStarts.length, cwd: s.cwd, units: found.length });
+				sessions.push({ helped: !!hasHelped(s.file), project: proj.name, slug: proj.slug, group, sessionId, file: s.file, start: new Date(s.start).toISOString(), userTurns: s.turnStarts.length, cwd: s.cwd, units: found.length });
 				for (const u of found.sort((a, b) => a.from - b.from)) {
 					units.push({ unitId: `${sessionId.slice(0, 8)}-${u.from}`, project: proj.name, slug: proj.slug, group, sessionId, fromIndex: u.from, endIndex: u.end, newLines: u.newLines, rawChars: u.rawText.length, vccChars: u.vccText?.length ?? null, rawText: u.rawText, vccText: u.vccText });
 				}
