@@ -153,7 +153,7 @@ ${DECISION_ORDER.map((d, i) => `${i + 1}. ${d}`).join('\n')}
 
 ## Writing an inbox entry
 
-One markdown file per finding in the folder for its kind, named \`<slug>-<random6>.md\`. Write it to a temporary name first and rename it when complete, so the archivist never reads a half-written file. Frontmatter:
+One markdown file per finding in the folder for its kind, named \`<slug>-<random6>.md\`. Write it directly; the archivist only reads entries that have been untouched for 5 minutes. Frontmatter:
 
 \`\`\`
 ---

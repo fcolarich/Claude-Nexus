@@ -14,7 +14,7 @@ Claude Nexus indexes all Claude Code knowledge (memories, agents, skills, plans)
 - **Searching across all knowledge**: Call `nexus_search` with a query — it searches across ALL projects, agents, skills, and plans
 - **Understanding a project**: Call `nexus_project` with the project slug to get all its atoms at once
 - **Checking session status**: Call `nexus_sessions` to see what other Claude sessions are doing
-- **Saving new knowledge**: Call `nexus_remember` to create a persistent atom that survives across sessions
+- **Saving new knowledge**: Call `nexus_remember` for a gotcha, preference, dead-end or tool quirk (decisions, rules, bugs, features and Unity findings are filed with `file-finding`)
 - **Auditing knowledge health**: Call `nexus_health` to find broken references, duplicates, and orphan atoms
 
 ## Available MCP Tools
@@ -159,7 +159,8 @@ dependency chains — the tool handles it.
 | Need info about a specific topic | `nexus_search(query)` |
 | Need multiple topics at once | `nexus_context(topics)` |
 | Getting up to speed on a project | `nexus_project(slug)` |
-| Learned something worth persisting | `nexus_remember(...)` |
+| Learned a gotcha, preference, dead-end or tool quirk | `nexus_remember(...)` |
+| Found a bug, feature, decision, project rule or Unity finding | `file-finding` skill |
 | Checking what other sessions are doing | `nexus_sessions()` |
 | Auditing knowledge quality | `nexus_health()` |
 | Just saved memory files via Write tool | `nexus_reindex()` — forces immediate re-index |
@@ -185,7 +186,7 @@ Triggers a full re-scan of all `.md` files under `~/.claude/`. Call this after s
 | **Editing an existing memory file** | Write tool, then `nexus_reindex()` |
 | **Updating MEMORY.md index** | Write tool (nexus_remember can't edit the index file) |
 
-**Rule: Always prefer `nexus_remember` for new memories.** It handles file placement, frontmatter, and indexing automatically. Only use the Write tool when you need to edit or update an existing file.
+**Rule: Always prefer `nexus_remember` for new memories (the four kinds above).** It handles file placement, frontmatter, and indexing automatically. Only use the Write tool when you need to edit or update an existing file.
 
 ## Key Principle
 

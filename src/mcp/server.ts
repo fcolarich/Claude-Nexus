@@ -376,7 +376,7 @@ const MEMORY_TYPE_DECAY: Record<MemoryType, DecayClass> = {
 
 server.tool(
   'nexus_remember',
-  'Store knowledge in the memories store — writes to the memories table so it is searchable by nexus_search and recallable by nexus_recall.',
+  'Store a memory so it is searchable by nexus_search and recallable by nexus_recall. Only for a gotcha that will bite again, a user preference or correction, a dead-end (approach tried and failed, with the reason) or a tool quirk. Unfixed bugs, planned features, architecture or design decisions, project rules and Unity findings are not memories: file them with the file-finding skill or the add-* skills.',
   {
     title:       z.string().describe('Short title for the memory'),
     content:     z.string().describe('Body — 1–4 self-contained sentences with the durable lesson and its why'),
@@ -436,7 +436,7 @@ server.tool(
 
 server.tool(
   'nexus_remember_batch',
-  'Store MANY memories in ONE call — batch equivalent of nexus_remember for bulk pointer emission (e.g. a set of recipe/best-practice pointers). Each item may set its own fields; top-level fields act as defaults when an item omits them (effective = item ?? default ?? builtin). Best-effort: a failed item is reported, not fatal — the on-disk doc file is authoritative.',
+  'Store MANY memories in ONE call — batch equivalent of nexus_remember, with the same limits on what counts as a memory (gotcha, preference, dead-end, tool quirk). Each item may set its own fields; top-level fields act as defaults when an item omits them (effective = item ?? default ?? builtin). Best-effort: a failed item is reported, not fatal — the on-disk doc file is authoritative.',
   {
     memories: z.array(z.object({
       title:        z.string().describe('Short title for the memory'),
