@@ -38,8 +38,9 @@ const PLAN = join(STATE, 'plan.jsonl');
 const CACHE = join(STATE, 'classified.jsonl');
 
 const rb = await dist('core/route-backlog.js');
-const { openDatabase } = await dist('core/database.js');
+const { openDatabase, initializeSchema } = await dist('core/database.js');
 const db = openDatabase();
+initializeSchema(db);
 
 function readCache() {
 	const map = new Map();
