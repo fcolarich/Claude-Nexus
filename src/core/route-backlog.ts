@@ -65,7 +65,9 @@ ${renderPromptSection()}
 For each numbered memory choose one action:
 - route: it belongs in a route kind above. Rewrite it as a complete, self-contained entry: title (under 60 characters) and body (terse, with the evidence). For unity-knowledge generalize it: no project names, no project-specific types.
 - keep: it is a real memory (gotcha, preference, dead-end or tool-quirk) that will still bite later.
-- drop: rules 1, 2, 4 or 8 apply, or it is a pointer ("-> ADR-NNN", "see file X") that only says where something lives, or it is narration, a fixed bug, outdated, or derivable from the code. Give the reason in one sentence.
+- drop: rules 1, 2 or 4 apply, or it is a pointer ("-> ADR-NNN", "see file X") that only says where something lives, or it is narration, a fixed bug, outdated, or derivable from the code. Give the reason in one sentence.
+
+Being unsure is never a reason to drop: when unsure whether a memory is worth keeping, choose keep (or route when it fits a route kind).
 
 Reply with a JSON array only, one object per memory, no prose and no fences:
 [{"id": <number>, "action": "route", "kind": "<route kind>", "title": "...", "body": "...", "unity_version": "<optional>", "reason": "..."}, {"id": <number>, "action": "keep"}, {"id": <number>, "action": "drop", "reason": "..."}]`;

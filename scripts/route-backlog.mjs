@@ -48,8 +48,8 @@ function readCache() {
 	return map;
 }
 
-// Agent review mode: hand out disjoint batches, apply the reviewer's verdicts. A drop verdict only
-// marks the memory reviewed (routed_at). Memories carried into an inbox entry are retired (restorable from memories_retired).
+// Agent review mode: hand out disjoint batches, apply the reviewer's verdicts. Dropped memories and
+// memories carried into an inbox entry are retired (restorable from memories_retired); keeps stay.
 const BATCHES = join(STATE, 'batches');
 const claimed = () => {
 	const ids = new Set();
@@ -72,8 +72,8 @@ try {
 		const prompt = argOf('--apply-verdicts');
 		const base = prompt.replace(/\.prompt\.md$/, '');
 		const rows = JSON.parse(readFileSync(`${base}.rows.json`, 'utf8'));
-		const verdicts = rb.parseVerdicts(readFileSync(`${base}.verdicts.json`, 'utf8'), rows)
-			.map((v) => (v.action === 'drop' ? { id: v.id, action: 'keep', reason: `reviewed, drop suggested: ${v.reason}` } : v));
+		const verdicts = rb.parseVerdicts(readFileSync(`${base}.verdicts.json`, 'utf8'), rows);
+
 		const { resolveGitProjectRoot } = await dist('core/project-root.js');
 		const sessionCwd = db.prepare('SELECT cwd FROM sessions WHERE session_id = ?');
 		const repoOf = (row) => {
@@ -83,8 +83,7 @@ try {
 			return { repo: basename(repo_path), repo_path, project_slug: row.project ?? '' };
 		};
 		const plan = rb.buildPlan(rows, verdicts, repoOf);
-		const drops = rb.parseVerdicts(readFileSync(`${base}.verdicts.json`, 'utf8'), rows).filter((v) => v.action === 'drop').length;
-		console.log(`${verdicts.length}/${rows.length} verdicts (${drops} drop suggestions, not retired)`, JSON.stringify(rb.summarizePlan(plan)));
+				console.log(`${verdicts.length}/${rows.length} verdicts`, JSON.stringify(rb.summarizePlan(plan)));
 		console.log(JSON.stringify(rb.applyPlan(db, plan)));
 		const { retireMemory } = await dist('core/retire.js');
 		let moved = 0;
