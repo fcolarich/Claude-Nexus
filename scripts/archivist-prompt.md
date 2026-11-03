@@ -6,15 +6,18 @@ Read `C:\Fran\_Inboxes\POLICY.md` first. It defines the kinds and what each dest
 
 ## Run
 
-1. Get the pending entries:
-   `node C:\Fran\claude-nexus\scripts\archivist-apply.mjs --list`
-   Each item has `entry` (path relative to the inbox), `kind`, `repo`, `title`, `body`, `source`, `created`, `memory_ids`, `unity_version`. An empty list means there is nothing to do: stop.
-2. Decide every entry (below). Work through them in order; if you have used about 90 minutes, stop deciding and go to step 4 with what you have.
-3. Revalidate open bugs (below), at most 20 per run.
-4. Write ONE decision file `C:\Fran\_Inboxes\_decisions\<yyyy-mm-dd-hhmm>.json`, then run
+The inbox can hold hundreds of entries, so work in batches of 100 and repeat until it is empty or time is up.
+
+1. Get the next batch:
+   `node C:\Fran\claude-nexus\scripts\archivist-apply.mjs --list --limit 100`
+   Each item has `entry` (path relative to the inbox), `kind`, `repo`, `title`, `body`, `source`, `created`, `memory_ids`, `unity_version`. stderr says how many remain after the batch. An empty list means there is nothing to do: stop.
+2. Decide every entry in the batch (below). Entries of one repo and kind sit together in your head; check each destination once per batch, not once per entry.
+3. Write ONE decision file `C:\Fran\_Inboxes\_decisions\<yyyy-mm-dd-hhmm>-<batch number>.json`, then run
    `node C:\Fran\claude-nexus\scripts\archivist-apply.mjs <that file>`
-   and read its output. Exit code 3 means another run holds the lock: stop. In propose-only mode the script only records proposals; that is expected.
-5. Finish with one line: counts of file / reject / needs-human / skip and bug updates.
+   and read its output. Exit code 3 means another run holds the lock: stop. In propose-only mode the script only records proposals; that is expected, and those entries drop out of the next `--list`.
+4. Go back to step 1 for the next batch. Stop when the list is empty, when about 90 minutes have passed since you started, or when your context is getting full; the next run continues where this one stopped, nothing is lost.
+5. Once, after the last batch: revalidate open bugs (below), at most 20 per run, and apply those `update-bug` decisions in their own decision file.
+6. Finish with one line: batches done, entries still pending, and totals of file / reject / needs-human / skip and bug updates.
 
 ## Deciding an entry
 
@@ -26,6 +29,10 @@ Check, with Read, Grep, Glob and uber-db `search` (read-only):
 - Unsure, or the entry is ambiguous or missing what the destination needs (an ADR without alternatives, say): `needs-human` with the question a person has to answer.
 
 Verdicts: `file`, `reject`, `needs-human`, `skip`. Every decision carries a one-sentence `reason`.
+
+## Entries with no repo (`repo: _unassigned`)
+
+They come from sessions outside any project. Do not discard them for that: the insight may still generalize. For each one ask whether it holds in any Unity project. If it does, decide `file` with `"as_kind": "unity-knowledge"` and a unity-knowledge payload (below), whatever kind the entry was written as; generalize it first. If it is not about Unity, or only makes sense inside one project, `reject` it, or `needs-human` when you cannot tell. Any other kind of filing needs a repo, so the script sends it to `_needs-human`. `as_kind` is refused on entries that do have a repo.
 
 ## Payloads (verdict `file`)
 
@@ -52,6 +59,7 @@ Only with concrete evidence. Never mark a bug `wontfix` yourself.
 { "decisions": [
   { "entry": "my-repo/bugs/ab12cd34ef56.md", "verdict": "file", "reason": "reproduced in Loader.cs:88, not in bugs.md", "payload": { "title": "...", "summary": "..." } },
   { "entry": "my-repo/features/0123456789ab.md", "verdict": "skip", "reason": "already FEAT-20261030120000-ab" },
+  { "entry": "_unassigned/project-rules/9f8e7d6c5b4a.md", "verdict": "file", "as_kind": "unity-knowledge", "reason": "holds for any Unity project", "payload": { "type": "bp", "title": "...", "domain": "editor", "practice": "...", "why": "...", "unity_version": "6000.0", "tags": [] } },
   { "action": "update-bug", "repo_path": "C:\\Fran\\my-repo", "bug_id": "BUG-20261101000000-aa", "status": "fixed", "reason": "fixed in 3f2a1c9" }
 ] }
 ```

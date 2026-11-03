@@ -14,7 +14,8 @@ import { purgeRetired, retireMemory } from '../core/retire.js';
  */
 
 export type Verdict = 'file' | 'reject' | 'needs-human' | 'skip';
-export interface EntryDecision { entry: string; verdict: Verdict; reason?: string; payload?: Record<string, unknown> }
+/** `as_kind` re-files an entry that has no repo as a generalized Unity KB entry, whatever kind it was written as. */
+export interface EntryDecision { entry: string; verdict: Verdict; reason?: string; payload?: Record<string, unknown>; as_kind?: 'unity-knowledge' }
 export interface UpdateBugDecision { action: 'update-bug'; repo_path: string; bug_id: string; status: string; reason?: string }
 export type Decision = EntryDecision | UpdateBugDecision;
 
@@ -57,11 +58,10 @@ export interface ApplyReport {
 
 export class ArchivistBusy extends Error {}
 
-const LANES = ['_done', '_rejected', '_needs-human', '_filing', '_proposed', '_logs', '_decisions', '_unassigned'];
+const LANES = ['_done', '_rejected', '_needs-human', '_filing', '_proposed', '_logs', '_decisions'];
 const BUG_STATUSES = new Set(['open', 'in-progress', 'fixed', 'wontfix']);
 const LOCK_STALE_MS = 3 * 3600_000;
 const RETENTION_DAYS = 30;
-const UNASSIGNED_DAYS = 14;
 
 /** Paths a writer for each kind is expected to change, relative to the destination repo. */
 export const EXPECTED_PATHS: Record<string, string[]> = {
@@ -110,7 +110,8 @@ export function parseDecisions(raw: unknown): Decision[] {
 			return { action: 'update-bug', repo_path: String(o.repo_path), bug_id: String(o.bug_id), status: String(o.status), reason: str(o.reason) ? String(o.reason) : undefined };
 		}
 		if (!str(o?.entry) || !['file', 'reject', 'needs-human', 'skip'].includes(String(o.verdict))) throw new Error(`decision ${i}: needs entry and verdict file|reject|needs-human|skip`);
-		return { entry: String(o.entry), verdict: o.verdict as Verdict, reason: str(o.reason) ? String(o.reason) : undefined, payload: o.payload as Record<string, unknown> | undefined };
+		if (o.as_kind !== undefined && o.as_kind !== 'unity-knowledge') throw new Error(`decision ${i}: as_kind can only be unity-knowledge`);
+		return { entry: String(o.entry), verdict: o.verdict as Verdict, reason: str(o.reason) ? String(o.reason) : undefined, payload: o.payload as Record<string, unknown> | undefined, as_kind: o.as_kind as 'unity-knowledge' | undefined };
 	});
 }
 
@@ -259,8 +260,8 @@ export function defaultWriters(env: NodeJS.ProcessEnv = process.env): Writers {
 			if (kind === 'project-rule') return writeProjectRule(repo, String(payload.rule), hash, payload.critical === true);
 			if (kind === 'unity-knowledge') {
 				const tmp = join(repo, `.archivist-${hash}.json`);
-				const source = `observed in ${entry.repo}`;
-				const item = { ...payload, source, inbox_hash: hash, also_seen_in: [entry.repo], tags: payload.tags ?? [] };
+				const origin = entry.repo === '_unassigned' ? undefined : entry.repo;
+				const item = { ...payload, source: origin ? `observed in ${origin}` : 'observed in a session with no project', inbox_hash: hash, also_seen_in: origin ? [origin] : [], tags: payload.tags ?? [] };
 				writeFileSync(tmp, JSON.stringify([item]));
 				try {
 					const w = payload.type === 'recipe' ? 'add_recipes.py' : 'add_bps.py';
@@ -400,11 +401,13 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 			return;
 		}
 
-		const kind = parsed.kind;
+		const unassigned = parsed.repo === '_unassigned';
+		if (d.as_kind && !unassigned) { park(abs, '_needs-human', rel, 'as_kind is only for entries with no repo', false); report.needsHuman.push(rel); return; }
+		const kind = d.as_kind ?? parsed.kind;
 		const problem = payloadProblem(kind, d.payload);
 		if (problem) { park(abs, '_needs-human', rel, problem, false); report.needsHuman.push(rel); return; }
 		const repo = kind === 'unity-knowledge' ? opts.kbRepo : parsed.repo_path;
-		if (!repo || parsed.repo === '_unassigned') { park(abs, '_needs-human', rel, 'no resolvable repo', false); report.needsHuman.push(rel); return; }
+		if (!repo || unassigned && kind !== 'unity-knowledge') { park(abs, '_needs-human', rel, 'no resolvable repo', false); report.needsHuman.push(rel); return; }
 		if (!insideAllowed(repo, [...opts.allowedRepos, ...(opts.kbRepo ? [opts.kbRepo] : [])])) { park(abs, '_needs-human', rel, `repo not allowed: ${repo} (add it to capture.archivist_repos)`, false); report.needsHuman.push(rel); return; }
 		const unavailable = opts.writers.unavailable(kind);
 		if (unavailable) { park(abs, '_needs-human', rel, `writer unavailable: ${unavailable}`, false); report.needsHuman.push(rel); return; }
@@ -479,14 +482,6 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 			if (!existsSync(dir)) continue;
 			for (const name of readdirSync(dir)) {
 				if (/^\d{4}-\d{2}-\d{2}$/.test(name) && Date.parse(name) < cutoff) { rmSync(join(dir, name), { recursive: true, force: true }); report.pruned++; }
-			}
-		}
-		const unassigned = join(root, '_unassigned');
-		for (const f of walk(unassigned)) {
-			if (now.getTime() - statSync(f).mtimeMs > UNASSIGNED_DAYS * 86_400_000) {
-				const rel = relative(root, f).split(sep).join('/');
-				park(f, '_rejected', rel, `no resolvable repo after ${UNASSIGNED_DAYS} days`, true);
-				report.rejected.push(rel);
 			}
 		}
 	}

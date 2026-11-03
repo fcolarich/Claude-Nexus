@@ -224,19 +224,36 @@ describe('applyDecisions: modes and lanes', () => {
 		expect(commits(repo)[0]).toBe('nexus-archivist: mark BUG-20261101000000-aa fixed');
 	});
 
-	it('prunes dated lane folders past 30 days and rejects _unassigned entries older than 14 days', async () => {
+	it('prunes dated lane folders past 30 days', async () => {
 		mkdirSync(join(root, '_done', '2026-09-01'), { recursive: true });
 		mkdirSync(join(root, '_done', '2026-10-25'), { recursive: true });
-		const stale = join(root, '_unassigned', 'bugs', 'old.md');
-		mkdirSync(join(root, '_unassigned', 'bugs'), { recursive: true });
-		writeFileSync(stale, 'x');
-		const old = new Date('2026-10-01T00:00:00Z');
-		utimesSync(stale, old, old);
 		const report = await apply([]);
 		expect(report.pruned).toBe(1);
 		expect(existsSync(join(root, '_done', '2026-09-01'))).toBe(false);
 		expect(existsSync(join(root, '_done', '2026-10-25'))).toBe(true);
-		expect(existsSync(join(root, '_rejected', '2026-11-03', '_unassigned', 'bugs', 'old.md'))).toBe(true);
+	});
+
+	it('re-files an entry with no repo as Unity KB knowledge, and only with as_kind', async () => {
+		const kb = makeRepo();
+		const orphan = (title: string) => entry({ kind: 'project-rule', repo: '_unassigned', repo_path: '', title, body: 'Generalizable.' });
+		const a = orphan('A');
+		const b = orphan('B');
+		const payload = { type: 'bp', title: 'T', domain: 'editor', practice: 'p', why: 'w', unity_version: '6000.0', tags: [] };
+		const report = await apply([
+			{ entry: a.rel, verdict: 'file', as_kind: 'unity-knowledge', payload },
+			{ entry: b.rel, verdict: 'file', payload: { rule: 'x' } },
+		], { kbRepo: kb, allowedRepos: [] });
+		expect(report.filed).toEqual([a.rel]);
+		expect(report.needsHuman).toEqual([b.rel]);
+		expect(calls).toEqual(['unity-knowledge']);
+	});
+
+	it('refuses as_kind on an entry that has a repo', async () => {
+		const kb = makeRepo();
+		const { rel } = entry();
+		const report = await apply([{ entry: rel, verdict: 'file', as_kind: 'unity-knowledge', payload: { type: 'bp', title: 'T', domain: 'editor', practice: 'p', why: 'w', unity_version: '6000.0' } }], { kbRepo: kb });
+		expect(report.needsHuman).toEqual([rel]);
+		expect(calls).toEqual([]);
 	});
 });
 

@@ -2,7 +2,7 @@
 /**
  * Write side of the nexus archivist (scheduled task `nexus-archivist`).
  *
- *   node scripts/archivist-apply.mjs --list                 print pending inbox entries as JSON
+ *   node scripts/archivist-apply.mjs --list [--limit N]     print the oldest N pending inbox entries as JSON
  *   node scripts/archivist-apply.mjs <decision-file.json>   apply the agent's decisions
  *
  * The agent only decides; this script takes the run lock, enforces the allowed repos and
@@ -27,7 +27,10 @@ const cfg = getNexusConfig().capture;
 const inboxRoot = argOf('--inbox', cfg.inbox_dir);
 
 if (args.includes('--list')) {
-	console.log(JSON.stringify(apply.listPending(inboxRoot, new Date(), undefined, undefined, cfg.archivist_propose_only), null, 1));
+	const all = apply.listPending(inboxRoot, new Date(), undefined, undefined, cfg.archivist_propose_only);
+	const limit = Number(argOf('--limit', 0)) || all.length;
+	console.log(JSON.stringify(all.slice(0, limit), null, 1));
+	console.error(`${all.length} pending, ${Math.min(limit, all.length)} listed, ${Math.max(0, all.length - limit)} remain after this batch`);
 	process.exit(0);
 }
 
