@@ -45,3 +45,4 @@
 | [ADR-038](decisions/adr-20261103095103-5c-route-findings-through-an-inbox-and-a-decide-only.md) | Route findings through an inbox and a decide-only archivist; memories only for four kinds | 2026-11-03 | accepted |
 | [ADR-039](decisions/adr-20261103100008-6f-remove-the-secret-redaction-pass-from-capture-and.md) | Remove the secret redaction pass from capture and the archivist | 2026-11-03 | accepted |
 | [ADR-040](decisions/adr-20261103102315-28-routing-ships-on-by-default-nexus-promotions-and-n.md) | Routing ships on by default; nexus_promotions and nexus_mark_promoted are removed | 2026-11-03 | accepted |
+| [ADR-041](decisions/adr-20261104001446-49-distill-wall-clock-budget-below-the-mcp-timeout-no.md) | Distill wall-clock budget below the MCP timeout; no silent in-process fallback | 2026-11-04 | accepted |

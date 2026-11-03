@@ -18,3 +18,4 @@
 | [DDR-011](decisions/ddr-20261019225703-8b-memories-retire-on-evidence-never-helped-floor-dea.md) | Memories retire on evidence: never-helped floor, dead file refs, model-resolved contradictions | 2026-10-19 | accepted |
 | [DDR-012](decisions/ddr-20261019234456-cd-daemon-runs-consolidate-on-a-daily-schedule.md) | Daemon runs consolidate on a daily schedule | 2026-10-19 | accepted |
 | [DDR-013](decisions/ddr-20261103095138-b0-finding-taxonomy-six-route-kinds-four-memory-kinds.md) | Finding taxonomy: six route kinds, four memory kinds, one decision order | 2026-11-03 | accepted |
+| [DDR-014](decisions/ddr-20261104001447-8a-memory-claim-settlement-claimed-retry-or-removed-n.md) | Memory claim settlement: claimed, retry or removed, never marked with none | 2026-11-04 | accepted |
