@@ -94,6 +94,18 @@ describe('applyDecisions: filing', () => {
 		expect(readFileSync(join(root, '_logs', '2026-11-03.md'), 'utf8')).toContain('outside the expected paths');
 	});
 
+	it('commits once per repo per run, however many entries were filed', async () => {
+		const a = entry({ title: 'First bug' });
+		const b = entry({ title: 'Second bug' });
+		const before = commits(repo).length;
+		const report = await apply([fileBug(a.rel), fileBug(b.rel)]);
+		expect(report.filed).toEqual([a.rel, b.rel]);
+		expect(report.deferred).toEqual([]);
+		expect(commits(repo).length).toBe(before + 1);
+		expect(git(repo, 'log', '-1', '--format=%B').stdout).toContain('2 entries');
+		expect(git(repo, 'status', '--porcelain').stdout.trim()).toBe('');
+	});
+
 	it('does not file the same entry twice: the hash found at the destination skips the writer and the commit', async () => {
 		const { rel, hash } = entry();
 		await apply([fileBug(rel)]);
@@ -149,6 +161,18 @@ describe('applyDecisions: gates', () => {
 		writeFileSync(join(repo, '.git', 'MERGE_HEAD'), 'deadbeef\n');
 		expect((await apply([fileBug(rel)])).deferred).toEqual([rel]);
 		expect(calls).toEqual([]);
+	});
+
+	it('writes but does not commit in a write-only repo, even on a feature branch with other dirty files', async () => {
+		git(repo, 'checkout', '-q', '-b', 'feature');
+		writeFileSync(join(repo, 'README.md'), 'dirty\n');
+		const { rel, hash } = entry();
+		const before = commits(repo);
+		const report = await apply([fileBug(rel)], { writeOnlyRepos: [repo] });
+		expect(report.filed).toEqual([rel]);
+		expect(commits(repo)).toEqual(before);
+		expect(existsSync(join(repo, '_documents', 'bugs', `bug-${hash}.md`))).toBe(true);
+		expect(git(repo, 'status', '--porcelain').stdout).toContain('README.md');
 	});
 
 	it('sends an entry for a repo that is not on the allowed list to _needs-human', async () => {

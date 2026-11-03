@@ -52,6 +52,7 @@ try {
 		inboxRoot,
 		decisions,
 		allowedRepos: cfg.archivist_repos,
+		writeOnlyRepos: cfg.archivist_write_only_repos,
 		kbRepo: kb,
 		proposeOnly: cfg.archivist_propose_only,
 		writers: apply.defaultWriters(),

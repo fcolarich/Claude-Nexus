@@ -34,6 +34,8 @@ export interface ApplyOptions {
 	decisions: Decision[];
 	/** Repo roots the archivist may write to (capture.archivist_repos). */
 	allowedRepos: string[];
+	/** Allowed repos where files are written but never committed; no branch or dirty-file gate applies (capture.archivist_write_only_repos). */
+	writeOnlyRepos?: string[];
 	/** Root of the Unity KB repo; unity-knowledge entries go here. */
 	kbRepo?: string;
 	proposeOnly: boolean;
@@ -146,7 +148,7 @@ function defaultBranch(repo: string): string | null {
 }
 
 /** A reason string when the repo must not be written to right now, else null. */
-export function gateProblem(repo: string, expected: string[]): string | null {
+export function gateProblem(repo: string, expected: string[], touchedThisRun: ReadonlySet<string> = new Set()): string | null {
 	if (!existsSync(repo)) return 'repo path does not exist';
 	if (!git(repo, ['rev-parse', '--git-dir']).ok) return 'not a git repository';
 	const branch = git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']);
@@ -156,7 +158,7 @@ export function gateProblem(repo: string, expected: string[]): string | null {
 		const p = git(repo, ['rev-parse', '--git-path', marker]).out.trim();
 		if (p && existsSync(isAbsolute(p) ? p : join(repo, p))) return `a ${marker.replace(/_HEAD$/, '').toLowerCase()} is in progress`;
 	}
-	const dirty = [...porcelain(repo)].filter((p) => under(p, expected));
+	const dirty = [...porcelain(repo)].filter((p) => under(p, expected) && !touchedThisRun.has(p));
 	if (dirty.length) return dirty.includes('_documents/records.db') ? 'records.db has uncommitted changes' : `target files have uncommitted changes: ${dirty.slice(0, 3).join(', ')}`;
 	return null;
 }
@@ -344,6 +346,30 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 	const root = opts.inboxRoot;
 	const report: ApplyReport = { filed: [], rejected: [], needsHuman: [], skipped: [], proposed: [], deferred: [], bugUpdates: [], retired: [], pruned: 0, log: [] };
 	const say = (m: string) => report.log.push(m);
+	const isWriteOnly = (repo: string) => insideAllowed(repo, opts.writeOnlyRepos ?? []);
+	// One commit per repo per run: filings pile up here and are committed after the last decision.
+	const batches = new Map<string, { before: Set<string>; expected: Set<string>; what: string[] }>();
+	const batchOf = (repo: string) => {
+		let b = batches.get(repo);
+		if (!b) { b = { before: porcelain(repo), expected: new Set(), what: [] }; batches.set(repo, b); }
+		return b;
+	};
+	const touchedIn = (repo: string) => {
+		const b = batches.get(repo);
+		return b ? new Set([...porcelain(repo)].filter((p) => !b.before.has(p))) : new Set<string>();
+	};
+	function commitBatches() {
+		for (const [repo, b] of batches) {
+			if (!b.what.length) continue;
+			const message = b.what.length === 1 ? `nexus-archivist: ${b.what[0]}` : `nexus-archivist: ${b.what.length} entries\n\n${b.what.map((w) => `- ${w}`).join('\n')}`;
+			try {
+				const committed = commitChanges(repo, b.before, [...b.expected], message, report.log);
+				say(`committed ${committed.length} file(s) for ${b.what.length} entr${b.what.length === 1 ? 'y' : 'ies'} in ${repo}`);
+			} catch (err) {
+				say(`ERROR committing in ${repo}: ${(err as Error).message}`);
+			}
+		}
+	}
 	const release = acquireLock(root, now);
 	try {
 		const moved = flushSpool({ root, spool: opts.spool });
@@ -358,6 +384,7 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 				say(`ERROR ${'action' in d ? d.bug_id : d.entry}: ${(err as Error).message}`);
 			}
 		}
+		commitBatches();
 		if (!opts.proposeOnly) pruneLanes();
 		if (opts.db && !opts.proposeOnly) {
 			const purged = purgeRetired(opts.db, RETENTION_DAYS);
@@ -420,18 +447,22 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		if (unavailable) { park(abs, '_needs-human', rel, `writer unavailable: ${unavailable}`, false); report.needsHuman.push(rel); return; }
 
 		const expected = EXPECTED_PATHS[kind];
-		const blocked = kind === 'unity-knowledge' && orchestratorBusy(repo) ? 'the KB orchestrator is running' : gateProblem(repo, expected);
+		const writeOnly = isWriteOnly(repo);
+		const blocked = kind === 'unity-knowledge' && orchestratorBusy(repo) ? 'the KB orchestrator is running' : writeOnly ? (existsSync(repo) ? null : 'repo path does not exist') : gateProblem(repo, expected, touchedIn(repo));
 		if (blocked) { say(`deferred ${rel}: ${blocked}`); report.deferred.push(rel); return; }
 
 		const filing = lane('_filing', rel, false);
 		move(abs, filing);
 		try {
 			const payload = d.payload as Record<string, unknown>;
-			const before = porcelain(repo);
+			const batch = writeOnly ? undefined : batchOf(repo);
 			let ref = 'already filed';
 			if (!alreadyFiled(kind, repo, hash)) ref = await opts.writers.file(kind, { repo, entry: parsed, hash, payload });
-			const committed = commitChanges(repo, before, expected, `nexus-archivist: file ${kind} "${String(payload.title ?? payload.rule ?? payload.problem).slice(0, 80)}"`, report.log);
-			say(`filed ${rel} -> ${ref}${committed.length ? ` (committed ${committed.length} file(s) in ${repo})` : ''}`);
+			if (batch) {
+				expected.forEach((e) => batch.expected.add(e));
+				batch.what.push(`file ${kind} "${String(payload.title ?? payload.rule ?? payload.problem).slice(0, 80)}"`);
+			}
+			say(`filed ${rel} -> ${ref}${writeOnly ? ` (written, not committed, in ${repo})` : ` (to be committed in ${repo} at the end of the run)`}`);
 			retireAll(parsed, `${kind}: ${ref}`);
 			park(filing, '_done', rel, `filed: ${ref}`, true);
 			report.filed.push(rel);
@@ -465,11 +496,12 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 			return;
 		}
 		const expected = EXPECTED_PATHS.bug;
-		const blocked = gateProblem(d.repo_path, expected);
+		const writeOnly = isWriteOnly(d.repo_path);
+		const blocked = writeOnly ? (existsSync(d.repo_path) ? null : 'repo path does not exist') : gateProblem(d.repo_path, expected, touchedIn(d.repo_path));
 		if (blocked) { say(`deferred update-bug ${d.bug_id}: ${blocked}`); report.deferred.push(`update-bug ${d.bug_id}`); return; }
-		const before = porcelain(d.repo_path);
+		const batch = writeOnly ? undefined : batchOf(d.repo_path);
 		await opts.writers.updateBug(d.repo_path, d.bug_id, d.status);
-		commitChanges(d.repo_path, before, expected, `nexus-archivist: mark ${d.bug_id} ${d.status}`, report.log);
+		if (batch) { expected.forEach((e) => batch.expected.add(e)); batch.what.push(`mark ${d.bug_id} ${d.status}`); }
 		report.bugUpdates.push(`${d.bug_id} -> ${d.status}`);
 		say(`bug ${d.bug_id} -> ${d.status}${d.reason ? ` (${d.reason})` : ''}`);
 	}

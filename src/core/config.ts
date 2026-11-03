@@ -60,6 +60,8 @@ export interface NexusConfig {
     inbox_dir: string;
     /** Repos the archivist apply script may write to (the Unity KB repo is always allowed). */
     archivist_repos: string[];
+    /** Subset of archivist_repos where files are written but never committed, whatever branch is checked out or dirty. */
+    archivist_write_only_repos: string[];
     /** While true the apply script records proposals and changes nothing. */
     archivist_propose_only: boolean;
     /** Rollout switch for the routing extractor; off keeps the legacy prompt and flow. */
@@ -138,6 +140,7 @@ const DEFAULTS: NexusConfig = {
     memory_md_max_items: 200,
     inbox_dir: 'C:\\Fran\\_Inboxes',
     archivist_repos: [],
+    archivist_write_only_repos: [],
     archivist_propose_only: true,
     routing: 'on',
   },
