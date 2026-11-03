@@ -42,6 +42,21 @@ describe('inbox', () => {
 		expect(readdirSync(join(root, 'my-repo', 'bugs')).filter((f) => f.includes('.tmp-'))).toEqual([]);
 	});
 
+	it('does not write a reworded finding that matches a pending or decided entry, but writes a different one', () => {
+		const first = writeInboxEntry(entry(), { root, spool });
+		const reworded = entry({ title: 'Exclude dead units from the spawn queries', body: 'Spawn queries lack WithNone<DeadUnitState>; respawn delayed 25 s.' });
+		const r = writeInboxEntry(reworded, { root, spool });
+		expect(r.status).toBe('exists');
+		expect(r.path).toBe(first.path);
+		// once decided it still counts
+		const decided = join(root, '_rejected', '2026-11-03', 'my-repo', 'bugs');
+		mkdirSync(decided, { recursive: true });
+		writeFileSync(join(decided, 'aaaaaaaaaaaa.md'), renderEntry(entry({ title: 'Decided finding about pooled audio sources leaking', body: 'AudioSource pool never returns sources.' })));
+		const again = writeInboxEntry(entry({ title: 'Decided finding about pooled audio sources leaking', body: 'AudioSource pool never returns sources, leak.' }), { root, spool });
+		expect(again.status).toBe('exists');
+		expect(writeInboxEntry(entry({ title: 'Totally unrelated shader keyword bug', body: 'Keyword stripped in build.' }), { root, spool }).status).toBe('written');
+	});
+
 	it('uses the same name for the same finding and different names for different findings', () => {
 		expect(entryFileName(entry())).toBe(entryFileName(entry({ body: '  Queries lack  WithNone<DeadUnitState>. Evidence: respawn delayed 25 s. ' })));
 		expect(entryFileName(entry())).not.toBe(entryFileName(entry({ title: 'Something else' })));

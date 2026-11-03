@@ -26,7 +26,7 @@ Check, with Read, Grep, Glob and uber-db `search` (read-only):
 - Is it still true? Look at the code or the document it talks about. A bug already fixed, a feature already built, a rule the code no longer follows: `reject` with the evidence.
 - Is it already at the destination? Search the destination before filing: `_documents/bugs.md`, `features.md`, `architecture.md`, `design.md`, `CLAUDE.md`, `_documents/project-rules.md` in `repo_path`, or the Unity KB (uber-db `search` with `content_type: "doc"`). Already recorded: `skip` with the id or file that holds it.
 - Is it worth keeping at all? Narration, a one-off, something derivable from the code, general knowledge unrelated to this user's work: `reject`.
-- Unsure, or the entry is ambiguous or missing what the destination needs (an ADR without alternatives, say): `needs-human` with the question a person has to answer.
+- Unsure, or the entry is ambiguous or missing what the destination needs (an ADR with no stated reason, say). Alternatives are desirable but never required for an architecture or design entry: file it without them: `needs-human` with the question a person has to answer.
 
 Verdicts: `file`, `reject`, `needs-human`, `skip`. Every decision carries a one-sentence `reason`.
 
@@ -50,7 +50,7 @@ The payload is the complete, final text. Nothing is asked of anyone afterwards. 
 |---|---|
 | bug | `{ "title", "summary", "tags"?: [] }`. Summary: what goes wrong, how to trigger it, where it was seen, what is known about the cause. |
 | feature | `{ "title", "summary", "tags"?: [] }`. If the entry does not say how to build it, the summary starts with "Needs research:". |
-| architecture | `{ "title", "decision", "alternatives", "reason", "tags"?: [] }`. All three text fields are required; if the entry does not give alternatives, `needs-human`. |
+| architecture | `{ "title", "decision", "alternatives", "reason", "tags"?: [] }`. `title`, `decision` and `reason` are required; `alternatives` is optional (written as "Not recorded." when absent). |
 | design | same fields as architecture. |
 | project-rule | `{ "rule": "<one line, under 300 characters>", "critical"?: true }`. `critical` only for a rule that, if broken, loses data or breaks the build; it then goes straight into CLAUDE.md. Default is the project-rules file. |
 | unity-knowledge | Recipe when the entry has worked code or an approach: `{ "type": "recipe", "problem", "domain", "unity_version", "approach", "code", "adapting", "tags"?: [] }`. Otherwise an observed best practice: `{ "type": "bp", "title", "domain", "practice", "why", "unity_version", "tags": [] }`. `domain` is one of the canonical KB domains (ui-ux, ugui, dots-ecs, monobehaviours, memory, performance, gpu, vfx, shaders, mobile, pc, physics, animation, serialization, editor, assetbundles, async, combat, gameplay-systems, pooling, ai-behavior, camera, events, audio). Generalize: no project names, no project-specific types. If it only holds for one project, `reject` or `needs-human`. |
@@ -75,6 +75,7 @@ Only with concrete evidence. Never mark a bug `wontfix` yourself.
 ## Limits
 
 - You may Write only the decision file. You do not edit entries, repos, the KB or CLAUDE.md.
-- The repo for an entry is the `repo_path` in its own frontmatter; you cannot redirect it, and repos outside the allowed list are sent to `_needs-human` by the script.
+- The repo for an entry is the `repo_path` in its own frontmatter. When the defect or decision belongs to another allowed repo (a bug in a script of the Unity KB repo, say), add `"target_repo": "<abs path>"` to the decision and it is filed there; repos outside the allowed list are sent to `_needs-human` by the script.
+- A count or status of memories or rows ("3,110 memories have no claims") is a snapshot, not a finding: `reject` it.
 - Skip entries with a proposal under `_proposed/` unless the entry text changed (the list already hides them).
 - When in doubt, `needs-human`. A wrong filing is worse than a pending one.

@@ -15,7 +15,7 @@ import { purgeRetired, retireMemory } from '../core/retire.js';
 
 export type Verdict = 'file' | 'reject' | 'needs-human' | 'skip';
 /** `as_kind` re-files an entry that has no repo as a generalized Unity KB entry, whatever kind it was written as. */
-export interface EntryDecision { entry: string; verdict: Verdict; reason?: string; payload?: Record<string, unknown>; as_kind?: 'unity-knowledge' }
+export interface EntryDecision { entry: string; verdict: Verdict; reason?: string; payload?: Record<string, unknown>; as_kind?: 'unity-knowledge'; target_repo?: string }
 export interface UpdateBugDecision { action: 'update-bug'; repo_path: string; bug_id: string; status: string; reason?: string }
 export type Decision = EntryDecision | UpdateBugDecision;
 
@@ -84,8 +84,8 @@ const str = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
 const REQUIRED: Record<string, string[]> = {
 	bug: ['title', 'summary'],
 	feature: ['title', 'summary'],
-	architecture: ['title', 'decision', 'alternatives', 'reason'],
-	design: ['title', 'decision', 'alternatives', 'reason'],
+	architecture: ['title', 'decision', 'reason'],
+	design: ['title', 'decision', 'reason'],
 	'project-rule': ['rule'],
 };
 const RECIPE_FIELDS = ['problem', 'domain', 'unity_version', 'approach', 'code', 'adapting'];
@@ -120,7 +120,7 @@ export function parseDecisions(raw: unknown): { decisions: Decision[]; errors: s
 		}
 		if (!str(o.entry) || !['file', 'reject', 'needs-human', 'skip'].includes(String(o.verdict))) return bad('needs entry and verdict file|reject|needs-human|skip');
 		if (o.as_kind !== undefined && o.as_kind !== 'unity-knowledge') return bad('as_kind can only be unity-knowledge');
-		decisions.push({ entry: String(o.entry), verdict: o.verdict as Verdict, reason: str(o.reason) ? String(o.reason) : undefined, payload: o.payload as Record<string, unknown> | undefined, as_kind: o.as_kind as 'unity-knowledge' | undefined });
+		decisions.push({ entry: String(o.entry), verdict: o.verdict as Verdict, reason: str(o.reason) ? String(o.reason) : undefined, payload: o.payload as Record<string, unknown> | undefined, as_kind: o.as_kind as 'unity-knowledge' | undefined, target_repo: str(o.target_repo) ? String(o.target_repo) : undefined });
 	});
 	return { decisions, errors };
 }
@@ -294,7 +294,7 @@ export function defaultWriters(env: NodeJS.ProcessEnv = process.env): Writers {
 			const writer = kind === 'bug' ? 'add_bug.py' : kind === 'feature' ? 'add_feature.py' : kind === 'architecture' ? 'add_adr.py' : 'add_ddr.py';
 			const body = kind === 'bug' || kind === 'feature'
 				? { title: payload.title, summary: `${payload.summary}${provenance}`, tags, links: payload.links ?? [] }
-				: { title: payload.title, decision: payload.decision, alternatives: payload.alternatives, reason: `${payload.reason}${provenance}`, tags, supersedes: payload.supersedes };
+				: { title: payload.title, decision: payload.decision, alternatives: str(payload.alternatives) ? payload.alternatives : 'Not recorded.', reason: `${payload.reason}${provenance}`, tags, supersedes: payload.supersedes };
 			const out = run(python, [script(writer), '--project-root', repo, '--payload', JSON.stringify(body)]);
 			const rebuild = kind === 'bug' ? 'rebuild_bugs_index.py' : kind === 'feature' ? 'rebuild_features_index.py' : 'rebuild_index.py';
 			run(python, [script(rebuild), '--project-root', repo]);
@@ -448,7 +448,7 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		const kind = d.as_kind ?? parsed.kind;
 		const problem = payloadProblem(kind, d.payload);
 		if (problem) { park(abs, '_needs-human', rel, problem, false); report.needsHuman.push(rel); return; }
-		const repo = kind === 'unity-knowledge' ? opts.kbRepo : parsed.repo_path;
+		const repo = kind === 'unity-knowledge' ? opts.kbRepo : d.target_repo ?? parsed.repo_path;
 		if (!repo || unassigned && kind !== 'unity-knowledge') { park(abs, '_needs-human', rel, 'no resolvable repo', false); report.needsHuman.push(rel); return; }
 		if (!insideAllowed(repo, [...opts.allowedRepos, ...(opts.kbRepo ? [opts.kbRepo] : [])])) { park(abs, '_needs-human', rel, `repo not allowed: ${repo} (add it to capture.archivist_repos)`, false); report.needsHuman.push(rel); return; }
 		const unavailable = opts.writers.unavailable(kind);

@@ -349,6 +349,7 @@ describe('decision parsing and payload checks', () => {
 	it('names what is missing per kind', () => {
 		expect(payloadProblem('bug', { title: 't' })).toBe('payload missing: summary');
 		expect(payloadProblem('architecture', { title: 't', decision: 'd', alternatives: 'a', reason: 'r' })).toBeNull();
+		expect(payloadProblem('design', { title: 't', decision: 'd', reason: 'r' })).toBeNull();
 		expect(payloadProblem('unity-knowledge', { type: 'bp', title: 't' })).toContain('domain');
 		const full = { type: 'bp', title: 't', domain: 'editor', practice: 'p', why: 'w', unity_version: '6000.0' };
 		expect(payloadProblem('unity-knowledge', { ...full, also_seen_in_candidate: 'BP-editor/x' })).toBeNull();

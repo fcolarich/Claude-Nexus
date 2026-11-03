@@ -149,15 +149,59 @@ export function flushSpool(opts: WriteOpts = {}): number {
 	return moved;
 }
 
+const tokens = (s: string) => new Set(norm(s).split(/[^a-z0-9_]+/).filter((w) => w.length > 2));
+
+function jaccard(a: Set<string>, b: Set<string>): number {
+	if (!a.size || !b.size) return 0;
+	let n = 0;
+	for (const w of a) if (b.has(w)) n++;
+	return n / (a.size + b.size - n);
+}
+
+const LANES = ['_done', '_rejected', '_needs-human'];
+
+/**
+ * Path of an existing entry (pending or already decided, in any lane) of the same kind and repo that
+ * says the same thing: near-identical title, or similar title and body. Re-extracting a finding with
+ * different wording would otherwise land under a new content hash.
+ */
+export function findNearDuplicate(e: InboxEntry, root: string, rel: string): string | null {
+	const folder = join(rel, '..');
+	const dirs = [join(root, folder)];
+	for (const lane of LANES) {
+		const laneDir = join(root, lane);
+		if (!existsSync(laneDir)) continue;
+		for (const d of readdirSync(laneDir)) dirs.push(join(laneDir, d, folder));
+	}
+	const t = tokens(e.title);
+	const tb = tokens(`${e.title} ${e.body}`);
+	for (const dir of dirs) {
+		if (!existsSync(dir)) continue;
+		for (const name of readdirSync(dir)) {
+			if (!name.endsWith('.md')) continue;
+			const p = join(dir, name);
+			let other: InboxEntry | null;
+			try { other = parseInboxEntry(readFileSync(p, 'utf8')); } catch { continue; }
+			if (!other) continue;
+			if (jaccard(t, tokens(other.title)) >= 0.8 || (jaccard(t, tokens(other.title)) >= 0.5 && jaccard(tb, tokens(`${other.title} ${other.body}`)) >= 0.6)) return p;
+		}
+	}
+	return null;
+}
+
 /**
  * File an entry. A failure to reach the inbox falls back to the spool; only a failure of both throws.
- * Spooled entries are flushed on the next successful write.
+ * Spooled entries are flushed on the next successful write. A near-duplicate of an existing entry is not written.
  */
 export function writeInboxEntry(e: InboxEntry, opts: WriteOpts = {}): { path: string; status: WriteStatus } {
 	const rel = entryRelPath(e);
 	if (!rel) throw new Error(`kind "${e.kind}" has no inbox`);
 	const root = opts.root ?? inboxRoot();
 	const content = renderEntry(e);
+	try {
+		const dup = findNearDuplicate(e, root, rel);
+		if (dup) return { path: dup, status: 'exists' };
+	} catch { /* unreadable inbox: the write below falls back to the spool */ }
 	try {
 		const status = writeNew(join(root, rel), content);
 		flushSpool(opts);
