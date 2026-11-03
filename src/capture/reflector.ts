@@ -64,7 +64,6 @@ export interface ReflectDeps {
   extract?: Extractor;
   /** Routing extractor, used when capture.routing is on. */
   extractFindings?: FindingsExtractor;
-  /** Overrides capture.routing. */
   routing?: 'on' | 'off';
   /** Inbox location overrides (tests). */
   inbox?: WriteOpts;

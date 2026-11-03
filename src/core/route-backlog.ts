@@ -182,8 +182,8 @@ export interface ApplyResult { entries: number; spooled: number; retired: number
  * then drop-class rows are retired and the rest stamped.
  */
 export function applyPlan(db: Database.Database, plan: Plan, opts: { inbox?: WriteOpts; now?: Date } = {}): ApplyResult {
-	const sig = db.prepare(`SELECT COALESCE(content_hash, '') || '|' || COALESCE(updated_at, '') AS sig FROM memories WHERE id = ? AND superseded_by IS NULL`);
-	const changed = Object.entries(plan.meta.rows).filter(([id, s]) => (sig.get(id) as { sig: string } | undefined)?.sig !== s).map(([id]) => id);
+	const hashOf = db.prepare(`SELECT COALESCE(content_hash, '') AS h FROM memories WHERE id = ? AND superseded_by IS NULL`);
+	const changed = Object.entries(plan.meta.rows).filter(([id, s]) => (hashOf.get(id) as { h: string } | undefined)?.h !== s.split('|')[0]).map(([id]) => id);
 	if (changed.length) throw new Error(`${changed.length} planned row(s) changed or were retired since the plan (e.g. ${changed.slice(0, 5).join(', ')}); re-run plan mode`);
 
 	let entries = 0;

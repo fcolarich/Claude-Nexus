@@ -127,7 +127,6 @@ function writeNew(path: string, content: string): 'written' | 'exists' {
 	}
 }
 
-/** Move spooled entries into the inbox. Returns how many were moved. */
 export function flushSpool(opts: WriteOpts = {}): number {
 	const root = opts.root ?? inboxRoot();
 	const spool = opts.spool ?? spoolDir();

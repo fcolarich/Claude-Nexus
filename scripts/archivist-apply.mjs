@@ -27,7 +27,7 @@ const cfg = getNexusConfig().capture;
 const inboxRoot = argOf('--inbox', cfg.inbox_dir);
 
 if (args.includes('--list')) {
-	console.log(JSON.stringify(apply.listPending(inboxRoot), null, 1));
+	console.log(JSON.stringify(apply.listPending(inboxRoot, new Date(), undefined, undefined, cfg.archivist_propose_only), null, 1));
 	process.exit(0);
 }
 
@@ -38,8 +38,9 @@ if (!file) {
 }
 
 const decisions = apply.parseDecisions(JSON.parse(readFileSync(file, 'utf8')));
-const { openDatabase } = await dist('core/database.js');
+const { openDatabase, initializeSchema } = await dist('core/database.js');
 const db = openDatabase();
+initializeSchema(db);
 const kb = process.env.UNITY_KNOWLEDGE_ROOT ? dirname(resolve(process.env.UNITY_KNOWLEDGE_ROOT)) : undefined;
 
 try {

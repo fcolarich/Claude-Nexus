@@ -17,6 +17,8 @@ export interface RetireResult {
 export interface RestoreResult {
 	restored: string[];
 	skipped?: 'collision' | 'missing';
+	/** Chain members whose id was already live again; their retired copy is kept. */
+	collisions?: string[];
 	embedded: boolean;
 }
 
@@ -86,18 +88,20 @@ export async function restoreMemory(
 
 	const columns = new Set((db.prepare(`PRAGMA table_info(memories)`).all() as { name: string }[]).map((c) => c.name));
 	const restored: string[] = [];
+	const collisions: string[] = [];
 	db.transaction(() => {
 		for (const r of rows) {
 			const data = JSON.parse(r.row_json) as Row;
 			const keys = Object.keys(data).filter((k) => columns.has(k));
-			db.prepare(`INSERT OR IGNORE INTO memories (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`)
+			const res = db.prepare(`INSERT OR IGNORE INTO memories (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`)
 				.run(...keys.map((k) => data[k] as never));
+			if (res.changes === 0) { collisions.push(r.id); continue; }
 			db.prepare(`DELETE FROM memories_retired WHERE id = ?`).run(r.id);
 			restored.push(r.id);
 		}
 	})();
 	const embedded = await embedMemory(db, unitId, embedFn);
-	return { restored, embedded };
+	return collisions.length ? { restored, collisions, embedded } : { restored, embedded };
 }
 
 /** Delete retired rows older than the retention. Never touches `memories`. */
@@ -105,7 +109,6 @@ export function purgeRetired(db: Database.Database, days: number): number {
 	return db.prepare(`DELETE FROM memories_retired WHERE retired_at < datetime('now', ?)`).run(`-${Math.max(0, Math.floor(days))} days`).changes;
 }
 
-/** Number of retired rows, for status lines. */
 export function countRetired(db: Database.Database): number {
 	return (db.prepare(`SELECT COUNT(*) c FROM memories_retired`).get() as { c: number }).c;
 }

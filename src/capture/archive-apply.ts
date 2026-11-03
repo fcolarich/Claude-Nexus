@@ -189,7 +189,6 @@ function containsText(dir: string, needle: string, exts: string[]): boolean {
 	return false;
 }
 
-/** Has this entry hash already been recorded at the destination? */
 export function alreadyFiled(kind: string, repo: string, hash: string): boolean {
 	if (kind === 'project-rule') {
 		return ['_documents/project-rules.md', 'CLAUDE.md'].some((f) => existsSync(join(repo, f)) && readFileSync(join(repo, f), 'utf8').includes(`inbox:${hash}`));
@@ -261,11 +260,13 @@ export function defaultWriters(env: NodeJS.ProcessEnv = process.env): Writers {
 			if (kind === 'unity-knowledge') {
 				const tmp = join(repo, `.archivist-${hash}.json`);
 				const source = `observed in ${entry.repo}`;
-				const item = { ...payload, source, inbox_hash: hash, tags: payload.tags ?? [] };
+				const item = { ...payload, source, inbox_hash: hash, also_seen_in: [entry.repo], tags: payload.tags ?? [] };
 				writeFileSync(tmp, JSON.stringify([item]));
 				try {
 					const w = payload.type === 'recipe' ? 'add_recipes.py' : 'add_bps.py';
 					const out = run(python, [join(kbScripts as string, w), '--input', tmp]);
+					const failed = /Failed: (\d+)/.exec(out);
+					if (failed && Number(failed[1]) > 0) throw new Error(`${w} rejected the item: ${out.slice(-300)}`);
 					run(python, [join(kbScripts as string, 'rebuild_index.py')]);
 					return out.split('\n').pop() ?? w;
 				} finally {
@@ -339,6 +340,7 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 	try {
 		const moved = flushSpool({ root, spool: opts.spool });
 		if (moved) say(`flushed ${moved} spooled entr${moved === 1 ? 'y' : 'ies'} into the inbox`);
+		if (!opts.proposeOnly) recoverInterrupted();
 
 		for (const d of opts.decisions) {
 			try {
@@ -348,8 +350,8 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 				say(`ERROR ${'action' in d ? d.bug_id : d.entry}: ${(err as Error).message}`);
 			}
 		}
-		pruneLanes();
-		if (opts.db) {
+		if (!opts.proposeOnly) pruneLanes();
+		if (opts.db && !opts.proposeOnly) {
 			const purged = purgeRetired(opts.db, RETENTION_DAYS);
 			if (purged) say(`purged ${purged} retired memor${purged === 1 ? 'y' : 'ies'} past ${RETENTION_DAYS} days`);
 		}
@@ -462,6 +464,14 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		say(`bug ${d.bug_id} -> ${d.status}${d.reason ? ` (${d.reason})` : ''}`);
 	}
 
+	function recoverInterrupted() {
+		for (const f of walk(join(root, '_filing'))) {
+			const rel = relative(join(root, '_filing'), f).split(sep).join('/');
+			park(f, '_needs-human', rel, 'filing was interrupted; check the repo for a half-written record before re-filing', false);
+			say(`interrupted filing moved to _needs-human: ${rel}`);
+		}
+	}
+
 	function pruneLanes() {
 		const cutoff = now.getTime() - RETENTION_DAYS * 86_400_000;
 		for (const lane of ['_done', '_rejected']) {
@@ -511,7 +521,7 @@ export interface PendingEntry {
  * Entries the agent should decide on: settled for at least `minAgeMs`, not in a lane,
  * and without a proposal on file. Flushes the spool first so nothing waits there.
  */
-export function listPending(root: string, now = new Date(), minAgeMs = 5 * 60_000, spool?: string): PendingEntry[] {
+export function listPending(root: string, now = new Date(), minAgeMs = 5 * 60_000, spool?: string, hideProposed = true): PendingEntry[] {
 	flushSpool({ root, spool });
 	const out: PendingEntry[] = [];
 	if (!existsSync(root)) return out;
@@ -522,7 +532,7 @@ export function listPending(root: string, now = new Date(), minAgeMs = 5 * 60_00
 		for (const file of walk(dir)) {
 			if (!file.endsWith('.md') || now.getTime() - statSync(file).mtimeMs < minAgeMs) continue;
 			const hash = basename(file).replace(/\.md$/, '');
-			if (existsSync(join(root, '_proposed', `${hash}.json`))) continue;
+			if (hideProposed && existsSync(join(root, '_proposed', `${hash}.json`))) continue;
 			const e = parseInboxEntry(readFileSync(file, 'utf8'));
 			if (!e) continue;
 			out.push({ entry: relative(root, file).split(sep).join('/'), kind: e.kind, repo: e.repo, title: e.title, body: e.body, source: e.source, created: e.created, session_id: e.session_id, memory_ids: e.memory_ids, unity_version: e.unity_version });

@@ -186,6 +186,28 @@ describe('applyDecisions: modes and lanes', () => {
 		expect(calls).toEqual([]);
 	});
 
+	it('propose-only leaves the lanes alone and a run with propose-only off recovers an interrupted filing', async () => {
+		mkdirSync(join(root, '_done', '2026-09-01'), { recursive: true });
+		mkdirSync(join(root, '_filing', 'repo', 'bugs'), { recursive: true });
+		writeFileSync(join(root, '_filing', 'repo', 'bugs', 'half.md'), 'x');
+		expect((await apply([], { proposeOnly: true })).pruned).toBe(0);
+		expect(existsSync(join(root, '_done', '2026-09-01'))).toBe(true);
+		expect(existsSync(join(root, '_filing', 'repo', 'bugs', 'half.md'))).toBe(true);
+		await apply([]);
+		expect(existsSync(join(root, '_filing', 'repo', 'bugs', 'half.md'))).toBe(false);
+		expect(readFileSync(join(root, '_needs-human', 'repo', 'bugs', 'half.md.reason.txt'), 'utf8')).toContain('interrupted');
+	});
+
+	it('defers a Unity KB filing while the orchestrator pid is live', async () => {
+		const kb = makeRepo();
+		writeFileSync(join(kb, 'orchestrator.pid'), JSON.stringify({ pid: process.pid }));
+		const { rel } = entry({ kind: 'unity-knowledge', repo_path: repo, unity_version: '6000.0' });
+		const decision: Decision = { entry: rel, verdict: 'file', payload: { type: 'bp', title: 'T', domain: 'editor', practice: 'p', why: 'w', unity_version: '6000.0', tags: [] } };
+		const report = await apply([decision], { kbRepo: kb, allowedRepos: [] });
+		expect(report.deferred).toEqual([rel]);
+		expect(calls).toEqual([]);
+	});
+
 	it('moves reject and skip verdicts to their lanes', async () => {
 		const a = entry({ title: 'A' });
 		const b = entry({ title: 'B' });
