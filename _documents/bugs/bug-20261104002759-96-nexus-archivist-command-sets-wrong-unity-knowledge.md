@@ -1,7 +1,7 @@
 ---
 id: BUG-20261104002759-96
 title: nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT
-status: open
+status: fixed
 date: 2026-11-04
 links: []
 tags: ["archivist", "plugin", "inbox:fce4ac2aa4a8"]
