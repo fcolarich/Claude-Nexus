@@ -17,7 +17,7 @@
  *
  * Needs a build of this tree (dist, or --dist dist-eval).
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -48,8 +48,52 @@ function readCache() {
 	return map;
 }
 
+// Agent review mode: hand out disjoint batches, apply the reviewer's verdicts. A drop verdict only
+// marks the memory reviewed (routed_at). Memories carried into an inbox entry are retired (restorable from memories_retired).
+const BATCHES = join(STATE, 'batches');
+const claimed = () => {
+	const ids = new Set();
+	if (existsSync(BATCHES)) for (const f of readdirSync(BATCHES)) if (f.endsWith('.rows.json')) for (const r of JSON.parse(readFileSync(join(BATCHES, f), 'utf8'))) ids.add(r.id);
+	return ids;
+};
+
 try {
-	if (flag('--apply')) {
+	if (flag('--next')) {
+		mkdirSync(BATCHES, { recursive: true });
+		const rows = rb.selectBacklog(db, { limit: Number(argOf('--next', 50)), skip: claimed() });
+		if (!rows.length) { console.log('NONE'); }
+		else {
+			const name = `b-${Date.now()}-${process.pid}`;
+			writeFileSync(join(BATCHES, `${name}.rows.json`), JSON.stringify(rows));
+			writeFileSync(join(BATCHES, `${name}.prompt.md`), `${rb.CLASSIFY_SYSTEM}\n\n---\n\n${rb.buildClassifyPrompt(rows)}\n`);
+			console.log(join(BATCHES, `${name}.prompt.md`));
+		}
+	} else if (flag('--apply-verdicts')) {
+		const prompt = argOf('--apply-verdicts');
+		const base = prompt.replace(/\.prompt\.md$/, '');
+		const rows = JSON.parse(readFileSync(`${base}.rows.json`, 'utf8'));
+		const verdicts = rb.parseVerdicts(readFileSync(`${base}.verdicts.json`, 'utf8'), rows)
+			.map((v) => (v.action === 'drop' ? { id: v.id, action: 'keep', reason: `reviewed, drop suggested: ${v.reason}` } : v));
+		const { resolveGitProjectRoot } = await dist('core/project-root.js');
+		const sessionCwd = db.prepare('SELECT cwd FROM sessions WHERE session_id = ?');
+		const repoOf = (row) => {
+			const cwd = row.source_session_id ? sessionCwd.get(row.source_session_id)?.cwd : null;
+			if (!cwd) return { repo: '_unassigned', repo_path: '', project_slug: row.project ?? '' };
+			const repo_path = resolveGitProjectRoot(cwd);
+			return { repo: basename(repo_path), repo_path, project_slug: row.project ?? '' };
+		};
+		const plan = rb.buildPlan(rows, verdicts, repoOf);
+		const drops = rb.parseVerdicts(readFileSync(`${base}.verdicts.json`, 'utf8'), rows).filter((v) => v.action === 'drop').length;
+		console.log(`${verdicts.length}/${rows.length} verdicts (${drops} drop suggestions, not retired)`, JSON.stringify(rb.summarizePlan(plan)));
+		console.log(JSON.stringify(rb.applyPlan(db, plan)));
+		const { retireMemory } = await dist('core/retire.js');
+		let moved = 0;
+		for (const it of plan.items) if (it.type === 'route') for (const id of it.memory_ids) moved += retireMemory(db, id, 'backlog-routed', `moved to an inbox entry: ${it.kind}`).retired.length;
+		console.log(`retired ${moved} memories now carried by inbox entries`);
+		mkdirSync(join(BATCHES, 'done'), { recursive: true });
+		for (const ext of ['prompt.md', 'rows.json', 'verdicts.json']) renameSync(`${base}.${ext}`, join(BATCHES, 'done', basename(`${base}.${ext}`)));
+		console.log(`${rows.length - verdicts.length} rows without a valid verdict stay unreviewed`);
+	} else if (flag('--apply')) {
 		if (!existsSync(PLAN)) throw new Error('no plan.jsonl: run plan mode first');
 		const plan = rb.planFromJsonl(readFileSync(PLAN, 'utf8'));
 		console.log('applying', JSON.stringify(rb.summarizePlan(plan)));
