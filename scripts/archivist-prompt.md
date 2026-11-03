@@ -30,6 +30,14 @@ Check, with Read, Grep, Glob and uber-db `search` (read-only):
 
 Verdicts: `file`, `reject`, `needs-human`, `skip`. Every decision carries a one-sentence `reason`.
 
+## Duplicate check for unity-knowledge (same rule as /extract-knowledge)
+
+Before deciding `file` on any unity-knowledge entry, search the KB with uber-db `search` (`content_type: "doc"`, or `"knowledge"`, `limit: 3`, query = the entry's problem or title; pass the KB project's `project_id` from `/uber-db-register`, search is degraded without it). Do not rely on grep. If a hit is the same underlying pattern (not merely the same domain):
+- Still decide `file`, with the full payload, and add `"also_seen_in_candidate": "<existing BP-/RCP- id>"` to the payload. The script then records the entry's project on that existing entry with `append_also_seen_in.py` and writes nothing new.
+- If the hit already lists this project in `also_seen_in`, or covers it completely and the entry adds nothing, `skip` with the id.
+- Same domain but a different pattern: file it as new.
+If uber-db is unavailable, say so in each affected `reason` and decide `needs-human` rather than filing blind.
+
 ## Entries with no repo (`repo: _unassigned`)
 
 They come from sessions outside any project. Do not discard them for that: the insight may still generalize. For each one ask whether it holds in any Unity project. If it does, decide `file` with `"as_kind": "unity-knowledge"` and a unity-knowledge payload (below), whatever kind the entry was written as; generalize it first. If it is not about Unity, or only makes sense inside one project, `reject` it, or `needs-human` when you cannot tell. Any other kind of filing needs a repo, so the script sends it to `_needs-human`. `as_kind` is refused on entries that do have a repo.

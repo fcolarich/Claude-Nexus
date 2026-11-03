@@ -98,6 +98,7 @@ export function payloadProblem(kind: string, payload: Record<string, unknown> | 
 	if (!need) return kind === 'unity-knowledge' ? 'unity-knowledge payload.type must be "recipe" or "bp"' : `no writer for kind "${kind}"`;
 	const missing = need.filter((f) => !str(payload[f]));
 	if (missing.length) return `payload missing: ${missing.join(', ')}`;
+	if (kind === 'unity-knowledge' && payload.also_seen_in_candidate !== undefined && !/^(BP|RCP|SNP)-\S+$/.test(String(payload.also_seen_in_candidate))) return 'also_seen_in_candidate must be an existing BP-/RCP-/SNP- id';
 	if (kind === 'project-rule' && (String(payload.rule).includes('\n') || String(payload.rule).length > 300)) return 'project-rule text must be one line under 300 characters';
 	return null;
 }
@@ -270,6 +271,13 @@ export function defaultWriters(env: NodeJS.ProcessEnv = process.env): Writers {
 			if (kind === 'unity-knowledge') {
 				const tmp = join(repo, `.archivist-${hash}.json`);
 				const origin = entry.repo === '_unassigned' ? undefined : entry.repo;
+				// Same pattern already in the KB (found by the archivist's search): record where it was seen again, write no new entry.
+				if (payload.also_seen_in_candidate) {
+					if (!origin) throw new Error('also_seen_in_candidate needs a project to record, and this entry has none');
+					const out = run(python, [join(kbScripts as string, 'append_also_seen_in.py'), '--bp-id', String(payload.also_seen_in_candidate), '--project', origin]);
+					if (/Failed: [1-9]/.test(out)) throw new Error(`append_also_seen_in.py failed: ${out.slice(-300)}`);
+					return out.split('\n').find((l) => l.trim().startsWith('+') || l.trim().startsWith('=')) ?? 'also_seen_in recorded';
+				}
 				const item = { ...payload, source: origin ? `observed in ${origin}` : 'observed in a session with no project', inbox_hash: hash, also_seen_in: origin ? [origin] : [], tags: payload.tags ?? [] };
 				writeFileSync(tmp, JSON.stringify([item]));
 				try {
