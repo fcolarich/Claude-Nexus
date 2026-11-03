@@ -47,6 +47,17 @@ Stop / PreCompact / SessionEnd ─► nexus-capture hook ─► Reflector
 Memories are the system of record in the DB; a markdown mirror is exported for
 human review and git.
 
+**Routing (opt-in, `capture.routing: on`).** Memories are kept only for four
+kinds: gotchas, preferences/corrections, dead-ends and tool quirks. Everything
+else the extractor finds is written as an entry under `C:\Fran\_Inboxes`
+(Unity knowledge, project rules, bugs, features, ADR and DDR candidates).
+Working agents file such findings the same way with the `file-finding` skill.
+A nightly `nexus-archivist` agent only decides what to do with each entry;
+`scripts/archivist-apply.mjs` does the writing and commits locally, never
+pushes. Old memories are retired (restorable for 30 days) rather than deleted;
+`scripts/route-backlog.mjs` sweeps the existing backlog in plan, review, apply
+steps. See ADR-20261103095103-5c and DDR-20261103095138-b0.
+
 ---
 
 ## Setup
@@ -107,8 +118,8 @@ new transcript lines, and trivial windows skip the LLM call entirely.
 | `nexus_search` | Cross-project full-text + vector search over all knowledge |
 | `nexus_context` | Smart fetch: multiple topics merged into one response |
 | `nexus_project` | All knowledge atoms for a project |
-| `nexus_remember` | Store a memory manually |
-| `nexus_remember_batch` | Store many memories in one call — batch write for bulk pointer emission |
+| `nexus_remember` | Store a memory manually (gotcha, preference, dead-end or tool quirk only) |
+| `nexus_remember_batch` | Store many memories in one call (same four kinds) |
 | `nexus_verify` | Reconfirm a memory — reset its decay clock |
 | `nexus_feedback` | Record whether a recalled memory helped |
 | `nexus_consolidate` | Cleanup sweep: backfill embeddings, merge duplicates, prune rejected |

@@ -1,0 +1,15 @@
+---
+id: ADR-20261103095103-5c
+title: Route findings through an inbox and a decide-only archivist; memories only for four kinds
+type: adr
+date: 2026-11-03
+status: accepted
+supersedes: ADR-20260730134500-2c
+tags: ["capture", "routing", "inbox", "archivist", "retire", "mcp"]
+---
+
+**Decision:** Capture classifies each finding as a route kind (unity-knowledge, project-rule, bug, feature, architecture, design) or a memory kind (gotcha, preference, dead-end, tool-quirk) using one policy table (src/capture/routing-policy.ts) that renders the extractor prompt and C:\Fran\_Inboxes\POLICY.md. reflect() writes route findings as content-hashed inbox entries under C:\Fran\_Inboxes (hard-link write, spool fallback at ~/.claude/memories/_inbox-spool) BEFORE inserting memories; the cursor is held only when both inbox and spool fail. Working agents file findings directly through the file-finding skill. A nightly nexus-archivist scheduled agent only DECIDES (file, reject, needs-human, skip, update-bug); a deterministic apply script (src/capture/archive-apply.ts) validates decisions, takes a run lock, gates on repo state, redacts, writes through the add-* writers, commits locally inside the writer's expected paths and never pushes. Idempotency key is the entry hash (inbox:<hash> tag, inbox_hash frontmatter, HTML comment in project-rules.md). Existing memories are retired into memories_retired (whole supersede chain serialized first, restorable, purged after 30 days), not deleted. capture.routing off|on is the rollout switch (default off). The nexus_promotions and nexus_mark_promoted MCP tools and core/promotions.ts are removed (MCP tools 21 to 19; the promotion_target and promoted_to columns stay as data). reflect()'s reference-upgrade path (isReferenceUpgrade) is removed. Supersedes ADR-20260730134500-2c and the capture-time promotion flagging of ADR-016.
+
+**Alternatives:** Keep promotion flags on memories and a human review queue (the old design: 60% of extracted memories were discarded by the human and 18% belonged elsewhere). Let the archivist agent write documents and commit itself (rejected: model output reaching git with no deterministic gate). A PreToolUse hook that forces routing in working sessions (rejected: instructions only was the user's choice). Delete old memories outright (rejected: retire with 30-day retention so a bad sweep can be undone). Keep pointer memories to ADR/DDR/KB entries (rejected: the destination is already searchable, pointers only added noise).
+
+**Reason:** The extraction-arms experiment showed the human kept 22% of extracted memories; most of the rest were transient, derivable, or valid but belonging in the Unity KB, project rules, bug tracker, features, ADR or DDR. Routing at capture and by working agents leaves only genuinely recurring knowledge as memory. Keeping the model on the decision side and file writes, git and idempotency in a deterministic script bounds the damage of a wrong decision to a local, revertible commit. Retire-not-delete and the propose-only start make the backlog sweep and rollout reversible.
