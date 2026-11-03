@@ -42,12 +42,10 @@ Maintained via the `update-file-map` skill.
 | `src/capture/routing-policy.ts` | Kind table (6 route, 4 memory), decision order, `validPair`, inbox folders; renders the extractor prompt and POLICY.md |
 | `src/capture/destination-digest.ts` | Per-section-budgeted digest of what the project already records (rules, bugs, inbox, decisions, features), given to the extractor so it drops duplicates |
 | `src/capture/inbox.ts` | Inbox entry render/parse, content-hash hard-link write that never replaces a file, spool fallback at `~/.claude/memories/_inbox-spool` |
-| `src/capture/archive-apply.ts` | Deterministic apply for the `nexus-archivist` decisions: validation, run lock, git gates, redaction, writers, local commits, retire, purge, lanes |
+| `src/capture/archive-apply.ts` | Deterministic apply for the `nexus-archivist` decisions: validation, run lock, git gates, writers, local commits, retire, purge, lanes |
 | `src/capture/export.ts` | Exports memories as markdown mirror files; prunes stale project export buckets with no live memories |
 | `src/capture/project-migrate.ts` | Merges project buckets fragmented by pre-fix slug bugs or subdirectory-per-project sessions onto their git-root-resolved canonical slug; dedupes via consolidateMemories, re-exports (ADR-013) |
 | `src/capture/prompt-runner.ts` | UserPromptSubmit hook — embeds prompt, injects relevance-floored recall (top 3-5, per-session dedup) |
-| `src/capture/secrets.ts` | Secret detection and in-place redaction — pure, dependency-free |
-| `src/capture/secrets.fixtures.ts` | Shared positive/negative corpus for `secrets.test.ts` and `reflector.test.ts` |
 | `src/mcp/format.ts` | Shared MCP response formatters (`formatSearchResults`/`formatCrossrefResults`) — both proxy and degraded modes render via these, guaranteeing byte-identical output |
 | `src/core/identifiers.ts` | Deterministic code-like identifier extraction (`extractIdentifiers`, `unionIdentifiers`) — Phase 1 structured-memory: identifiers live in their own column, set-unioned in code during merge, never touched by a model (ADR: Phase 1 zero-loss gate) |
 | `src/core/claims.ts` | Claims data layer — CRUD for the immutable `claims` table (content-addressed ids, `markClaimInvalid`/`embedClaim`), Phase 2 structured-memory |

@@ -28,7 +28,6 @@ import { writeInboxEntry, type WriteOpts } from './inbox.js';
 import { resolveGitProjectRoot } from '../core/project-root.js';
 import { basename } from 'path';
 import { compactWindowLines, compactFileInPlace, compactToParallelFile } from './vcc-bridge.js';
-import { redactSecrets, redactCandidate, type RedactionMode, type RedactionResult } from './secrets.js';
 
 export interface ReflectOptions {
   session_id: string;
@@ -75,7 +74,6 @@ export interface ReflectDeps {
     compactFileInPlace: typeof compactFileInPlace;
     compactToParallelFile?: typeof compactToParallelFile;
   };
-  redact?: typeof redactSecrets;
   merge?: (system: string, user: string) => Promise<string>;
 }
 
@@ -101,22 +99,6 @@ export interface ReflectResult {
   busy?: boolean;                    // another runner holds this session's lock
   extraction_failed?: boolean;       // the model call failed — cursor deliberately NOT advanced
   excluded_reason?: string | null;   // set when the origin gate refused the session
-  redactions?: number;               // raw redacted-span count across both gates (D-007/D-008)
-  redaction_kinds?: string[];        // deduped, sorted kind set across both gates (D-007/D-008)
-}
-
-/**
- * Fail-open wrapper around an injected `redactSecrets`-shaped function
- * (D-009). Never throws — on catch, returns the input text unmodified and
- * logs only the error, never the text or any matched span.
- */
-function safeRedact(fn: typeof redactSecrets, text: string, mode: RedactionMode): RedactionResult {
-  try {
-    return fn(text, mode);
-  } catch (err) {
-    console.error('[claude-nexus] secret redaction failed, text passed through unmodified:', err);
-    return { text, redactions: [] };
-  }
 }
 
 /**
@@ -132,7 +114,6 @@ export async function reflect(
   const embed = deps.embed ?? generateEmbedding;
   const vcc = deps.vcc ?? { compactWindowLines, compactFileInPlace, compactToParallelFile };
   const cfg = getNexusConfig().capture;
-  const allRedactions: string[] = [];
 
   // Origin gate. Runs before the session row is created and before the
   // transcript is read, so an excluded session costs nothing. Deliberately does
@@ -214,11 +195,7 @@ export async function reflect(
   // No pre-extraction VCC: on 48 sampled windows it was 52% longer than the
   // condensed text (full tool commands) and cost Haiku 16 points of useful rate
   // while Sonnet gained nothing (.flow/memory-extraction-eval/report.md).
-  let extractionText = window.text;
-
-  const gate1 = safeRedact(deps.redact ?? redactSecrets, extractionText, 'strict');
-  extractionText = gate1.text;
-  allRedactions.push(...gate1.redactions);
+  const extractionText = window.text;
 
   const routingOn = (deps.routing ?? cfg.routing) === 'on';
   const repoPath = opts.cwd ? resolveGitProjectRoot(opts.cwd) : undefined;
@@ -265,20 +242,8 @@ export async function reflect(
   // than losing the routed half. The inbox falls back to a local spool; only when
   // both fail is the cursor held.
   let routed = 0;
-  const redactRoute = (r: RouteFinding): RouteFinding => {
-    try {
-      const { candidate, redactions } = redactCandidate({ ...r, tags: [] as string[] }, deps.redact ?? redactSecrets);
-      allRedactions.push(...redactions);
-      const { tags: _tags, ...clean } = candidate;
-      return clean;
-    } catch (err) {
-      console.error('[claude-nexus] secret redaction failed, route passed through unmodified:', err);
-      return r;
-    }
-  };
   try {
-    for (const raw of rawRoutes) {
-      const route = redactRoute(raw);
+    for (const route of rawRoutes) {
       writeInboxEntry({
         kind: route.kind,
         repo: repoPath ? basename(repoPath) : '_unassigned',
@@ -297,20 +262,7 @@ export async function reflect(
     return holdCursor('inbox write', err);
   }
 
-  // Gate 2 (D-012): rewrite the candidate array before embed()/findSimilarMemory()/
-  // insertMemory() consume it, so hashing, embedding, dedup and insert all see
-  // redacted text. Per-candidate try/catch (D-009) — one pathological candidate
-  // does not disable redaction for its siblings.
-  const candidates = rawCandidates.map((c) => {
-    try {
-      const { candidate, redactions } = redactCandidate(c, deps.redact ?? redactSecrets);
-      allRedactions.push(...redactions);
-      return candidate;
-    } catch (err) {
-      console.error('[claude-nexus] secret redaction failed, candidate passed through unmodified:', err);
-      return c;
-    }
-  });
+  const candidates = rawCandidates;
 
   let inserted = 0;
   let merged = 0;
@@ -380,11 +332,6 @@ export async function reflect(
   advanceCursor(window.totalLines);
   releaseLock();
 
-  if (allRedactions.length > 0) {
-    const kinds = [...new Set(allRedactions)].sort();
-    console.log(`[claude-nexus] redacted ${allRedactions.length} secret span(s): ${kinds.join(', ')}`);
-  }
-
   // Post-extraction inline shrink — DISABLED 2026-07-24. compactFileInPlace()
   // was overwriting live raw JSONL transcripts in place with vcc_compact's
   // rendered summary, and a review found real information loss in that
@@ -431,7 +378,5 @@ export async function reflect(
     routed,
     touchedIds,
     skipped: false,
-    redactions: allRedactions.length,
-    redaction_kinds: [...new Set(allRedactions)].sort(),
   };
 }

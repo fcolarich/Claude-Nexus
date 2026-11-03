@@ -3,13 +3,12 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type Database from 'better-sqlite3';
 import { flushSpool, parseInboxEntry, type InboxEntry } from './inbox.js';
-import { redactSecrets } from './secrets.js';
 import { purgeRetired, retireMemory } from '../core/retire.js';
 
 /**
  * The write side of the archivist. The scheduled agent only DECIDES (a decision file);
  * everything that touches a repo happens here, behind the same gates every time:
- * allowed roots, default branch, clean target files, no merge/rebase, redaction,
+ * allowed roots, default branch, clean target files, no merge/rebase,
  * hash-based idempotency, commits scoped to the files the writer is expected to change,
  * never a push.
  */
@@ -52,7 +51,6 @@ export interface ApplyReport {
 	deferred: string[];
 	bugUpdates: string[];
 	retired: string[];
-	redactions: number;
 	pruned: number;
 	log: string[];
 }
@@ -322,17 +320,6 @@ function insideAllowed(repo: string, allowed: string[]): boolean {
 	return allowed.some((a) => norm(a) === norm(repo));
 }
 
-function redactDeep(value: unknown, counter: { n: number }): unknown {
-	if (typeof value === 'string') {
-		const r = redactSecrets(value, 'strict');
-		counter.n += r.redactions.length;
-		return r.text;
-	}
-	if (Array.isArray(value)) return value.map((v) => redactDeep(v, counter));
-	if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDeep(v, counter)]));
-	return value;
-}
-
 function orchestratorBusy(kbRepo: string): boolean {
 	const p = join(kbRepo, 'orchestrator.pid');
 	if (!existsSync(p)) return false;
@@ -346,10 +333,9 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 	const now = opts.now ?? new Date();
 	const day = dateStr(now);
 	const root = opts.inboxRoot;
-	const report: ApplyReport = { filed: [], rejected: [], needsHuman: [], skipped: [], proposed: [], deferred: [], bugUpdates: [], retired: [], redactions: 0, pruned: 0, log: [] };
+	const report: ApplyReport = { filed: [], rejected: [], needsHuman: [], skipped: [], proposed: [], deferred: [], bugUpdates: [], retired: [], pruned: 0, log: [] };
 	const say = (m: string) => report.log.push(m);
 	const release = acquireLock(root, now);
-	const counter = { n: 0 };
 	try {
 		const moved = flushSpool({ root, spool: opts.spool });
 		if (moved) say(`flushed ${moved} spooled entr${moved === 1 ? 'y' : 'ies'} into the inbox`);
@@ -368,7 +354,6 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 			if (purged) say(`purged ${purged} retired memor${purged === 1 ? 'y' : 'ies'} past ${RETENTION_DAYS} days`);
 		}
 	} finally {
-		report.redactions = counter.n;
 		writeLog();
 		release();
 	}
@@ -429,7 +414,7 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		const filing = lane('_filing', rel, false);
 		move(abs, filing);
 		try {
-			const payload = redactDeep(d.payload, counter) as Record<string, unknown>;
+			const payload = d.payload as Record<string, unknown>;
 			const before = porcelain(repo);
 			let ref = 'already filed';
 			if (!alreadyFiled(kind, repo, hash)) ref = await opts.writers.file(kind, { repo, entry: parsed, hash, payload });
@@ -499,7 +484,7 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 	function writeLog() {
 		const lines = [
 			`## Run ${now.toISOString()}${opts.proposeOnly ? ' (propose-only)' : ''}`,
-			`filed ${report.filed.length}, rejected ${report.rejected.length}, needs-human ${report.needsHuman.length}, skipped ${report.skipped.length}, proposed ${report.proposed.length}, deferred ${report.deferred.length}, bug updates ${report.bugUpdates.length}, memories retired ${report.retired.length}, redactions ${report.redactions}`,
+			`filed ${report.filed.length}, rejected ${report.rejected.length}, needs-human ${report.needsHuman.length}, skipped ${report.skipped.length}, proposed ${report.proposed.length}, deferred ${report.deferred.length}, bug updates ${report.bugUpdates.length}, memories retired ${report.retired.length}`,
 			...report.rejected.map((r) => `- rejected: ${r} (review it in _rejected/${day})`),
 			...report.log.map((l) => `- ${l}`),
 			'',

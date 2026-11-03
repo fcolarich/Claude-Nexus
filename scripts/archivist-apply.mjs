@@ -6,7 +6,7 @@
  *   node scripts/archivist-apply.mjs <decision-file.json>   apply the agent's decisions
  *
  * The agent only decides; this script takes the run lock, enforces the allowed repos and
- * the git gates, redacts, writes through the project's own add-* scripts, commits locally
+ * the git gates, writes through the project's own add-* scripts, commits locally
  * (never pushes), moves entries between lanes and retires the memories behind them.
  * Propose-only mode (capture.archivist_propose_only, default true) records proposals only.
  * Environment: LOCAL_MARKETPLACE (record scripts), UNITY_KNOWLEDGE_ROOT (KB Knowledge folder).

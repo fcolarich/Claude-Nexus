@@ -84,7 +84,7 @@ Or run `/update-project-docs` after a change and let the doc-sync agent route it
 | `src/capture/extract.ts` | Haiku-based memory extraction from transcript windows; with `capture.routing: on`, `extractFindings` returns memories plus route findings |
 | `src/capture/routing-policy.ts` | Single table of finding kinds (6 route, 4 memory) and the decision order; renders the extractor prompt and `C:\Fran\_Inboxes\POLICY.md` (DDR-20261103095138-b0) |
 | `src/capture/inbox.ts` | Inbox entries under `C:\Fran\_Inboxes`: content-hash names, hard-link write, spool fallback and drain |
-| `src/capture/archive-apply.ts` | Deterministic apply step for the decide-only `nexus-archivist` agent: validation, lock, git gates, redaction, writers, local commits (never push), retire (ADR-20261103095103-5c) |
+| `src/capture/archive-apply.ts` | Deterministic apply step for the decide-only `nexus-archivist` agent: validation, lock, git gates, writers, local commits (never push), retire (ADR-20261103095103-5c) |
 | `src/capture/export.ts` | Exports memories as markdown mirror files; prunes stale project export buckets with no live memories |
 | `src/capture/project-migrate.ts` | Merges fragmented project buckets onto their git-root-resolved canonical slug (ADR-013) |
 | `src/capture/prompt-runner.ts` | UserPromptSubmit hook — embeds prompt, injects relevance-floored recall (top 3-5, per-session dedup) |

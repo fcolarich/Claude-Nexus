@@ -17,7 +17,6 @@ import Database from 'better-sqlite3';
 import { readTranscriptWindow, chunkText } from '../dist/capture/transcript.js';
 import { classifyOrigin } from '../dist/capture/origin.js';
 import { compactWindowLines } from '../dist/capture/vcc-bridge.js';
-import { redactSecrets } from '../dist/capture/secrets.js';
 import { getNexusConfig } from '../dist/core/config.js';
 
 const args = process.argv.slice(2);
@@ -106,11 +105,11 @@ function tryUnit(scanned, [from, end], tmp) {
 	writeFileSync(file, scanned.lines.slice(0, end).join('\n') + '\n');
 	const w = readTranscriptWindow(file, from);
 	if (!w.hasSignal || w.chunks.length !== 1 || w.text.length < MIN_TEXT_CHARS) return null;
-	const raw = redactSecrets(w.text, 'strict').text;
+	const raw = w.text;
 	let vcc = null;
 	const c = compactWindowLines(w.rawLines, { timeoutMs: 10_000 });
 	if (c.ok && c.text) {
-		const t = redactSecrets(c.text, 'strict').text;
+		const t = c.text;
 		if (chunkText(t).length === 1) vcc = t;
 	}
 	return { from, end, newLines: w.newLines, rawText: raw, vccText: vcc };

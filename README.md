@@ -47,7 +47,7 @@ Stop / PreCompact / SessionEnd ─► nexus-capture hook ─► Reflector
 Memories are the system of record in the DB; a markdown mirror is exported for
 human review and git.
 
-**Routing (opt-in, `capture.routing: on`).** Memories are kept only for four
+**Routing (`capture.routing: on`, the default; `off` restores the legacy flow).** Memories are kept only for four
 kinds: gotchas, preferences/corrections, dead-ends and tool quirks. Everything
 else the extractor finds is written as an entry under `C:\Fran\_Inboxes`
 (Unity knowledge, project rules, bugs, features, ADR and DDR candidates).

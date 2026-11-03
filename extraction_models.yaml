@@ -51,7 +51,7 @@ capture:
   # Routing: findings that belong in project docs or the Unity KB are written to
   # inbox_dir and filed by the nexus-archivist scheduled task. `off` keeps the
   # legacy extractor. Env overrides: NEXUS_ROUTING, NEXUS_INBOX_DIR.
-  routing: off
+  routing: on
   inbox_dir: C:\Fran\_Inboxes
   archivist_propose_only: true  # the apply script only records proposals until this is false
   archivist_repos: []           # repo roots the apply script may write to (the Unity KB repo is always allowed)

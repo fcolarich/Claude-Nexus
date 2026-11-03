@@ -139,7 +139,7 @@ const DEFAULTS: NexusConfig = {
     inbox_dir: 'C:\\Fran\\_Inboxes',
     archivist_repos: [],
     archivist_propose_only: true,
-    routing: 'off',
+    routing: 'on',
   },
   exclude: {
     commands: [

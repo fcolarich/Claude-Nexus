@@ -29,7 +29,7 @@ Verdicts: `file`, `reject`, `needs-human`, `skip`. Every decision carries a one-
 
 ## Payloads (verdict `file`)
 
-The payload is the complete, final text. Nothing is asked of anyone afterwards. Do not include secrets, tokens or personal data; the script redacts, but do not rely on it.
+The payload is the complete, final text. Nothing is asked of anyone afterwards. Do not include secrets, tokens or personal data; nothing scrubs them afterwards.
 
 | kind | payload |
 |---|---|
