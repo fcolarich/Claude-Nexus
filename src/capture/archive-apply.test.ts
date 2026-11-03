@@ -305,9 +305,21 @@ describe('project rules writer', () => {
 
 describe('decision parsing and payload checks', () => {
 	it('accepts an array or { decisions } and rejects malformed rows', () => {
-		expect(parseDecisions({ decisions: [{ entry: 'a/b.md', verdict: 'reject' }] })).toHaveLength(1);
-		expect(() => parseDecisions([{ entry: 'a.md', verdict: 'maybe' }])).toThrow();
-		expect(() => parseDecisions([{ action: 'update-bug', repo_path: 'x', bug_id: 'BUG-1', status: 'closed' }])).toThrow();
+		expect(parseDecisions({ decisions: [{ entry: 'a/b.md', verdict: 'reject' }] }).decisions).toHaveLength(1);
+		expect(() => parseDecisions({ nope: 1 })).toThrow();
+	});
+
+	it('skips a malformed row and keeps the rest', () => {
+		const r = parseDecisions([
+			{ entry: 'a.md', verdict: 'reject' },
+			{ entry: 'b.md', verdict: 'maybe' },
+			{ action: 'update-bug', repo_path: 'x', bug_id: 'BUG-1', status: 'closed' },
+			null,
+			{ entry: 'c.md', verdict: 'skip' },
+		]);
+		expect(r.decisions.map((d) => ('entry' in d ? d.entry : ''))).toEqual(['a.md', 'c.md']);
+		expect(r.errors).toHaveLength(3);
+		expect(r.errors[0]).toContain('b.md');
 	});
 
 	it('names what is missing per kind', () => {

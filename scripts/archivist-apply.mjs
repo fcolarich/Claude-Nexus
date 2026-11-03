@@ -40,7 +40,8 @@ if (!file) {
 	process.exit(2);
 }
 
-const decisions = apply.parseDecisions(JSON.parse(readFileSync(file, 'utf8')));
+const { decisions, errors: rejected } = apply.parseDecisions(JSON.parse(readFileSync(file, 'utf8')));
+for (const e of rejected) console.error(`REJECTED (not applied, entry stays pending): ${e}`);
 const { openDatabase, initializeSchema } = await dist('core/database.js');
 const db = openDatabase();
 initializeSchema(db);

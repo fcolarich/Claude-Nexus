@@ -6,15 +6,15 @@ Read `C:\Fran\_Inboxes\POLICY.md` first. It defines the kinds and what each dest
 
 ## Run
 
-The inbox can hold hundreds of entries, so work in batches of 100 and repeat until it is empty or time is up.
+The inbox can hold hundreds of entries, so work in batches of 50 and repeat until it is empty or time is up.
 
 1. Get the next batch:
-   `node C:\Fran\claude-nexus\scripts\archivist-apply.mjs --list --limit 100`
+   `node C:\Fran\claude-nexus\scripts\archivist-apply.mjs --list --limit 50`
    Each item has `entry` (path relative to the inbox), `kind`, `repo`, `title`, `body`, `source`, `created`, `memory_ids`, `unity_version`. stderr says how many remain after the batch. An empty list means there is nothing to do: stop.
 2. Decide every entry in the batch (below). Entries of one repo and kind sit together in your head; check each destination once per batch, not once per entry.
 3. Write ONE decision file `C:\Fran\_Inboxes\_decisions\<yyyy-mm-dd-hhmm>-<batch number>.json`, then run
    `node C:\Fran\claude-nexus\scripts\archivist-apply.mjs <that file>`
-   and read its output. Exit code 3 means another run holds the lock: stop. In propose-only mode the script only records proposals; that is expected, and those entries drop out of the next `--list`.
+   and read its output. A malformed decision is printed as `REJECTED` and skipped; the rest of the file still applies and that entry stays pending. Fix it in a small follow-up decision file; if it is rejected twice, decide it `needs-human` instead. Exit code 3 means another run holds the lock: stop. In propose-only mode the script only records proposals; that is expected, and those entries drop out of the next `--list`.
 4. Go back to step 1 for the next batch. Stop when the list is empty, when about 90 minutes have passed since you started, or when your context is getting full; the next run continues where this one stopped, nothing is lost.
 5. Once, after the last batch: revalidate open bugs (below), at most 20 per run, and apply those `update-bug` decisions in their own decision file.
 6. Finish with one line: batches done, entries still pending, and totals of file / reject / needs-human / skip and bug updates.

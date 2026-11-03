@@ -100,19 +100,26 @@ export function payloadProblem(kind: string, payload: Record<string, unknown> | 
 	return null;
 }
 
-export function parseDecisions(raw: unknown): Decision[] {
+/** A malformed decision is reported and skipped; the rest of the file still applies. Only a file that is not a list throws. */
+export function parseDecisions(raw: unknown): { decisions: Decision[]; errors: string[] } {
 	const list = Array.isArray(raw) ? raw : (raw as { decisions?: unknown })?.decisions;
 	if (!Array.isArray(list)) throw new Error('decision file must be an array or { decisions: [...] }');
-	return list.map((d, i) => {
-		const o = d as Record<string, unknown>;
-		if (o?.action === 'update-bug') {
-			if (!str(o.repo_path) || !str(o.bug_id) || !BUG_STATUSES.has(String(o.status)) || !/^BUG-[0-9A-Za-z-]+$/.test(String(o.bug_id))) throw new Error(`decision ${i}: bad update-bug`);
-			return { action: 'update-bug', repo_path: String(o.repo_path), bug_id: String(o.bug_id), status: String(o.status), reason: str(o.reason) ? String(o.reason) : undefined };
+	const decisions: Decision[] = [];
+	const errors: string[] = [];
+	list.forEach((d, i) => {
+		const o = (d ?? {}) as Record<string, unknown>;
+		const label = str(o.entry) ? String(o.entry) : str(o.bug_id) ? String(o.bug_id) : '';
+		const bad = (msg: string) => errors.push(`decision ${i}${label ? ` (${label})` : ''}: ${msg}`);
+		if (o.action === 'update-bug') {
+			if (!str(o.repo_path) || !str(o.bug_id) || !BUG_STATUSES.has(String(o.status)) || !/^BUG-[0-9A-Za-z-]+$/.test(String(o.bug_id))) return bad('bad update-bug');
+			decisions.push({ action: 'update-bug', repo_path: String(o.repo_path), bug_id: String(o.bug_id), status: String(o.status), reason: str(o.reason) ? String(o.reason) : undefined });
+			return;
 		}
-		if (!str(o?.entry) || !['file', 'reject', 'needs-human', 'skip'].includes(String(o.verdict))) throw new Error(`decision ${i}: needs entry and verdict file|reject|needs-human|skip`);
-		if (o.as_kind !== undefined && o.as_kind !== 'unity-knowledge') throw new Error(`decision ${i}: as_kind can only be unity-knowledge`);
-		return { entry: String(o.entry), verdict: o.verdict as Verdict, reason: str(o.reason) ? String(o.reason) : undefined, payload: o.payload as Record<string, unknown> | undefined, as_kind: o.as_kind as 'unity-knowledge' | undefined };
+		if (!str(o.entry) || !['file', 'reject', 'needs-human', 'skip'].includes(String(o.verdict))) return bad('needs entry and verdict file|reject|needs-human|skip');
+		if (o.as_kind !== undefined && o.as_kind !== 'unity-knowledge') return bad('as_kind can only be unity-knowledge');
+		decisions.push({ entry: String(o.entry), verdict: o.verdict as Verdict, reason: str(o.reason) ? String(o.reason) : undefined, payload: o.payload as Record<string, unknown> | undefined, as_kind: o.as_kind as 'unity-knowledge' | undefined });
 	});
+	return { decisions, errors };
 }
 
 // ───────────────────────────── git ─────────────────────────────
