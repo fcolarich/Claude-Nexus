@@ -32,7 +32,7 @@ Verdicts: `file`, `reject`, `needs-human`, `skip`. Every decision carries a one-
 
 ## Duplicate check for unity-knowledge (same rule as /extract-knowledge)
 
-Before deciding `file` on any unity-knowledge entry, search the KB with uber-db `search` (`content_type: "doc"`, or `"knowledge"`, `limit: 3`, query = the entry's problem or title; pass the KB project's `project_id` from `/uber-db-register`, search is degraded without it). Do not rely on grep. If a hit is the same underlying pattern (not merely the same domain):
+Before deciding `file` on any unity-knowledge entry, search the KB with uber-db `search` (`content_type: "doc"` always; KB chunks are indexed as `doc`, `"knowledge"` returns nothing. `limit: 3`, query = the entry's problem or title; pass the KB `project_id` bd314d6b62313461c79ea8df402b24a3b96f4ade93be5eb7b53d0d89fdc18bcb, search is degraded without it. Never call uber-db `status` (slow). A slow or timed-out search means retry, not "KB not indexed"). Do not rely on grep. If a hit is the same underlying pattern (not merely the same domain):
 - Still decide `file`, with the full payload, and add `"also_seen_in_candidate": "<existing BP-/RCP- id>"` to the payload. The script then records the entry's project on that existing entry with `append_also_seen_in.py` and writes nothing new.
 - If the hit already lists this project in `also_seen_in`, or covers it completely and the entry adds nothing, `skip` with the id.
 - Same domain but a different pattern: file it as new.
