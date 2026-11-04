@@ -54,8 +54,8 @@ capture:
   routing: on
   inbox_dir: C:\Fran\_Inboxes
   archivist_propose_only: false  # the apply script only records proposals until this is false
-  archivist_repos: ["C:\\Fran\\claude-nexus", "C:\\Fran\\IntoTheEndlessSea", "C:\\Fran\\lands-of-old", "C:\\Voodoo\\Paper2", "C:\\Huey\\Everything is Crab"]  # repo roots the apply script may write to (the Unity KB repo is always allowed)
-  archivist_write_only_repos: ["C:\\Fran\\IntoTheEndlessSea", "C:\\Fran\\lands-of-old", "C:\\Voodoo\\Paper2", "C:\\Huey\\Everything is Crab"]  # written, never committed; no branch or dirty-file gate
+  archivist_repos: ["C:\\Fran\\claude-nexus", "C:\\Fran\\IntoTheEndlessSea", "C:\\Fran\\lands-of-old", "C:\\Voodoo\\Paper2", "C:\\Huey\\Everything is Crab", "C:\\Fran\\LLM_Workflow_Optimization", "C:\\Voodoo\\Paper2-clean-diagnostics", "C:\\Fran\\Automatic Encyclopedias", "C:\\Fran\\uber-db", "C:\\Voodoo\\Paper-Worktree-2", "C:\\Fran\\_Unity\\unity-workflow-optimization"]  # repo roots the apply script may write to (the Unity KB repo is always allowed)
+  archivist_write_only_repos: ["C:\\Fran\\IntoTheEndlessSea", "C:\\Fran\\lands-of-old", "C:\\Voodoo\\Paper2", "C:\\Huey\\Everything is Crab", "C:\\Fran\\LLM_Workflow_Optimization", "C:\\Voodoo\\Paper2-clean-diagnostics", "C:\\Fran\\Automatic Encyclopedias", "C:\\Fran\\uber-db", "C:\\Voodoo\\Paper-Worktree-2", "C:\\Fran\\_Unity\\unity-workflow-optimization"]  # written, never committed; no branch or dirty-file gate
 
 # Reranker — cross-encoder pass (bge-reranker-v2-m3, shared with uber-db) applied to
 # prompt-driven recall candidates before the relevance floor. Auto-spawned on
