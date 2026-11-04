@@ -98,3 +98,7 @@ Or run `/update-project-docs` after a change and let the doc-sync agent route it
 | `src/capture/claim-extract.ts` | `extractClaimsForMemory` — extract-then-verify claim decomposition of one memory |
 | `extraction_models.yaml` | Runtime config: embedding model, extraction model, recall budget, capture thresholds |
 | `package.json` | Project manifest, scripts, dependencies |
+
+## Project rules
+
+- Project rules live in [_documents/project-rules.md](_documents/project-rules.md); read it before changing how files are handled or formatted. <!-- inbox-pointer -->
