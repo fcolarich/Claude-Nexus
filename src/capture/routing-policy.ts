@@ -108,7 +108,7 @@ export const DECISION_ORDER: string[] = [
 	'An unfixed bug, a planned feature, a structural decision or a design decision not already recorded: bug, feature, architecture or design. A problem in the user\'s own tool, skill or plugin is a bug or feature for that tool\'s repo.',
 	'A rule for working in this project (file handling, formatting, workflow, where information lives): project-rule.',
 	'Otherwise keep it as a memory only if it will bite again and stays true after the work is done: gotcha, preference, dead-end or tool-quirk. Behavior of third-party tools or platforms is a tool-quirk. The troubleshooting trail of one specific error, or a fact true only of one feature\'s current implementation, is too specific: DROP.',
-	'Unsure it is worth keeping: DROP. Unsure between route kinds: pick the most specific one.',
+	'Unsure it is worth keeping: KEEP it as a memory (or route it when it fits a route kind); being unsure is never a reason to drop. Unsure between route kinds: pick the most specific one.',
 ];
 
 function kindLines(): string {

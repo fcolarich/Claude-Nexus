@@ -449,7 +449,7 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		const problem = payloadProblem(kind, d.payload);
 		if (problem) { park(abs, '_needs-human', rel, problem, false); report.needsHuman.push(rel); return; }
 		const repo = kind === 'unity-knowledge' ? opts.kbRepo : d.target_repo ?? parsed.repo_path;
-		if (!repo || unassigned && kind !== 'unity-knowledge') { park(abs, '_needs-human', rel, 'no resolvable repo', false); report.needsHuman.push(rel); return; }
+		if (!repo || unassigned && kind !== 'unity-knowledge' && !d.target_repo) { park(abs, '_needs-human', rel, 'no resolvable repo', false); report.needsHuman.push(rel); return; }
 		if (!insideAllowed(repo, [...opts.allowedRepos, ...(opts.kbRepo ? [opts.kbRepo] : [])])) { park(abs, '_needs-human', rel, `repo not allowed: ${repo} (add it to capture.archivist_repos)`, false); report.needsHuman.push(rel); return; }
 		const unavailable = opts.writers.unavailable(kind);
 		if (unavailable) { park(abs, '_needs-human', rel, `writer unavailable: ${unavailable}`, false); report.needsHuman.push(rel); return; }

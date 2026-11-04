@@ -78,6 +78,7 @@ Only with concrete evidence. Never mark a bug `wontfix` yourself.
 - The repo for an entry is the `repo_path` in its own frontmatter. When the defect or decision belongs to another allowed repo (a bug in a script of the Unity KB repo, say), add `"target_repo": "<abs path>"` to the decision and it is filed there; repos outside the allowed list are sent to `_needs-human` by the script.
 - Repo aliases: entries under `lands-of-old-new` use `"target_repo": "C:\\Fran\\lands-of-old"`; entries under `RumbleEditorTools` or `RumbleShaders` use `"target_repo": "C:\\Fran\\_Unity\\unity-workflow-optimization"`; entries under `Paper-Worktree-2` use `"target_repo": "C:\\Voodoo\\Paper2"`.
 - Never put `as_kind` on an entry that has a repo (anything but `_unassigned`): a unity-knowledge entry under a repo folder is filed as is.
+- A unity-knowledge entry that has no external citation is not rejected for that: file it as a recipe when it carries enough information (problem, approach, code or steps) to work as one.
 - Asset-specific Unity findings (a commercial asset's quirks, e.g. Pixel Crushers) are wanted in the KB: name the asset, do not generalize it away. Still no project-specific types.
 - A count or status of memories or rows ("3,110 memories have no claims") is a snapshot, not a finding: `reject` it.
 - Skip entries with a proposal under `_proposed/` unless the entry text changed (the list already hides them).
