@@ -212,6 +212,27 @@ describe('recallByQuery', () => {
     db.close();
   });
 
+  it('drops candidates whose final score is below min_score', async () => {
+    const db = freshDb();
+    add(db, { title: 'Strong', body: 'tabs strong match note' });
+    add(db, { title: 'Weak', body: 'tabs weak match note' });
+    const rerankFn = async (_q: string, docs: string[]) =>
+      docs.map((d, index) => ({ index, score: d.includes('weak') ? 0.05 : 0.9 }));
+    const r = await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn });
+    expect(r.items.map(i => i.memory.title)).toEqual(['Strong']);
+    db.close();
+  });
+
+  it('injects nothing when every candidate is below min_score', async () => {
+    const db = freshDb();
+    add(db, { title: 'Weak', body: 'tabs weak match note' });
+    const rerankFn = async (_q: string, docs: string[]) => docs.map((_, index) => ({ index, score: 0.05 }));
+    const r = await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn });
+    expect(r.items).toHaveLength(0);
+    expect(r.markdown).toBe('');
+    db.close();
+  });
+
   it('returns empty for a query that matches nothing', async () => {
     const db = freshDb();
     add(db, { title: 'Tabs rule', body: 'always use tabs for indentation' });
@@ -586,12 +607,23 @@ describe('recallByQuery reranks the whole pool', () => {
 });
 
 describe('recallByQuery decay handling', () => {
-  it('still injects a relevant memory whose confidence has decayed below min_confidence', async () => {
+  // Decay is a weight, not a hard floor: a stale-but-strong match still gets in.
+  it('still injects a relevant memory that has decayed below min_confidence', async () => {
+    const db = freshDb();
+    const { id } = add(db, { title: 'Gadget wiring', body: 'gadget wiring uses the blue bus', decay_class: 'implementation' });
+    db.prepare(`UPDATE memories SET last_verified_at = datetime('now', '-20 days') WHERE id = ?`).run(id);
+    const r = await recallByQuery(db, { project: 'projA', query: 'gadget', rerankFn: async () => [{ index: 0, score: 0.9 }] });
+    expect(r.items.map(i => i.memory.title)).toEqual(['Gadget wiring']);
+    db.close();
+  });
+
+  // recall_events 2026-11-03..: memories under 0.25 effective confidence were judged helpful 7% of the time.
+  it('drops a memory decayed so far that its final score falls under min_score', async () => {
     const db = freshDb();
     const { id } = add(db, { title: 'Gadget wiring', body: 'gadget wiring uses the blue bus', decay_class: 'implementation' });
     db.prepare(`UPDATE memories SET last_verified_at = datetime('now', '-200 days') WHERE id = ?`).run(id);
     const r = await recallByQuery(db, { project: 'projA', query: 'gadget', rerankFn: async () => [{ index: 0, score: 0.9 }] });
-    expect(r.items.map(i => i.memory.title)).toEqual(['Gadget wiring']);
+    expect(r.items).toHaveLength(0);
     db.close();
   });
 });

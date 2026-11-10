@@ -402,7 +402,13 @@ export async function recallByQuery(
   const finalCandidates = (reranked ?? bounded.map(c => ({ m: c.m, score: c.rrfScore })))
     .map(({ m, score }) => ({ m, score: score * effectiveConfidence(m) * helpMultiplier(rates.get(m.id)) }))
     .sort((a, b) => b.score - a.score);
-  const top = finalCandidates.slice(0, Math.min(limit, cfg.prompt_limit));
+  // The reranker floor is on the raw score; this one is on the quality-weighted
+  // score, which is what the help-rate ledger measures. Skipped without a
+  // reranker: RRF scores sit on a different scale (~0.03).
+  const top = finalCandidates
+    .filter(c => !reranked || c.score >= cfg.min_score)
+    .slice(0, Math.min(limit, cfg.prompt_limit));
+  if (top.length === 0) return empty;
 
   const items: RecalledItem[] = top.map(({ m, score }) => ({ memory: m, score, mode: 'full' as const }));
   const HEADER = '# Recalled Memory\n';

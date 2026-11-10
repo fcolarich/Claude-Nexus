@@ -36,6 +36,7 @@ recall:
   min_confidence: 0.35          # effective (decayed) confidence below this is not bulk-injected
   min_words: 6                  # user prompts shorter than this skip prompt-driven recall
   min_similarity: 0.6          # cosine floor (0-1) a memory must clear to be prompt-injected
+  min_score: 0.1                # floor on the final injected score (rerank x confidence x help rate). recall_events since 2026-11-03: score <0.1 = 45% of injections, 9% judged helped; >=0.1 = 43%
   prompt_limit: 3               # max memories auto-injected per prompt (helped-rate by rank: 40/34/14/12/12%)
 
 # Capture — Reflector write thresholds + markdown export target.

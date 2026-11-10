@@ -50,6 +50,7 @@ export interface NexusConfig {
     min_words: number;        // prompts shorter than this skip prompt-driven recall
     min_similarity: number;   // cosine floor (0-1) a memory must clear to be injected
     prompt_limit: number;
+    min_score: number;        // floor on the final prompt-recall score (rerank x confidence x help rate)
   };
   capture: {
     auto_approve_confidence: number;
@@ -132,6 +133,7 @@ const DEFAULTS: NexusConfig = {
     min_words: 4,
     min_similarity: 0.55,
     prompt_limit: 3,
+    min_score: 0.1,
   },
   capture: {
     auto_approve_confidence: 0.85,
