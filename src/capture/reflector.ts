@@ -27,7 +27,6 @@ import { buildDestinationDigest } from './destination-digest.js';
 import { writeInboxEntry, type WriteOpts } from './inbox.js';
 import { resolveGitProjectRoot } from '../core/project-root.js';
 import { basename } from 'path';
-import { compactWindowLines, compactFileInPlace, compactToParallelFile } from './vcc-bridge.js';
 
 export interface ReflectOptions {
   session_id: string;
@@ -68,19 +67,8 @@ export interface ReflectDeps {
   /** Inbox location overrides (tests). */
   inbox?: WriteOpts;
   embed?: (text: string) => Promise<Float32Array | null>;
-  vcc?: {
-    compactWindowLines: typeof compactWindowLines;
-    compactFileInPlace: typeof compactFileInPlace;
-    compactToParallelFile?: typeof compactToParallelFile;
-  };
   merge?: (system: string, user: string) => Promise<string>;
 }
-
-/** Threshold (bytes) above which reflect() triggers an end-of-run parallel-file
- * compaction of the whole transcript, independent of the pre-extraction window
- * compaction above. */
-export const VCC_PARALLEL_COMPACT_BYTES = 200_000;
-const VCC_PARALLEL_COMPACT_TIMEOUT_MS = 15_000;
 
 export interface ReflectResult {
   session_id: string;
@@ -111,7 +99,6 @@ export async function reflect(
 ): Promise<ReflectResult> {
   const extract = deps.extract ?? extractMemories;
   const embed = deps.embed ?? generateEmbedding;
-  const vcc = deps.vcc ?? { compactWindowLines, compactFileInPlace, compactToParallelFile };
   const cfg = getNexusConfig().capture;
 
   // Origin gate. Runs before the session row is created and before the
@@ -330,41 +317,6 @@ export async function reflect(
 
   advanceCursor(window.totalLines);
   releaseLock();
-
-  // Post-extraction inline shrink — DISABLED 2026-07-24. compactFileInPlace()
-  // was overwriting live raw JSONL transcripts in place with vcc_compact's
-  // rendered summary, and a review found real information loss in that
-  // rendering (opaque Bash/PowerShell citations, small-but-critical tool
-  // results dropped when not restated in prose). Destroying the only copy of
-  // a raw transcript with a known-lossy, irreversible in-place rewrite is not
-  // acceptable until vcc_compact's rendering quality is fixed. Do not
-  // re-enable by just uncommenting — re-verify the fix first.
-  // const shrink = vcc.compactFileInPlace(opts.transcript_path, { timeoutMs: 15_000 });
-  // if (shrink.ok) {
-  //   db.prepare(`UPDATE sessions SET vcc_shrunk_at = ? WHERE session_id = ?`)
-  //     .run(new Date().toISOString(), opts.session_id);
-  // } else {
-  //   console.error('[claude-nexus] vcc post-extraction shrink failed, vcc_shrunk_at left unset:', shrink.error);
-  // }
-
-  // End-of-reflect() parallel-compact trigger. Fail-open: never throws, never
-  // changes reflect()'s return value. On failure, leaves vcc_shrunk_path at
-  // whatever value it already had (a failed re-compaction must not erase a
-  // previously valid shrunk-copy pointer from an earlier successful run).
-  try {
-    const rawBytes = Buffer.byteLength(window.rawLines.join('\n'), 'utf-8');
-    if (window.rawLines.length > 0 && opts.transcript_path && rawBytes > VCC_PARALLEL_COMPACT_BYTES) {
-      const parallel = vcc.compactToParallelFile?.(opts.transcript_path, { timeoutMs: VCC_PARALLEL_COMPACT_TIMEOUT_MS });
-      if (parallel?.ok && parallel.path) {
-        db.prepare(`UPDATE sessions SET vcc_shrunk_path = ? WHERE session_id = ?`)
-          .run(parallel.path, opts.session_id);
-      } else if (parallel && !parallel.ok) {
-        console.error('[claude-nexus] vcc parallel-file compaction failed, vcc_shrunk_path left untouched:', parallel.error);
-      }
-    }
-  } catch (err) {
-    console.error('[claude-nexus] vcc parallel-file compaction trigger threw, vcc_shrunk_path left untouched:', err);
-  }
 
   return {
     session_id: opts.session_id,

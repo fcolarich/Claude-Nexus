@@ -666,8 +666,8 @@ server.tool(
 // ── nexus_backfill ───────────────────────────────────────────────────
 //
 // Always inline — NOT daemon-routed. backfillSessions() calls reflect() in a
-// loop, which drives reflector.ts's blocking spawnSync-based VCC compaction
-// (10-25s per call). Routing this through the daemon would pin its single
+// loop, which does blocking Haiku extraction per session. Routing this through
+// the daemon would pin its single
 // event loop for the same reason nexus_reindex and capture/runner.js stay
 // out of the daemon (see design review — this bug was independently
 // reintroduced and reverted three times before landing here).

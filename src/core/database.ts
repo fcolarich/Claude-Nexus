@@ -679,9 +679,9 @@ function migrateDistillCursor(db: Database.Database): void {
 }
 
 // ── Migration 12: vcc_shrunk_path ────────────────────────────────────
-// Filesystem path to a parallel-compacted copy of the session JSONL, written
-// alongside the original rather than in place (see vcc-bridge.ts
-// compactToParallelFile). NULL = no parallel-compacted copy exists yet.
+// Filesystem path to a parallel-compacted copy of the session JSONL. Nothing
+// writes it any more (auto-compaction removed); search_session still reads
+// the 376 copies already on disk. NULL = no copy.
 
 function migrateVccShrunkPath(db: Database.Database): void {
   try { db.exec(`ALTER TABLE sessions ADD COLUMN vcc_shrunk_path TEXT`); } catch {}

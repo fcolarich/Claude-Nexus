@@ -89,4 +89,4 @@ Maintained via the `update-file-map` skill.
 | `src/indexer/` | Knowledge file scanner and parser — indexes agents, skills, plans, notes from ~/.claude/ |
 | `hooks/` | Claude Code hook scripts and hooks.json manifest |
 | `dist/` | Compiled JS output from tsc — what hooks and MCP server actually run |
-| `scripts/` | Standalone ops/dev scripts (startup registration, VCC backfill, distill review) run directly via node/python, outside the CLI/MCP surface |
+| `scripts/` | Standalone ops/dev scripts (startup registration, distill review, eval runners) run directly via node/python, outside the CLI/MCP surface |
