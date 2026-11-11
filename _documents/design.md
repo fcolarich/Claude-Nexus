@@ -19,3 +19,4 @@
 | [DDR-012](decisions/ddr-20261019234456-cd-daemon-runs-consolidate-on-a-daily-schedule.md) | Daemon runs consolidate on a daily schedule | 2026-10-19 | accepted |
 | [DDR-013](decisions/ddr-20261103095138-b0-finding-taxonomy-six-route-kinds-four-memory-kinds.md) | Finding taxonomy: six route kinds, four memory kinds, one decision order | 2026-11-03 | accepted |
 | [DDR-014](decisions/ddr-20261104001447-8a-memory-claim-settlement-claimed-retry-or-removed-n.md) | Memory claim settlement: claimed, retry or removed, never marked with none | 2026-11-04 | accepted |
+| [DDR-015](decisions/ddr-20261111034746-90-auto-injected-recall-is-floored-on-the-final-score.md) | Auto-injected recall is floored on the final score (recall.min_score 0.1) | 2026-11-11 | accepted |
