@@ -24,7 +24,7 @@ The inbox can hold hundreds of entries, so work in batches of 50 and repeat unti
 Check, with Read, Grep, Glob and uber-db `search` (read-only):
 
 - Is it still true? Look at the code or the document it talks about. A bug already fixed, a feature already built, a rule the code no longer follows: `reject` with the evidence.
-- Is it already at the destination? Search the destination before filing: `_documents/bugs.md`, `features.md`, `architecture.md`, `design.md`, `CLAUDE.md`, `_documents/project-rules.md` in `repo_path`, or the Unity KB (uber-db `search` with `content_type: "doc"`). Already recorded: `skip` with the id or file that holds it.
+- Is it already at the destination? Search the destination before filing: `_documents/bugs.md`, `features.md`, `CLAUDE.md`, `_documents/project-rules.md` in `repo_path`, or the Unity KB (uber-db `search` with `content_type: "doc"`). For an architecture or design entry, Grep `^title:` in `_documents/decisions/adr-*.md` (or `ddr-*.md`), not the generated index, and read the closest match. Already recorded: `skip` with the id or file that holds it. A match that the entry contradicts or refines is not a skip: file it with `supersedes` set to that record's id.
 - Is it worth keeping at all? Narration, a one-off, something derivable from the code, general knowledge unrelated to this user's work: `reject`.
 - Unsure, or the entry is ambiguous or missing what the destination needs (an ADR with no stated reason, say). Alternatives are desirable but never required for an architecture or design entry: file it without them: `needs-human` with the question a person has to answer.
 
@@ -48,12 +48,15 @@ The payload is the complete, final text. Nothing is asked of anyone afterwards. 
 
 | kind | payload |
 |---|---|
-| bug | `{ "title", "summary", "tags"?: [] }`. Summary: what goes wrong, how to trigger it, where it was seen, what is known about the cause. |
-| feature | `{ "title", "summary", "tags"?: [] }`. If the entry does not say how to build it, the summary starts with "Needs research:". |
-| architecture | `{ "title", "decision", "alternatives", "reason", "tags"?: [] }`. `title`, `decision` and `reason` are required; `alternatives` is optional (written as "Not recorded." when absent). |
-| design | same fields as architecture. |
+| bug | `{ "title", "summary", "tags"?: [], "links"?: ["<id or commit>"] }`. Summary: what goes wrong, how to trigger it, where it was seen, what is known about the cause. `links` are ids of related records (an ADR that caused it, say). |
+| feature | `{ "title", "summary", "tags"?: [], "links"?: [] }`. If the entry does not say how to build it, the summary starts with "Needs research:". |
+| architecture | `{ "title", "decision", "alternatives", "reason", "tags"?: [], "supersedes"?: "ADR-...", "follow_on"?: { "title", "summary" } }`. `title`, `decision` and `reason` are required; `alternatives` is optional (written as "Not recorded." when absent). Titles are one line and never start with `[`. |
+| design | same fields as architecture, but `supersedes` is a `DDR-...` id. |
+
+`supersedes`: set it when the entry replaces or corrects an existing ADR/DDR (see the duplicate check below); the id must exist in the repo or the entry goes to `_needs-human`. Records are append-only, so never `skip` an entry that changes a recorded decision: supersede it.
+`follow_on`: add it when an architecture/design entry decides something that is still unbuilt. The script files that feature right after the record, linked to the new ADR/DDR id. Its summary starts with "Needs research:" unless the entry itself gives a worked implementation approach; never invent one. Leave `follow_on` out when the entry records something already built. `bug`/`feature` payloads take no `follow_on`.
 | project-rule | `{ "rule": "<one line, under 300 characters>", "critical"?: true }`. `critical` only for a rule that, if broken, loses data or breaks the build; it then goes straight into CLAUDE.md. Default is the project-rules file. |
-| unity-knowledge | Recipe when the entry has worked code or an approach: `{ "type": "recipe", "problem", "domain", "unity_version", "approach", "code", "adapting", "tags"?: [] }`. Otherwise an observed best practice: `{ "type": "bp", "title", "domain", "practice", "why", "unity_version", "tags": [] }`. `domain` is one of the canonical KB domains (ui-ux, ugui, dots-ecs, monobehaviours, memory, performance, gpu, vfx, shaders, mobile, pc, physics, animation, serialization, editor, assetbundles, async, combat, gameplay-systems, pooling, ai-behavior, camera, events, audio). Generalize: no project names, no project-specific types. If it only holds for one project, `reject` or `needs-human`. |
+| unity-knowledge | Recipe when the entry has worked code or an approach: `{ "type": "recipe", "problem", "domain", "unity_version", "approach", "code", "adapting", "tags"?: [], "source"?: "<docs URL>" }`. Otherwise an observed best practice: `{ "type": "bp", "title", "domain", "practice", "why", "unity_version", "tags": [], "source"?: "<docs URL>" }`. A `source` is only ever an http(s) URL the entry cites; without one the script records "observed in <project>". `domain` is one of the canonical KB domains (ui-ux, ugui, dots-ecs, monobehaviours, memory, performance, gpu, vfx, shaders, mobile, pc, physics, animation, serialization, editor, assetbundles, async, combat, gameplay-systems, pooling, ai-behavior, camera, events, audio). Generalize: no project names, no project-specific types. If it only holds for one project, `reject` or `needs-human`. |
 
 ## Revalidating open bugs
 

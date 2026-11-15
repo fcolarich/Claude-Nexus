@@ -69,8 +69,9 @@ const RETENTION_DAYS = 30;
 export const EXPECTED_PATHS: Record<string, string[]> = {
 	bug: ['_documents/bugs', '_documents/bugs.md', '_documents/records.db'],
 	feature: ['_documents/features', '_documents/features.md', '_documents/records.db'],
-	architecture: ['_documents/decisions', '_documents/architecture.md', '_documents/design.md', '_documents/records.db'],
-	design: ['_documents/decisions', '_documents/architecture.md', '_documents/design.md', '_documents/records.db'],
+	// features paths: an ADR/DDR payload may carry a follow_on feature.
+	architecture: ['_documents/decisions', '_documents/architecture.md', '_documents/design.md', '_documents/features', '_documents/features.md', '_documents/records.db'],
+	design: ['_documents/decisions', '_documents/architecture.md', '_documents/design.md', '_documents/features', '_documents/features.md', '_documents/records.db'],
 	'project-rule': ['_documents/project-rules.md', 'CLAUDE.md'],
 	'unity-knowledge': ['Knowledge', 'Recipes', 'Sources', 'knowledge.db'],
 };
@@ -100,6 +101,22 @@ export function payloadProblem(kind: string, payload: Record<string, unknown> | 
 	if (missing.length) return `payload missing: ${missing.join(', ')}`;
 	if (kind === 'unity-knowledge' && payload.also_seen_in_candidate !== undefined && !/^(BP|RCP|SNP)-\S+$/.test(String(payload.also_seen_in_candidate))) return 'also_seen_in_candidate must be an existing BP-/RCP-/SNP- id';
 	if (kind === 'project-rule' && (String(payload.rule).includes('\n') || String(payload.rule).length > 300)) return 'project-rule text must be one line under 300 characters';
+	// The record scripts write `title: <value>` unquoted and parse it back line by line: a newline or a leading '[' corrupts the record.
+	const badTitle = (t: unknown) => typeof t === 'string' && (t.includes('\n') || t.trim().startsWith('['));
+	if (badTitle(payload.title)) return 'title must be one line and must not start with "["';
+	if (payload.links !== undefined && !(kind === 'bug' || kind === 'feature')) return 'links is only for bug and feature payloads';
+	if (payload.links !== undefined && !(Array.isArray(payload.links) && payload.links.every(str))) return 'links must be an array of non-empty strings';
+	if (payload.supersedes !== undefined && payload.supersedes !== null) {
+		const prefix = kind === 'architecture' ? 'ADR' : kind === 'design' ? 'DDR' : null;
+		if (!prefix) return 'supersedes is only for architecture and design payloads';
+		if (!new RegExp(`^${prefix}-[0-9A-Za-z-]+$`).test(String(payload.supersedes))) return `supersedes must be an existing ${prefix}- id`;
+	}
+	if (payload.follow_on !== undefined) {
+		if (kind !== 'architecture' && kind !== 'design') return 'follow_on is only for architecture and design payloads';
+		const f = payload.follow_on as Record<string, unknown> | null;
+		if (!f || typeof f !== 'object' || !str(f.title) || !str(f.summary)) return 'follow_on needs title and summary';
+		if (badTitle(f.title)) return 'follow_on title must be one line and must not start with "["';
+	}
 	return null;
 }
 
@@ -149,7 +166,7 @@ function defaultBranch(repo: string): string | null {
 }
 
 /** A reason string when the repo must not be written to right now, else null. */
-export function gateProblem(repo: string, expected: string[], touchedThisRun: ReadonlySet<string> = new Set()): string | null {
+export function gateProblem(repo: string, expected: string[], touchedThisRun: ReadonlySet<string> = new Set(), skipDirty = false): string | null {
 	if (!existsSync(repo)) return 'repo path does not exist';
 	if (!git(repo, ['rev-parse', '--git-dir']).ok) return 'not a git repository';
 	const branch = git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']);
@@ -159,6 +176,7 @@ export function gateProblem(repo: string, expected: string[], touchedThisRun: Re
 		const p = git(repo, ['rev-parse', '--git-path', marker]).out.trim();
 		if (p && existsSync(isAbsolute(p) ? p : join(repo, p))) return `a ${marker.replace(/_HEAD$/, '').toLowerCase()} is in progress`;
 	}
+	if (skipDirty) return null;
 	const dirty = [...porcelain(repo)].filter((p) => under(p, expected) && !touchedThisRun.has(p));
 	if (dirty.length) return dirty.includes('_documents/records.db') ? 'records.db has uncommitted changes' : `target files have uncommitted changes: ${dirty.slice(0, 3).join(', ')}`;
 	return null;
@@ -179,6 +197,20 @@ function commitChanges(repo: string, before: Set<string>, expected: string[], me
 	return inScope;
 }
 
+/**
+ * Commit what other writers (extract-knowledge, harvest) left uncommitted under the expected paths,
+ * so it stops blocking the dirty-file gate. Pathspec is the roots, not the files: a KB can hold
+ * thousands of pending files and a file list overflows the Windows command line.
+ */
+function commitPending(repo: string, expected: string[], touched: ReadonlySet<string>, log: string[]): void {
+	const dirty = [...porcelain(repo)].filter((p) => under(p, expected) && !touched.has(p));
+	if (!dirty.length) return;
+	const roots = expected.filter((e) => existsSync(join(repo, e)));
+	if (!git(repo, ['add', '-A', '--', ...roots]).ok) throw new Error(`git add failed for ${roots.join(', ')}`);
+	if (!git(repo, ['commit', '-q', '-m', `nexus-archivist: commit ${dirty.length} pending file(s) under ${roots.join(', ')} left by other writers`, '--', ...roots]).ok) throw new Error('git commit failed');
+	log.push(`committed ${dirty.length} pending file(s) already uncommitted under ${roots.join(', ')} in ${repo}`);
+}
+
 // ───────────────────────────── filesystem helpers ─────────────────────────────
 
 function move(from: string, to: string): void {
@@ -197,6 +229,13 @@ function* walk(dir: string): Generator<string> {
 
 function containsText(dir: string, needle: string, exts: string[]): boolean {
 	for (const f of walk(dir)) if (exts.some((e) => f.endsWith(e)) && readFileSync(f, 'utf8').includes(needle)) return true;
+	return false;
+}
+
+/** True when `_documents/decisions` holds a record with this id. Line-anchored: the scripts write CRLF on Windows. */
+function decisionExists(repo: string, id: string): boolean {
+	const re = new RegExp(`^id: ${id.replace(/[^0-9A-Za-z-]/g, '')}\\s*$`, 'm');
+	for (const f of walk(join(repo, '_documents', 'decisions'))) if (f.endsWith('.md') && re.test(readFileSync(f, 'utf8'))) return true;
 	return false;
 }
 
@@ -278,7 +317,9 @@ export function defaultWriters(env: NodeJS.ProcessEnv = process.env): Writers {
 					if (/Failed: [1-9]/.test(out)) throw new Error(`append_also_seen_in.py failed: ${out.slice(-300)}`);
 					return out.split('\n').find((l) => l.trim().startsWith('+') || l.trim().startsWith('=')) ?? 'also_seen_in recorded';
 				}
-				const item = { ...payload, source: origin ? `observed in ${origin}` : 'observed in a session with no project', inbox_hash: hash, also_seen_in: origin ? [origin] : [], tags: payload.tags ?? [] };
+				// A cited URL is kept: add_bps/add_recipes accept it and tag source/<slug> from it; "observed in" is the fallback.
+					const cited = typeof payload.source === 'string' && /^https?:\/\/\S+$/.test(payload.source.trim()) ? payload.source.trim() : null;
+					const item = { ...payload, source: cited ?? (origin ? `observed in ${origin}` : 'observed in a session with no project'), inbox_hash: hash, also_seen_in: origin ? [origin] : [], tags: payload.tags ?? [] };
 				writeFileSync(tmp, JSON.stringify([item]));
 				try {
 					const w = payload.type === 'recipe' ? 'add_recipes.py' : 'add_bps.py';
@@ -295,10 +336,22 @@ export function defaultWriters(env: NodeJS.ProcessEnv = process.env): Writers {
 			const body = kind === 'bug' || kind === 'feature'
 				? { title: payload.title, summary: `${payload.summary}${provenance}`, tags, links: payload.links ?? [] }
 				: { title: payload.title, decision: payload.decision, alternatives: str(payload.alternatives) ? payload.alternatives : 'Not recorded.', reason: `${payload.reason}${provenance}`, tags, supersedes: payload.supersedes };
+			const isDecision = kind === 'architecture' || kind === 'design';
+			// A superseded record must exist: add_adr/add_ddr would otherwise write a dangling link.
+			if (isDecision && payload.supersedes && !decisionExists(repo, String(payload.supersedes))) throw new Error(`supersedes ${payload.supersedes}: no such record in ${repo}`);
 			const out = run(python, [script(writer), '--project-root', repo, '--payload', JSON.stringify(body)]);
 			const rebuild = kind === 'bug' ? 'rebuild_bugs_index.py' : kind === 'feature' ? 'rebuild_features_index.py' : 'rebuild_index.py';
 			run(python, [script(rebuild), '--project-root', repo]);
-			return out.split('\n').pop() ?? writer;
+			const ref = out.split('\n').pop() ?? writer;
+			const followOn = payload.follow_on as { title: string; summary: string } | undefined;
+			if (!isDecision || !followOn) return ref;
+			// The decision describes unbuilt work: file the feature linked to the new record, like the add-adr skill's follow-on step.
+			const newId = /Added: (\S+)/.exec(out)?.[1];
+			if (!newId) throw new Error(`${writer} printed no record id; follow_on feature not filed (the decision itself is written)`);
+			const feature = { title: followOn.title, summary: `${followOn.summary}${provenance}`, tags, links: [newId] };
+			const fout = run(python, [script('add_feature.py'), '--project-root', repo, '--payload', JSON.stringify(feature)]);
+			run(python, [script('rebuild_features_index.py'), '--project-root', repo]);
+			return `${ref}; follow-on ${fout.split('\n').pop() ?? 'feature'}`;
 		},
 		async updateBug(repo, id, status) {
 			const out = run(python, [script('update_bug.py'), '--project-root', repo, '--id', id, '--status', status]);
@@ -362,6 +415,7 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		if (!b) { b = { before: porcelain(repo), expected: new Set(), what: [] }; batches.set(repo, b); }
 		return b;
 	};
+	const adopted = new Set<string>();
 	const touchedIn = (repo: string) => {
 		const b = batches.get(repo);
 		return b ? new Set([...porcelain(repo)].filter((p) => !b.before.has(p))) : new Set<string>();
@@ -456,7 +510,14 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 
 		const expected = EXPECTED_PATHS[kind];
 		const writeOnly = isWriteOnly(repo);
-		const blocked = kind === 'unity-knowledge' && orchestratorBusy(repo) ? 'the KB orchestrator is running' : writeOnly ? (existsSync(repo) ? null : 'repo path does not exist') : gateProblem(repo, expected, touchedIn(repo));
+		const kb = kind === 'unity-knowledge';
+		// The KB is shared with extract-knowledge and harvest, which leave entries uncommitted for days.
+		// Refusing to file until a human commits them stalled every KB entry, so the archivist commits them first.
+		let blocked = kb && orchestratorBusy(repo) ? 'the KB orchestrator is running' : writeOnly ? (existsSync(repo) ? null : 'repo path does not exist') : gateProblem(repo, expected, touchedIn(repo), kb);
+		if (!blocked && kb && !writeOnly && !adopted.has(repo)) {
+			adopted.add(repo);
+			try { commitPending(repo, expected, touchedIn(repo), report.log); } catch (err) { blocked = `could not commit the pending KB changes: ${(err as Error).message}`; }
+		}
 		if (blocked) { say(`deferred ${rel}: ${blocked}`); report.deferred.push(rel); return; }
 
 		const filing = lane('_filing', rel, false);

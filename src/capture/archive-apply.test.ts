@@ -232,6 +232,43 @@ describe('applyDecisions: modes and lanes', () => {
 		expect(calls).toEqual([]);
 	});
 
+	it('commits changes other writers left in the Unity KB, then files and commits its own entry', async () => {
+		const kb = makeRepo();
+		mkdirSync(join(kb, 'Knowledge', 'editor'), { recursive: true });
+		writeFileSync(join(kb, 'Knowledge', 'editor', 'INDEX.md'), 'old\n');
+		git(kb, 'add', '.');
+		git(kb, 'commit', '-q', '-m', 'index');
+		writeFileSync(join(kb, 'Knowledge', 'editor', 'INDEX.md'), 'changed by extract-knowledge\n');
+		writeFileSync(join(kb, 'Knowledge', 'editor', 'theirs.md'), 'x\n');
+		writeFileSync(join(kb, 'UnityDriver.md'), 'outside the KB paths\n');
+		const { rel } = entry({ kind: 'unity-knowledge', repo_path: repo, unity_version: '6000.0' });
+		const payload = { type: 'bp', title: 'T', domain: 'editor', practice: 'p', why: 'w', unity_version: '6000.0', tags: [] };
+		const report = await apply([{ entry: rel, verdict: 'file', payload }], {
+			kbRepo: kb, allowedRepos: [],
+			writers: writers((r) => writeFileSync(join(r, 'Knowledge', 'editor', 'mine.md'), 'y\n')),
+		});
+
+		expect(report.deferred).toEqual([]);
+		expect(report.filed).toEqual([rel]);
+		const log = commits(kb);
+		expect(log[0]).toBe('nexus-archivist: file unity-knowledge "T"');
+		expect(log[1]).toContain('pending file(s) under Knowledge');
+		expect(lastFiles(kb)).toEqual(['Knowledge/editor/mine.md']);
+		expect(git(kb, 'show', '--name-only', '--format=', 'HEAD~1').stdout).toContain('Knowledge/editor/theirs.md');
+		expect(git(kb, 'status', '--porcelain').stdout.trim()).toContain('UnityDriver.md');
+	});
+
+	it('still defers a Unity KB filing when the KB is on a feature branch', async () => {
+		const kb = makeRepo();
+		git(kb, 'checkout', '-q', '-b', 'wip');
+		mkdirSync(join(kb, 'Knowledge'), { recursive: true });
+		writeFileSync(join(kb, 'Knowledge', 'theirs.md'), 'x\n');
+		const { rel } = entry({ kind: 'unity-knowledge', repo_path: repo, unity_version: '6000.0' });
+		const report = await apply([{ entry: rel, verdict: 'file', payload: { type: 'bp', title: 'T', domain: 'editor', practice: 'p', why: 'w', unity_version: '6000.0', tags: [] } }], { kbRepo: kb, allowedRepos: [] });
+		expect(report.deferred).toEqual([rel]);
+		expect(commits(kb)).toEqual(['init']);
+	});
+
 	it('moves reject and skip verdicts to their lanes', async () => {
 		const a = entry({ title: 'A' });
 		const b = entry({ title: 'B' });
@@ -344,6 +381,23 @@ describe('decision parsing and payload checks', () => {
 		expect(r.decisions.map((d) => ('entry' in d ? d.entry : ''))).toEqual(['a.md', 'c.md']);
 		expect(r.errors).toHaveLength(3);
 		expect(r.errors[0]).toContain('b.md');
+	});
+
+	it('validates supersedes, links, follow_on and titles for the record scripts', () => {
+		const adr = { title: 't', decision: 'd', reason: 'r' };
+		expect(payloadProblem('architecture', { ...adr, supersedes: 'ADR-20261103095103-5c' })).toBeNull();
+		expect(payloadProblem('architecture', { ...adr, supersedes: 'DDR-1' })).toContain('ADR-');
+		expect(payloadProblem('design', { ...adr, supersedes: 'DDR-014' })).toBeNull();
+		expect(payloadProblem('bug', { title: 't', summary: 's', supersedes: 'ADR-1' })).toContain('only for architecture');
+		expect(payloadProblem('bug', { title: 't', summary: 's', links: ['ADR-1', 'abc123'] })).toBeNull();
+		expect(payloadProblem('bug', { title: 't', summary: 's', links: 'ADR-1' })).toContain('links');
+		expect(payloadProblem('architecture', { ...adr, links: [] })).toContain('only for bug and feature');
+		expect(payloadProblem('architecture', { ...adr, follow_on: { title: 'f', summary: 'Needs research: x' } })).toBeNull();
+		expect(payloadProblem('architecture', { ...adr, follow_on: { title: 'f' } })).toContain('follow_on needs');
+		expect(payloadProblem('bug', { title: 't', summary: 's', follow_on: { title: 'f', summary: 's' } })).toContain('only for architecture');
+		expect(payloadProblem('bug', { title: '[x] broken', summary: 's' })).toContain('title');
+		expect(payloadProblem('feature', { title: 'a\nb', summary: 's' })).toContain('title');
+		expect(payloadProblem('architecture', { ...adr, follow_on: { title: '[f]', summary: 's' } })).toContain('follow_on title');
 	});
 
 	it('names what is missing per kind', () => {
