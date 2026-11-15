@@ -3,7 +3,7 @@ import { openDatabase, initializeSchema } from './database.js';
 import { insertMemory, type MemoryInput } from './memories.js';
 import {
   recordRecallEvents, recordRecallVerdict, loadHelpRates, helpMultiplier,
-  repointRecallEvents, getRecallLedgerStats,
+  repointRecallEvents, getRecallLedgerStats, supersedeChain,
 } from './recall-events.js';
 
 function freshDb() {
@@ -31,6 +31,19 @@ describe('recall ledger', () => {
       { memory_id: 'a', rank: 0, score: 0.9, source: 'prompt', helped: null },
       { memory_id: 'b', rank: 1, score: 0.4, source: 'prompt', helped: null },
     ]);
+    db.close();
+  });
+
+  it('lands a verdict on the survivor when the injected memory was merged away before judging', () => {
+    const db = freshDb();
+    const old = insertMemory(db, { ...base, title: 'old', body: 'old body' }).id;
+    const survivor = insertMemory(db, { ...base, title: 'new', body: 'new body' }).id;
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: [old] });
+    db.prepare(`UPDATE memories SET superseded_by = ? WHERE id = ?`).run(survivor, old); // trigger repoints the ledger row
+
+    expect(recordRecallVerdict(db, 's1', old, true)).toBe(1);
+    expect(db.prepare(`SELECT memory_id, helped FROM recall_events`).get()).toEqual({ memory_id: survivor, helped: 1 });
+    expect(supersedeChain(db, old)).toEqual([old, survivor]);
     db.close();
   });
 

@@ -47,12 +47,28 @@ export function recordRecallVerdict(
   db: Database.Database, sessionId: string, memoryId: string, helped: boolean
 ): number {
   try {
+    // The session's recall-state file keeps the id that was injected, but a merge since then
+    // repointed the ledger rows to the survivor (recall_events_follow_supersede). Match every
+    // id on the chain, or the verdict lands on 0 rows while the state file says "evaluated".
+    const ids = supersedeChain(db, memoryId);
     const res = db.prepare(
       `UPDATE recall_events SET helped = ?, judged_at = datetime('now')
-       WHERE session_id = ? AND memory_id = ? AND helped IS NULL`
-    ).run(helped ? 1 : 0, sessionId, memoryId);
+       WHERE session_id = ? AND memory_id IN (${ids.map(() => '?').join(',')}) AND helped IS NULL`
+    ).run(helped ? 1 : 0, sessionId, ...ids);
     return res.changes;
   } catch { return 0; }
+}
+
+/** The id followed through superseded_by to its live survivor, inclusive, in order. */
+export function supersedeChain(db: Database.Database, id: string): string[] {
+  const next = db.prepare(`SELECT superseded_by FROM memories WHERE id = ?`);
+  const chain = [id];
+  for (let cur: string | null | undefined = id; chain.length < 30;) {
+    cur = (next.get(cur) as { superseded_by: string | null } | undefined)?.superseded_by;
+    if (!cur || chain.includes(cur)) break;
+    chain.push(cur);
+  }
+  return chain;
 }
 
 export interface HelpRate { uses: number; helps: number }

@@ -16,7 +16,8 @@ import { reflect } from './reflector.js';
 import { exportAll } from './export.js';
 import { readTranscriptWindow } from './transcript.js';
 import { getMemory, recordFeedback } from '../core/memories.js';
-import { recordRecallVerdict } from '../core/recall-events.js';
+import { recordRecallVerdict, supersedeChain } from '../core/recall-events.js';
+import { governByHelpRate, retireNeverHelped } from '../core/governance.js';
 import { judgeMemoryUsefulness } from './feedback-judge.js';
 import type { HaikuFn } from './feedback-judge.js';
 
@@ -77,12 +78,15 @@ export async function runFeedbackPass(
       : await judgeMemoryUsefulness(transcriptText, judgeMemories);
 
   const verdictById = new Map(verdicts.map((v) => [v.id, v.helped]));
+  let judgedAny = false;
   for (const entry of unevaluated) {
     const helped = verdictById.get(entry.id);
     if (helped !== undefined) {
-      recordFeedback(db, entry.id, helped);
+      // Counters belong on the live survivor, not on a merged-away predecessor.
+      recordFeedback(db, supersedeChain(db, entry.id).at(-1) as string, helped);
       recordRecallVerdict(db, sessionId, entry.id, helped);
       entry.evaluated = true;
+      judgedAny = true;
     } else if (!judgeMemories.some((m) => m.id === entry.id)) {
       // No memory row (deleted/pruned) — mark evaluated so it's never retried
       // against a dead id, matching the design's error-handling rule.
@@ -93,6 +97,10 @@ export async function runFeedbackPass(
   }
 
   writeStateFile(sessionId, stateDir, entries);
+  // New verdicts change help rates: demote/reinforce and floor never-helped memories now, not at the next consolidate.
+  if (judgedAny) {
+    try { governByHelpRate(db); retireNeverHelped(db); } catch { /* governance is best-effort here; consolidate runs it again */ }
+  }
 }
 
 /**
