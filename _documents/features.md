@@ -56,6 +56,7 @@
 | [FEAT-062](features/feature-20261104001448-b0-archive-tier-for-superseded-and-never-helped-memor.md) | Archive tier for superseded and never-helped memories | planned | — |
 | [FEAT-063](features/feature-20261104001449-c9-two-pass-capture-haiku-candidates-then-a-keepdisca.md) | Two-pass capture: Haiku candidates then a keep/discard judge with reason codes | planned | — |
 | [FEAT-064](features/feature-20261104102644-40-parallelize-consolidation-gate-calls-with-a-shared.md) | Parallelize consolidation gate calls with a shared-memory guard | planned | — |
+| [FEAT-065](features/feature-20261116035514-9d-inject-archived-adrddrbugfeature-records-at-prompt.md) | Inject archived ADR/DDR/bug/feature records at prompt time | planned | — |
 | ~~[FEAT-003](features/feature-003-non-git-repo-fallback-for-project-slug-resolution.md)~~ | ~~Non-git-repo fallback for project-slug resolution reintroduces subdirectory fragmentation~~ | ~~cancelled~~ | ADR-013 |
 | ~~[FEAT-023](features/feature-20260730150718-3e-window-only-extraction-prompt-variant-contingent-o.md)~~ | ~~Window-only extraction prompt variant (contingent on shared-addendum regression)~~ | ~~cancelled~~ | NOTE-20260730134513-3b |
 | ~~[FEAT-026](features/feature-20260805151847-4c-reorder-then-compress-place-highest-relevance-memo.md)~~ | ~~Reorder-then-compress: place highest-relevance memories at context boundaries~~ | ~~cancelled~~ | ../../LLM_Workflow_Optimization/_documents/proposals/retrieval-rag/PROP-20260803-210121-reorder-then-compress.md, FEAT-008 |
