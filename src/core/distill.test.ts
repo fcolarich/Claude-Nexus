@@ -57,6 +57,9 @@ describe('distillMemories', () => {
     expect(r.created).toBe(1);
     expect(r.merged).toBe(2);
     expect(liveCount(db)).toBe(2);  // the unrelated memory + the new merged one
+    const vers = db.prepare(`SELECT memory_id, reason, old_body, new_body FROM memory_versions`).all() as { memory_id: string; reason: string; old_body: string; new_body: string }[];
+    expect(vers).toHaveLength(2);  // one per superseded source
+    expect(vers.every((v) => v.reason === 'distill' && v.new_body !== v.old_body)).toBe(true);
     db.close();
   });
 
@@ -867,6 +870,8 @@ describe('distillMemories — sanitize bound (7)', () => {
 
     const r = await distillMemories(db, { project: 'proj-a' }, fakeEmbed, spySanitize, confirmedGuard);
     expect(r.sanitized).toBe(1);
+    const vers = db.prepare(`SELECT old_body, new_title, new_body, reason FROM memory_versions WHERE memory_id = ?`).all(inserted.id);
+    expect(vers).toEqual([{ old_body: longBody, new_title: 'Tight', new_body: 'short tightened body with nothing specific', reason: 'distill' }]);
 
     const row = db.prepare(`SELECT identifiers FROM memories WHERE id = ?`).get(inserted.id) as { identifiers: string };
     const ids = JSON.parse(row.identifiers) as string[];

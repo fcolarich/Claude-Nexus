@@ -9,6 +9,7 @@
 import Database from 'better-sqlite3';
 import { callModel, parseJsonLoose } from './llm.js';
 import { retireMemory } from './retire.js';
+import { recordSupersedeVersion } from './memory-versions.js';
 
 export const MIN_EVALUATIONS = 5;
 export const LOW_THRESHOLD = 0.3;
@@ -391,6 +392,7 @@ async function resolveContradiction(db: Database.Database, c: ContradictionCandi
 				AND (SELECT superseded_by FROM memories WHERE id = @winner) IS NULL`
 		).run({ winner, loser }).changes;
 		if (changed > 0) {
+			recordSupersedeVersion(db, loser, winner, 'governance', 'contradiction');
 			db.prepare(`INSERT OR IGNORE INTO memory_links (source_id, target_id, link_type, confidence) VALUES (?, ?, 'supersedes', 1.0)`)
 				.run(winner, loser);
 		}

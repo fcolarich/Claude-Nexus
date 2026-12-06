@@ -20,6 +20,7 @@ import { embedUnindexedMemories, findSimilarMemory, normalize } from './memories
 import { retireDeadRefs } from './dead-refs.js';
 import { governByHelpRate, retireNeverHelped, retireDeadWeight, detectContradictions, type HaikuFn } from './governance.js';
 import { callModel } from './llm.js';
+import { recordSupersedeVersion, recordDeleteVersion } from './memory-versions.js';
 import { confirmMemoryDuplicate, type MemoryDuplicateVerdict } from './memory-dedup-confirm.js';
 
 /**
@@ -84,7 +85,11 @@ export async function consolidateMemories(
   const { embedded } = await embedUnindexedMemories(db, embedFn);
 
   // 2. Prune rejected.
-  const pruned = db.prepare(`DELETE FROM memories WHERE review_status = 'rejected'`).run().changes;
+  const pruned = db.transaction(() => {
+    const ids = db.prepare(`SELECT id FROM memories WHERE review_status = 'rejected'`).all() as { id: string }[];
+    for (const r of ids) recordDeleteVersion(db, r.id, 'consolidate:prune-rejected', 'consolidate');
+    return db.prepare(`DELETE FROM memories WHERE review_status = 'rejected'`).run().changes;
+  })();
 
   // 3. Merge near-duplicates. Highest-confidence first so the survivor of each
   //    pair is the stronger memory.
@@ -170,8 +175,11 @@ export async function consolidateMemories(
           const winnerId = mWins ? m.id : sim.memory.id;
           const loserId = mWins ? sim.memory.id : m.id;
 
-          supersede.run(winnerId, loserId);
-          link.run(winnerId, loserId);
+          db.transaction(() => {
+            recordSupersedeVersion(db, loserId, winnerId, 'consolidate', 'consolidate');
+            supersede.run(winnerId, loserId);
+            link.run(winnerId, loserId);
+          })();
           gone.add(loserId);
           merged++;
           break;

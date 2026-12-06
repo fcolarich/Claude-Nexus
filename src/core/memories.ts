@@ -9,6 +9,7 @@ import { createHash } from 'crypto';
 import type { Memory, MemoryType, DecayClass, ReviewStatus, AtomScope, PromotionTarget } from './types.js';
 import { generateEmbedding, ensureEmbeddingModelReady } from './embeddings.js';
 import { extractIdentifiers } from './identifiers.js';
+import { recordDeleteVersion } from './memory-versions.js';
 
 export interface MemoryInput {
   title: string;
@@ -238,8 +239,11 @@ export function touchMemory(db: Database.Database, id: string): void {
 export function deleteMemory(db: Database.Database, id: string): boolean {
   const row = db.prepare(`SELECT rowid FROM memories WHERE id = ?`).get(id) as { rowid: number } | undefined;
   if (!row) return false;
-  try { db.prepare(`DELETE FROM memories_vec WHERE rowid = ?`).run(row.rowid); } catch { /* vec table absent */ }
-  db.prepare(`DELETE FROM memories WHERE id = ?`).run(id);
+  db.transaction(() => {
+    recordDeleteVersion(db, id, 'edit:delete', 'deleteMemory');
+    try { db.prepare(`DELETE FROM memories_vec WHERE rowid = ?`).run(row.rowid); } catch { /* vec table absent */ }
+    db.prepare(`DELETE FROM memories WHERE id = ?`).run(id);
+  })();
   return true;
 }
 

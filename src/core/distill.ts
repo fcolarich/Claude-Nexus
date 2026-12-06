@@ -22,6 +22,7 @@ import { extractIdentifiers, unionIdentifiers } from './identifiers.js';
 import { confirmMemoryDuplicate, type MemoryDuplicateVerdict } from './memory-dedup-confirm.js';
 import type { Memory, MemoryType, DecayClass, AtomScope } from './types.js';
 import { decayFor } from './decay.js';
+import { recordMemoryVersion, recordSupersedeVersion } from './memory-versions.js';
 
 /**
  * Claim-level contradiction guard for cluster membership. Distill's
@@ -586,8 +587,11 @@ export async function distillMemories(
 
     result.created++;
     for (const c of cluster) {
-      supersede.run(ins.id, c.id);
-      link.run(ins.id, c.id);
+      db.transaction(() => {
+        recordSupersedeVersion(db, c.id, ins.id, 'distill', 'distill');
+        supersede.run(ins.id, c.id);
+        link.run(ins.id, c.id);
+      })();
       result.merged++;
     }
   }
@@ -616,8 +620,14 @@ export async function distillMemories(
     // to this UPDATE not touching `identifiers`, not to the extractor itself.
     const newIdentifiers = unionIdentifiers(m.identifiers, extractIdentifiers(`${newTitle}\n${obj.body}`));
 
-    db.prepare(`UPDATE memories SET title = ?, body = ?, identifiers = ?, updated_at = datetime('now') WHERE id = ?`)
-      .run(newTitle, obj.body, JSON.stringify(newIdentifiers), m.id);
+    db.transaction(() => {
+      recordMemoryVersion(db, {
+        memoryId: m.id, oldTitle: m.title, oldBody: fresh.body,
+        newTitle, newBody: obj.body as string, reason: 'distill', actor: 'distill:sanitize',
+      });
+      db.prepare(`UPDATE memories SET title = ?, body = ?, identifiers = ?, updated_at = datetime('now') WHERE id = ?`)
+        .run(newTitle, obj.body, JSON.stringify(newIdentifiers), m.id);
+    })();
     await embedMemory(db, m.id, embedFn);
     result.sanitized++;
   }

@@ -80,7 +80,29 @@ const MIGRATIONS: Migration[] = [
   // embedUnindexedMemories re-embedded superseded rows after 22 ran (fixed), so purge again.
   { version: 26, name: 'repurge-superseded-vectors', up: migratePurgeSupersededVectors },
   { version: 27, name: 'memories-retired', up: migrateMemoriesRetired },
+  { version: 28, name: 'memory-versions', up: migrateMemoryVersions },
 ];
+
+// ── Migration 28: memory version log ─────────────────────────────────
+// Append-only. No foreign key on purpose: deleting a memory must not cascade
+// into its history. Nothing in the codebase updates or deletes these rows.
+
+function migrateMemoryVersions(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS memory_versions (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      memory_id  TEXT NOT NULL,
+      old_title  TEXT,
+      old_body   TEXT,
+      new_title  TEXT,
+      new_body   TEXT,
+      reason     TEXT NOT NULL,
+      actor      TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_versions_memory ON memory_versions(memory_id, created_at);
+  `);
+}
 
 // ── Migration 27: retired memories ───────────────────────────────────
 // A retired memory leaves `memories` (so no recall/search query has to learn a

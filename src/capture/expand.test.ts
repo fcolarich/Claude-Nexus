@@ -45,6 +45,8 @@ describe('expandMemory', () => {
 		expect(r).not.toBeNull();
 		expect(getMemory(db, match.id)!.superseded_by).toBe(r);
 		expect(getMemory(db, r!)!.identifiers).toContain('scripts/restart-daemon.mjs');
+		const versions = db.prepare(`SELECT reason, actor FROM memory_versions WHERE memory_id = ?`).all(match.id);
+		expect(versions).toEqual([{ reason: 'capture-merge', actor: 'expand' }]);
 	});
 
 	it('keeps the match live when the model call fails', async () => {
