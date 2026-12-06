@@ -25,3 +25,5 @@
 | [DDR-018](decisions/ddr-20261206192957-77-deterministic-prompt-injection-guard-on-memory-wri.md) | Deterministic prompt-injection guard on memory writes: 7 rules, drop on capture, reject on explicit remember | 2026-12-06 | accepted |
 | [DDR-019](decisions/ddr-20261206192957-8d-recall-shows-memory-age-and-frames-prompt-injected.md) | Recall shows memory age and frames prompt-injected notes as stale background, not instructions | 2026-12-06 | accepted |
 | [DDR-020](decisions/ddr-20261206192958-b6-keep-the-asymmetric-mxbai-query-prefix-off-embeddi.md) | Keep the asymmetric mxbai query prefix off (embedding.query_prefix defaults to empty) | 2026-12-06 | accepted |
+| [DDR-021](decisions/ddr-20261206195122-95-cross-project-scope-promotion-defaults-to-propose.md) | Cross-project scope promotion defaults to propose; apply rescopes to shared, global only for eligible types in 3+ projects | 2026-12-06 | accepted |
+| [DDR-022](decisions/ddr-20261206195122-ba-recall-failure-memories-marked-already-tried-diver.md) | Recall: failure memories marked 'already tried'; diversity guard and per-query lane weighting ship off | 2026-12-06 | accepted |

@@ -16,7 +16,7 @@ import Database from 'better-sqlite3';
 import type { AtomScope, MemoryType } from './types.js';
 import { getNexusConfig } from './config.js';
 import { generateEmbedding } from './embeddings.js';
-import { embedUnindexedMemories, findSimilarMemory, normalize, mergeVerbatims } from './memories.js';
+import { embedUnindexedMemories, findSimilarMemory, normalize, mergeVerbatims, earliestStale } from './memories.js';
 import { retireDeadRefs } from './dead-refs.js';
 import { governByHelpRate, retireNeverHelped, retireDeadWeight, detectContradictions, type HaikuFn } from './governance.js';
 import { callModel } from './llm.js';
@@ -313,6 +313,16 @@ function applyPromotions(db: Database.Database, promotions: PromotionCandidate[]
         supersede.run(p.canonicalId, id);
         link.run(p.canonicalId, id);
       }
+      // A copy may hold the user's own correction wording or a hard expiry; the canonical must not lose either.
+      const ids = [p.canonicalId, ...p.copyIds];
+      const rows = db.prepare(`SELECT verbatim, from_correction, stale_after FROM memories WHERE id IN (${ids.map(() => '?').join(',')})`)
+        .all(...ids) as { verbatim: string | null; from_correction: number; stale_after: string | null }[];
+      db.prepare(`UPDATE memories SET verbatim = ?, from_correction = ?, stale_after = ? WHERE id = ?`).run(
+        mergeVerbatims(...rows.map(r => r.verbatim)),
+        rows.some(r => r.from_correction === 1) ? 1 : 0,
+        earliestStale(...rows.map(r => r.stale_after)),
+        p.canonicalId,
+      );
     })();
   }
 }

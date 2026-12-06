@@ -1,12 +1,10 @@
 ---
 id: FEAT-20261104001444-54
 title: 'Already tried' marker for dead-end memories in recall
-status: planned
+status: implemented
 date: 2026-11-04
-links: []
+links: ["DDR-20261206195122-ba"]
 tags: ["recall", "dead-end", "inbox:2108d5637257"]
 ---
 
-Needs research: store tried-and-failed approaches as dead-end memories and surface them in recall with an explicit 'already tried' marker so the same dead end is not repeated. Re-scope of cancelled FEAT-028, which was too vague; this version is tied to the dead-end memory kind from the routing taxonomy (DDR-013). Open: marker wording and whether it needs the injected-block format to change.
-
-Filed from capture entry (session 68449c0b-9043-41a2-b4ff-845349767549).
+Implemented 2026-12-06 (1f1673f). renderFull prefixes type 'failure' memories (the dead-end kind in routing-policy.ts) with '[already tried — failed] ', in both prompt-time and SessionStart injection. The rest of the injected format is unchanged.

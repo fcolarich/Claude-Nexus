@@ -1,10 +1,10 @@
 ---
 id: FEAT-20261206191507-80
 title: Absolute stale_after expiry for time-bound memories
-status: planned
+status: implemented
 date: 2026-12-06
-links: ["PROP-20261019-221534", "FEAT-20261019222205-ca"]
+links: ["PROP-20261019-221534", "FEAT-20261019222205-ca", "ADR-20261206195122-65"]
 tags: ["storage", "recall", "decay"]
 ---
 
-Nullable stale_after timestamp on memories. The extractor sets it when the fact is explicitly time-bound (version pins, 'until release X', temporary workarounds); recall drops or demotes a memory once it is past, and governance lists expired ones for review. decay_class only provides relative decay and cannot express a hard end date. Source: PROP-20261019-221534 (Absolute Stale-After Timestamp).
+Implemented 2026-12-06 (e842e54, migration 29). Nullable memories.stale_after (ISO). The extractor sets it only for explicitly time-bound facts; nexus_remember/_batch and daemon /remember accept it; unparseable dates are dropped, never guessed. recallByQuery and bulk recall exclude expired rows (NOT_EXPIRED in src/core/recall.ts); an unparseable stored value stays live. Governance/health lists expired memories. Merges (distill, expand, consolidate promotion) keep the earliest stale_after of their sources.

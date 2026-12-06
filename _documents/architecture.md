@@ -51,3 +51,4 @@
 | [ADR-044](decisions/adr-20261206175747-74-dead-weight-retirement.md) | Dead-weight retirement | 2026-12-06 | accepted |
 | [ADR-045](decisions/adr-20261206182458-ab-prompt-recall-dedups-per-session-on-recall-events.md) | Prompt recall dedups per session on recall_events and records only delivered injections | 2026-12-06 | accepted |
 | [ADR-046](decisions/adr-20261206192942-9e-append-only-memory-versions-log-written-in-the-sam.md) | Append-only memory_versions log written in the same transaction as every text change | 2026-12-06 | accepted |
+| [ADR-047](decisions/adr-20261206195122-65-migration-29-memoriesstale-after-verbatim-and-from.md) | Migration 29: memories.stale_after, verbatim and from_correction; merges copy them in code | 2026-12-06 | accepted |
