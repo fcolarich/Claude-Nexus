@@ -45,4 +45,18 @@ describe('routing-policy', () => {
 		expect(isRouteKind('design')).toBe(true);
 		expect(isRouteKind('gotcha')).toBe(false);
 	});
+
+	it('routes Unity Editor behavior to unity-knowledge, not tool-quirk', () => {
+		const prompt = renderPromptSection();
+		expect(prompt).toContain('FindAssets');
+		expect(prompt).toMatch(/never tool-quirk/);
+		expect(KINDS.find((k) => k.kind === 'tool-quirk')?.description).toMatch(/Not Unity itself/);
+		const unityIdx = DECISION_ORDER.findIndex((d) => d.includes('unity-knowledge'));
+		const quirkIdx = DECISION_ORDER.findIndex((d) => d.includes('Behavior of a CLI'));
+		expect(unityIdx).toBeLessThan(quirkIdx);
+	});
+
+	it('drops findings already covered by a global rule in the digest', () => {
+		expect(DECISION_ORDER[0]).toMatch(/global rules/);
+	});
 });

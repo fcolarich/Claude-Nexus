@@ -85,4 +85,13 @@ describe('buildDestinationDigest', () => {
 		expect(buildDestinationDigest(join(root, 'missing'), opts)).toBe('');
 		expect(buildDestinationDigest(undefined, opts)).toBe('');
 	});
+
+	it('keeps short global imperative rules even when project rules are long', () => {
+		writeFileSync(join(repo, 'CLAUDE.md'), Array.from({ length: 40 }, (_, i) => `- project rule number ${i} with some padding text to fill the budget`).join('\n'));
+		const global = join(root, 'global.md');
+		writeFileSync(global, ['- Some descriptive note about caching that is not imperative at all.', '- Never add Co-Authored-By lines or any mention of Claude to commit messages'].join('\n'));
+		const out = buildDestinationDigest(repo, { ...opts, globalClaudeMd: global });
+		expect(out).toContain('Never add Co-Authored-By');
+		expect(out.indexOf('Never add Co-Authored-By')).toBeLessThan(out.indexOf('Some descriptive note'));
+	});
 });

@@ -15,7 +15,7 @@ export interface DigestOpts {
 	globalClaudeMd?: string;
 }
 
-const BUDGET = { rules: 1200, bugs: 800, inbox: 600, decisions: 1000, features: 400 };
+const BUDGET = { globalRules: 700, rules: 1200, bugs: 800, inbox: 600, decisions: 1000, features: 400 };
 const LINE_MAX = 160;
 
 const clip = (s: string, n = LINE_MAX) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
@@ -93,9 +93,15 @@ export function buildDestinationDigest(repoPath: string | undefined, opts: Diges
 	};
 
 	const globalMd = opts.globalClaudeMd ?? join(homedir(), '.claude', 'CLAUDE.md');
+	// Own section and budget: appended after long project rules, the short global ones were truncated away
+	// and the extractor re-emitted them as memories. Imperative rules first so they survive the cut.
+	const imperative = (l: string) => /^[-*]\s+(never|no|do not|don't|always|prefer|use)\b/i.test(l);
+	const globalRules = [...new Set(bulletLines(globalMd))];
+	const globalSorted = [...globalRules.filter(imperative), ...globalRules.filter((l) => !imperative(l))];
+	add('Global rules already in ~/.claude/CLAUDE.md:', globalSorted, BUDGET.globalRules);
 	const rules = repoPath
-		? [...bulletLines(join(repoPath, '_documents', 'project-rules.md')), ...bulletLines(join(repoPath, 'CLAUDE.md')), ...bulletLines(globalMd)]
-		: bulletLines(globalMd);
+		? [...bulletLines(join(repoPath, '_documents', 'project-rules.md')), ...bulletLines(join(repoPath, 'CLAUDE.md'))].filter((l) => !globalRules.includes(l))
+		: [];
 	add('Rules already in CLAUDE.md / project-rules:', [...new Set(rules)], BUDGET.rules);
 
 	if (repoPath) {

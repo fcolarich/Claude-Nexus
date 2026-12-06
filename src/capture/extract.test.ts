@@ -375,4 +375,12 @@ describe('refineCandidates', () => {
     expect(out).toHaveLength(1);
     expect(out[0].promotion_target).toBe('best_practice');
   });
+
+  it('forces global scope for tool_quirk whatever the model says, in both parsers', () => {
+    const q = { title: 'Q', body: 'b', scope: 'project' };
+    const f = parseFindings(JSON.stringify([{ ...q, kind: 'tool-quirk', memory_type: 'tool_quirk' }, { ...q, kind: 'gotcha', memory_type: 'tool_quirk' }]));
+    expect(f.memories.map(m => m.scope)).toEqual(['global', 'global']);
+    const c = parseCandidates(JSON.stringify([{ ...q, memory_type: 'tool_quirk' }, { ...q, memory_type: 'insight' }]));
+    expect(c.map(m => m.scope)).toEqual(['global', 'project']);
+  });
 });

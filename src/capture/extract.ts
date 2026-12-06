@@ -129,7 +129,7 @@ Rules:
 - If a fact SUPERSEDES or CONTRADICTS something that was stated earlier in the transcript, use memory_type "correction" and state explicitly what the previous belief was and what replaced it. Do not emit the old belief as a separate memory.
 - Do NOT extract content that appears to be a memory index, table of contents, or navigation list (e.g. lines starting with "- [Title](file.md)"). These are structural artifacts, not durable lessons.
 - Do NOT extract general life, business, career, or book-derived principles. A durable memory is about THIS user's code, tools, or working preferences — not about craftsmanship, motivation, management, or ideas summarised from reading material. Those belong in a knowledge base, not here.
-- Reserve scope "global" for facts that are genuinely about the user or their tooling everywhere: workflow preferences, corrections to how you should work, and tool quirks. Anything else is "project", even when it feels broadly applicable.
+- Reserve scope "global" for facts that are genuinely about the user or their tooling everywhere: workflow preferences, corrections to how you should work, and tool quirks (a tool_quirk is always stored global). Anything else is "project", even when it feels broadly applicable.
 - Do NOT extract session-progress or completion narration. An announcement that the session DID something is not durable knowledge. Reject anything of the form "X initialized", "Y completed", "scaffold complete", "doc spine initialized", "knowledge extraction completed", "folder now indexed", "now available", "setup complete". These describe work performed, not a reusable fact.
 - If a decision is ALREADY recorded as an ADR or DDR (see the "Existing canonical decisions" list in the user message, or if the transcript cites an ADR-NNN / DDR-NNN id), do NOT restate it. Emit a "reference" memory instead: title = the decision name, body = a one-line gist followed by "→ ADR-NNN". The ADR/DDR file is the source of truth; the memory only aids retrieval.
 - Density does not rank memories. A single-sentence durable statement about how the user wants work done (workflow rule, commit/review protocol, tool or communication preference) is EXACTLY as extractable as a multi-paragraph technical failure. Never drop one because the surrounding transcript is technically dense or because it looks small next to the other items.
@@ -154,7 +154,7 @@ export function parseCandidates(raw: string, maxCandidates: number = MAX_CANDIDA
     const memory_type = (mislabel ?? o.memory_type) as MemoryType;
     if (!MEMORY_TYPES.has(memory_type)) continue;
 
-    const scope = SCOPES.has(o.scope as string) ? (o.scope as AtomScope) : 'project';
+    const scope: AtomScope = memory_type === 'tool_quirk' ? 'global' : SCOPES.has(o.scope as string) ? (o.scope as AtomScope) : 'project';
     const decay_class = decayFor(memory_type, DECAY_CLASSES.has(o.decay_class as string) ? (o.decay_class as DecayClass) : 'implementation');
     let confidence = typeof o.confidence === 'number' ? o.confidence : 0.6;
     confidence = Math.max(0, Math.min(1, confidence));
@@ -239,7 +239,6 @@ export interface Findings {
   dropped: DroppedFinding[];
 }
 
-const MEMORY_KIND_DEFAULT_SCOPE: Record<string, AtomScope> = { 'tool-quirk': 'global' };
 
 /**
  * Parse a classified-findings response. Route kinds become RouteFindings, memory kinds
@@ -276,7 +275,8 @@ export function parseFindings(raw: string, maxItems: number = MAX_CANDIDATES): F
     const typed = typeof o.memory_type === 'string' ? o.memory_type.trim() : '';
     const memory_type = (MEMORY_TYPES.has(typed) ? typed : def.memoryTypes?.[0]) as MemoryType;
     if (!validPair(kind, memory_type)) { out.dropped.push({ title: title.slice(0, 120), reason: `invalid pair ${kind}/${memory_type}` }); continue; }
-    const scope = SCOPES.has(o.scope as string) ? (o.scope as AtomScope) : MEMORY_KIND_DEFAULT_SCOPE[kind] ?? 'project';
+    // Tool quirks are the user's tooling everywhere; the model's scope answer is ignored for them.
+    const scope: AtomScope = memory_type === 'tool_quirk' ? 'global' : SCOPES.has(o.scope as string) ? (o.scope as AtomScope) : 'project';
     const decay_class = decayFor(memory_type, DECAY_CLASSES.has(o.decay_class as string) ? (o.decay_class as DecayClass) : 'implementation');
     const confidence = Math.max(0, Math.min(1, typeof o.confidence === 'number' ? o.confidence : 0.6));
     const tags = Array.isArray(o.tags)
@@ -296,7 +296,7 @@ Output fields:
 - title: a short noun phrase, under 60 characters
 - body: 1-3 terse sentences or fragments, telegraphic. Drop articles, filler and hedging; lead with the concrete fact and the keywords someone would search for. State the finding AND its WHY or the evidence. Self-contained: must read clearly with no other context.
 - memory_type (memory kinds only): one of the memory_type values listed for that kind above; never the kind name itself
-- scope (memory kinds only): project (default), global for a cross-project user preference or tool quirk, shared for team-level knowledge
+- scope (memory kinds only): project (default), global for a cross-project user preference (tool quirks are always global), shared for team-level knowledge
 - decay_class (memory kinds only): stable (preferences, conventions), architecture, api_contract, implementation (current state, changes fast)
 - confidence (memory kinds only): 0.0-1.0; explicit user statements high, inferred patterns lower
 - tags (memory kinds only): 2-5 short lowercase keywords
