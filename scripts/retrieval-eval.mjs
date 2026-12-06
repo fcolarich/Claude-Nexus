@@ -41,6 +41,11 @@ const VARIANTS = {
 	'thr-0.10': { threshold: 0.1 },
 	'thr-0.05': { threshold: 0.05 },
 	'thr-0.00': { threshold: 0 },
+	// recall.* knob variants: both knobs are set explicitly so they do not depend on the yaml
+	'knobs-off': { cfg: { diversity_cosine: 0, lane_weighting: 'off' } },
+	'diversity-0.88': { cfg: { diversity_cosine: 0.88, lane_weighting: 'off' } },
+	'lane-on': { cfg: { diversity_cosine: 0, lane_weighting: 'on' } },
+	'both-on': { cfg: { diversity_cosine: 0.88, lane_weighting: 'on' } },
 };
 const ONLY = arg('variants'); // comma list to run a subset
 
@@ -49,7 +54,11 @@ const { rows } = resolveCorpus(db, loadCorpus('scripts/recall-eval-corpus.jsonl'
 const byBody = db.prepare(`SELECT id FROM memories WHERE body = ? AND superseded_by IS NULL`);
 const thresholdCfg = (await import('../dist/core/config.js')).getNexusConfig().reranker.threshold;
 
-async function run(row, { fuse: fuseFn, threshold = thresholdCfg } = {}) {
+const recallCfg = (await import('../dist/core/config.js')).getNexusConfig().recall;
+const recallCfgDefaults = { ...recallCfg };
+
+async function run(row, { fuse: fuseFn, threshold = thresholdCfg, cfg } = {}) {
+	Object.assign(recallCfg, recallCfgDefaults, cfg);
 	let pool = [];
 	const result = await recallByQuery(db, {
 		project: row.project ?? '', query: row.query, fuseFn,

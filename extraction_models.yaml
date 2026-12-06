@@ -42,6 +42,8 @@ recall:
   min_score: 0.2                # floor on the final injected score (rerank x confidence x help rate). trial 2026-12-06: score <0.2 = 40% of prompt injections, ~12% judged helped; roll back to 0.1 if 30d helped-rate drops below 20%
   prompt_max_chars: 3000        # total memory-body characters injected per prompt
   prompt_max_chars_per_memory: 1500 # longer bodies are trimmed to the query-relevant segments
+  diversity_cosine: 0           # skip an injected candidate above this cosine to an already selected one (0 = off; try 0.88). eval-gated
+  lane_weighting: off           # off|on: per-query RRF lane weights (identifier query -> FTS/trigram x1.5, prose -> vector x1.5). eval-gated
   prompt_limit: 3               # max memories auto-injected per prompt (helped-rate by rank: 40/34/14/12/12%)
 
 # Capture — Reflector write thresholds + markdown export target.

@@ -55,6 +55,8 @@ export interface NexusConfig {
     min_score: number;        // floor on the final prompt-recall score (rerank x confidence x help rate)
     prompt_max_chars: number; // total memory-body characters injected per prompt
     prompt_max_chars_per_memory: number; // longer bodies are trimmed to the query-relevant segments
+    diversity_cosine: number; // skip an injected candidate this cosine-close to an already selected one; 0 disables
+    lane_weighting: 'off' | 'on'; // per-query RRF lane weights: identifier queries favour FTS/trigram, prose favours vector
   };
   capture: {
     auto_approve_confidence: number;
@@ -145,6 +147,8 @@ const DEFAULTS: NexusConfig = {
     min_score: 0.2,
     prompt_max_chars: 3000,
     prompt_max_chars_per_memory: 1500,
+    diversity_cosine: 0,
+    lane_weighting: 'off',
   },
   capture: {
     auto_approve_confidence: 0.85,

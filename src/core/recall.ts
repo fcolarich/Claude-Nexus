@@ -16,6 +16,7 @@ import { generateQueryEmbedding } from './embeddings.js';
 import { rerank as rerankDocuments } from './reranker.js';
 import { normalize } from './memories.js';
 import { rrfFuse } from './rrf.js';
+import { extractIdentifiers } from './identifiers.js';
 import { loadHelpRates, helpMultiplier, recordRecallEvents, type HelpRate } from './recall-events.js';
 import type { Memory } from './types.js';
 
@@ -87,11 +88,53 @@ const NOT_EXPIRED = `(m.stale_after IS NULL OR julianday(m.stale_after) IS NULL 
 
 export function renderFull(m: Memory, withId = false, now: Date = new Date()): string {
   const age = formatAge(m.created_at, now);
+  const tried = m.memory_type === 'failure' ? '[already tried — failed] ' : '';
   const badge = m.scope === 'global' ? ' [GLOBAL]' : m.scope === 'shared' ? ' [SHARED]' : '';
   const ageLabel = age ? ` (${age})` : '';
   const id = withId ? `\n_id ${m.id}_` : '';
   const said = m.verbatim ? `User said: "${m.verbatim.replace(/\s+/g, ' ').replace(/"/g, "'")}"\n` : '';
-  return `## [${m.memory_type}] ${m.title}${badge}${ageLabel}${id}\n${m.body}\n${said}`;
+  return `## ${tried}[${m.memory_type}] ${m.title}${badge}${ageLabel}${id}\n${m.body}\n${said}`;
+}
+
+/** Lane weights [fts, vec, tri]: identifier-bearing queries favour the lexical lanes, prose the vector lane. */
+export function laneWeights(query: string): number[] {
+  return extractIdentifiers(query).length > 0 ? [1.5, 1, 1.5] : [1, 1.5, 1];
+}
+
+/**
+ * Walks score-ordered candidates, skipping one whose vector is above `threshold`
+ * cosine to an already selected one. Vectors are unit-normalised (dot = cosine);
+ * a candidate without a vector is never skipped.
+ */
+export function diversify<T extends { m: Memory }>(
+  cands: T[], vecs: Map<string, Float32Array>, threshold: number, n: number,
+): T[] {
+  const out: T[] = [];
+  for (const c of cands) {
+    if (out.length >= n) break;
+    const v = vecs.get(c.m.id);
+    const dup = v && out.some(o => {
+      const w = vecs.get(o.m.id);
+      if (!w) return false;
+      let dot = 0;
+      for (let i = 0; i < v.length; i++) dot += v[i] * w[i];
+      return dot > threshold;
+    });
+    if (!dup) out.push(c);
+  }
+  return out;
+}
+
+function loadVectors(db: Database.Database, ids: string[]): Map<string, Float32Array> {
+  const out = new Map<string, Float32Array>();
+  try {
+    const stmt = db.prepare(`SELECT v.embedding AS e FROM memories m JOIN memories_vec v ON v.rowid = m.rowid WHERE m.id = ?`);
+    for (const id of ids) {
+      const r = stmt.get(id) as { e: Buffer } | undefined;
+      if (r) out.set(id, new Float32Array(r.e.buffer.slice(r.e.byteOffset, r.e.byteOffset + r.e.byteLength)));
+    }
+  } catch { /* no vec table — nothing is skipped */ }
+  return out;
 }
 
 function queryTerms(query: string): Set<string> {
@@ -376,7 +419,11 @@ export async function recallByQuery(
   // ── RRF fusion (FTS5 list first, vector list second, trigram last) ─────────
   const fused = opts.fuseFn
     ? opts.fuseFn({ fts: ftsRowids, vec: vecRowids, tri: triRowids })
-    : rrfFuse(triRowids.length ? [ftsRowids, vecRowids, triRowids] : [ftsRowids, vecRowids]);
+    : rrfFuse(
+      triRowids.length ? [ftsRowids, vecRowids, triRowids] : [ftsRowids, vecRowids],
+      RRF_K,
+      cfg.lane_weighting === 'on' ? laneWeights(opts.query) : undefined,
+    );
 
   // ── Hydrate, drop excludeIds, apply floor ────────────────────────────────────
   // minSimilarity floor applies only to vector-originated candidates; FTS5-matched
@@ -473,9 +520,11 @@ export async function recallByQuery(
   // The reranker floor is on the raw score; this one is on the quality-weighted
   // score, which is what the help-rate ledger measures. Skipped without a
   // reranker: RRF scores sit on a different scale (~0.03).
-  const top = finalCandidates
-    .filter(c => !reranked || c.score >= cfg.min_score)
-    .slice(0, Math.min(limit, cfg.prompt_limit));
+  const passing = finalCandidates.filter(c => !reranked || c.score >= cfg.min_score);
+  const nTop = Math.min(limit, cfg.prompt_limit);
+  const top = cfg.diversity_cosine > 0
+    ? diversify(passing, loadVectors(db, passing.map(c => c.m.id)), cfg.diversity_cosine, nTop)
+    : passing.slice(0, nTop);
   if (top.length === 0) return empty;
 
   // Trim long bodies, then walk in rank order under a total character budget.
