@@ -48,7 +48,8 @@ recall:
 
 # Capture — Reflector write thresholds + markdown export target.
 capture:
-  auto_approve_confidence: 0.85 # >= this is stored approved; below = pending review
+  auto_approve_confidence: 0.85 # >= this is stored approved; below = pending review (the model's score is used for this gate only)
+  start_confidence: 0.6         # stored confidence of an auto-captured memory; helped recall verdicts and cross-session repeats raise it
   dedup_cosine_threshold: 0.86  # a candidate this similar to an existing memory = merge
   # export_dir intentionally omitted here — falls back to the code default in
   # src/core/config.ts (~/.claude/memories/exports), a Nexus-owned sandbox.
@@ -75,6 +76,12 @@ reranker:
   model: bge-reranker-v2-m3
   threshold: 0.05         # cross-encoder score floor; 0.2 left half of all prompts empty (retrieval-eval 2026-10-20: hit-in-top-3 0.43 -> 0.64, precision 0.72 -> 0.67)
   timeout_ms: 10000
+
+# Remember — deliberate memories (nexus_remember, /remember, remember_batch) and
+# correction-sourced captures start here; each helped=1 recall verdict adds helped_bump (cap 1.0).
+remember:
+  start_confidence: 0.9
+  helped_bump: 0.05
 
 # Consolidate — cross-project promotion: the same fact in 2+ projects (avg effective
 # confidence >= 0.8) is rescoped to shared (global for eligible types in 3+ projects).

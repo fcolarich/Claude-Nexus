@@ -60,6 +60,8 @@ export interface NexusConfig {
   };
   capture: {
     auto_approve_confidence: number;
+    /** Stored confidence of an auto-captured memory. The model's own score only feeds the approve gate; evidence (helped verdicts, repeats) raises this. */
+    start_confidence: number;
     dedup_cosine_threshold: number;
     export_dir: string;
     memory_md_max_items: number;
@@ -73,6 +75,12 @@ export interface NexusConfig {
     archivist_propose_only: boolean;
     /** Rollout switch for the routing extractor; off keeps the legacy prompt and flow. */
     routing: 'off' | 'on';
+  };
+  remember: {
+    /** Starting confidence of deliberate memories (nexus_remember, /remember, remember_batch) and correction-sourced captures, when no confidence is given. Time decay applies via decay_class. */
+    start_confidence: number;
+    /** Added to confidence on each helped=1 recall verdict, capped at 1.0. */
+    helped_bump: number;
   };
   consolidate: {
     /** Cross-project promotion: off skips it, propose reports candidate clusters only, apply rescopes and merges them. */
@@ -152,6 +160,7 @@ const DEFAULTS: NexusConfig = {
   },
   capture: {
     auto_approve_confidence: 0.85,
+    start_confidence: 0.6,
     dedup_cosine_threshold: 0.86,
     export_dir: join(homedir(), '.claude', 'memories', 'exports'),
     memory_md_max_items: 200,
@@ -160,6 +169,10 @@ const DEFAULTS: NexusConfig = {
     archivist_write_only_repos: [],
     archivist_propose_only: true,
     routing: 'on',
+  },
+  remember: {
+    start_confidence: 0.9,
+    helped_bump: 0.05,
   },
   consolidate: {
     cross_project_promotion: 'propose',
@@ -232,6 +245,7 @@ export function getNexusConfig(): NexusConfig {
     extraction: { ...DEFAULTS.extraction, ...loaded.extraction },
     recall: { ...DEFAULTS.recall, ...loaded.recall },
     capture: { ...DEFAULTS.capture, ...loaded.capture },
+    remember: { ...DEFAULTS.remember, ...loaded.remember },
     consolidate: { ...DEFAULTS.consolidate, ...loaded.consolidate },
     exclude: { ...DEFAULTS.exclude, ...loaded.exclude },
     reranker: {

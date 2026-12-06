@@ -542,7 +542,7 @@ ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}`
       memory_type: resolvedMemType,
       scope: body.scope!,
       project: effectiveProject ?? null,
-      confidence: body.confidence ?? 0.85,
+      confidence: body.confidence ?? getNexusConfig().remember.start_confidence,
       decay_class: MEMORY_TYPE_DECAY[resolvedMemType],
       review_status: 'approved',
       source_session_id: null,
@@ -556,7 +556,7 @@ ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}`
     embedMemory(db, id).catch(() => {});
 
     const statusMsg = inserted ? 'Memory stored' : 'Memory already exists (content-addressed dedup)';
-    const text = `${statusMsg}: "${body.title}"\nID: ${id}\nType: ${resolvedMemType} | Scope: ${body.scope} | Confidence: ${(body.confidence ?? 0.85) * 100}%`;
+    const text = `${statusMsg}: "${body.title}"\nID: ${id}\nType: ${resolvedMemType} | Scope: ${body.scope} | Confidence: ${Math.round((body.confidence ?? getNexusConfig().remember.start_confidence) * 100)}%`;
     writeJson(res, 200, { text } satisfies TextResponse);
   }
 
@@ -584,7 +584,7 @@ ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}`
         memory_type: resolvedMemType,
         scope: (m.scope ?? body.scope ?? 'project') as 'global' | 'shared' | 'project',
         project: effProject,
-        confidence: m.confidence ?? body.confidence ?? 0.85,
+        confidence: m.confidence ?? body.confidence ?? getNexusConfig().remember.start_confidence,
         decay_class: MEMORY_TYPE_DECAY[resolvedMemType],
         review_status: 'approved' as const,
         source_session_id: null,

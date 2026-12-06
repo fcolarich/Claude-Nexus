@@ -77,7 +77,8 @@ export async function expandMemory(
 		memory_type,
 		scope: modelScope === 'project' && !match.project ? match.scope : modelScope,
 		project: match.project,
-		confidence: Math.max(match.confidence, cand.confidence),
+		// The candidate's model score is not evidence; keep what the match earned.
+		confidence: match.confidence,
 		decay_class: decayFor(memory_type, DECAY_CLASSES.has(obj.decay_class as string) ? obj.decay_class as DecayClass : match.decay_class),
 		review_status: match.review_status,
 		source_session_id: sessionId,
