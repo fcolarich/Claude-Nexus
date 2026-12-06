@@ -175,6 +175,9 @@ describe('consolidateMemories', () => {
 		expect(result.embedded).toBe(7);
 		expect(result.pruned).toBe(1);
 		expect(result.merged).toBe(1);
+		const reasons = (db.prepare(`SELECT reason FROM memory_versions ORDER BY reason`).all() as { reason: string }[]).map((r) => r.reason);
+		expect(reasons).toEqual(expect.arrayContaining(['consolidate', 'consolidate:prune-rejected']));
+		expect(reasons.filter((r) => r === 'consolidate')).toHaveLength(1);
 		expect(result.demoted).toBe(1);
 		expect(result.reinforced).toBe(1);
 		expect(result.deadWeight).toEqual({ neverHelped: 0, unreviewed: 0 });

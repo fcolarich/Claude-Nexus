@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { embedMemory } from './memories.js';
+import { recordMemoryVersion } from './memory-versions.js';
 
 /**
  * Retiring takes a live memory out of recall without deleting it at once: the row
@@ -63,6 +64,10 @@ export function retireMemory(db: Database.Database, id: string, to: string, reas
 		`);
 		rows.forEach((r, i) => {
 			const { _rowid, ...cols } = r;
+			recordMemoryVersion(db, {
+				memoryId: chain[i], oldTitle: cols.title as string, oldBody: cols.body as string,
+				newTitle: null, newBody: null, reason: `retire:${reason}`, actor: 'retire',
+			});
 			ins.run(chain[i], id, i, (cols.project as string | null) ?? null, to, reason, JSON.stringify(cols));
 			try { db.prepare(`DELETE FROM memories_vec WHERE rowid = ?`).run(_rowid); } catch { /* vec table absent */ }
 		});

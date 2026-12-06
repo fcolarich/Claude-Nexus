@@ -9,6 +9,7 @@ import Database from 'better-sqlite3';
 import { getNexusConfig } from '../core/config.js';
 import { decayFor } from '../core/decay.js';
 import { insertMemory, embedMemory } from '../core/memories.js';
+import { recordSupersedeVersion } from '../core/memory-versions.js';
 import { extractIdentifiers, unionIdentifiers } from '../core/identifiers.js';
 import { mergePrompt, firstJsonObject, hasEscapeDamage, loadStoredVector, MERGE_COVERAGE_FLOOR } from '../core/distill.js';
 import type { Memory, MemoryType, AtomScope, DecayClass } from '../core/types.js';
@@ -110,6 +111,7 @@ export async function expandMemory(
 		if (changed === 0) return false;
 		db.prepare(`INSERT OR IGNORE INTO memory_links (source_id, target_id, link_type, confidence) VALUES (?, ?, 'refines', 1.0)`)
 			.run(ins.id, match.id);
+		recordSupersedeVersion(db, match.id, ins.id, 'capture-merge', 'expand');
 		return true;
 	})();
 	return won ? ins.id : discard();

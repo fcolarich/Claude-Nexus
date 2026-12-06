@@ -521,6 +521,8 @@ describe('detectContradictions — resolving a confirmed conflict', () => {
 		expect(r.contradictionsSuperseded).toBe(1);
 		expect(supersededBy(db, 'a')).toBe('b');
 		expect(supersededBy(db, 'b')).toBeNull();
+		const vers = db.prepare(`SELECT memory_id, old_body, new_body, reason FROM memory_versions`).all();
+		expect(vers).toEqual([{ memory_id: 'a', old_body: 'body-a', new_body: 'body-b', reason: 'governance' }]);
 		db.close();
 	});
 
