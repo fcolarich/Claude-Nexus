@@ -54,6 +54,10 @@ function seedDb(dbPath: string): void {
   db.prepare(
     `INSERT INTO sessions (session_id, project, status, jsonl_path) VALUES (?, ?, ?, ?)`
   ).run('parity-fixture-session', 'C--Voodoo-Paper2', 'idle', '/dev/null');
+  // No vector row: the vec lane stays empty whether or not llama-swap is up, so both modes rank identically.
+  const digest = 'Added the parity fixture digest for session search.';
+  db.prepare(`UPDATE sessions SET digest = ?, last_active = '2026-11-30T00:00:00Z' WHERE session_id = 'parity-fixture-session'`).run(digest);
+  db.prepare(`INSERT INTO session_digest_fts (session_id, project, digest) VALUES (?, ?, ?)`).run('parity-fixture-session', 'C--Voodoo-Paper2', digest);
   db.close();
 }
 
@@ -166,6 +170,16 @@ describeMaybe('daemon-contract-parity', () => {
       callTool(proxyEnv(), 'nexus_sessions', {}),
       callTool(degradedEnv(), 'nexus_sessions', {}),
     ]);
+    expect(proxyText).toBe(degradedText);
+  });
+
+  it('nexus_sessions query mode is byte-identical between proxy and degraded mode', async () => {
+    const args = { query: 'parity fixture digest' };
+    const [proxyText, degradedText] = await Promise.all([
+      callTool(proxyEnv(), 'nexus_sessions', args),
+      callTool(degradedEnv(), 'nexus_sessions', args),
+    ]);
+    expect(proxyText).toContain('session_id: parity-fixture-session');
     expect(proxyText).toBe(degradedText);
   });
 

@@ -22,6 +22,10 @@ $log = Join-Path $logDir ("sweep-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmm'))
 
 & node scripts/consolidate-run.mjs *>&1 | Out-File -FilePath $log -Encoding utf8
 
+# Session digests for sessions that never fired SessionEnd (long-open app sessions).
+# ~1 min per session; 50 keeps the distill sweep's start from slipping.
+& node dist/cli/index.js digest --limit 50 *>&1 | Out-File -FilePath $log -Encoding utf8 -Append
+
 & node scripts/distill-sweep.mjs `
 	--limit 300 `
 	--max-chunks 60 `

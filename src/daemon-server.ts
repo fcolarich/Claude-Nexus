@@ -22,6 +22,7 @@ import { withSchemaLock } from './core/schema-lock.js';
 import { runWithBusyRetry } from './core/db-retry.js';
 import { ensureToken, isAuthorized } from './daemon-auth.js';
 import { resolveProjectFromCwd } from './core/project-root.js';
+import { searchSessionDigests, formatSessionDigestHits } from './core/session-search.js';
 import { crossref } from './core/crossref.js';
 import { extractIdentifiers, unionIdentifiers } from './core/identifiers.js';
 import type { Atom, MemoryType, DecayClass } from './core/types.js';
@@ -465,6 +466,13 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
 
   async function handleSessions(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = (await readJsonBody(req)) as Partial<SessionsRequest>;
+    const query = (body.query ?? '').trim();
+    if (query) {
+      const project = body.project ?? (body.cwd ? resolveProjectFromCwd(db, body.cwd) : undefined);
+      const hits = await searchSessionDigests(db, query, { project, limit: body.limit });
+      writeJson(res, 200, { text: formatSessionDigestHits(query, hits) } satisfies TextResponse);
+      return;
+    }
     const sessions = listSessions(db, { project: body.project, status: body.status });
     if (sessions.length === 0) {
       writeJson(res, 200, { text: 'No sessions found.' } satisfies TextResponse);

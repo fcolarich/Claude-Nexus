@@ -5,6 +5,7 @@ import { runFullIndex } from '../indexer/indexer.js';
 import { search, hybridSearch, hybridSearchMemories, listAtoms, getDiagnostics, getStats, fetchContext, fetchMemoryContext, getSharedKnowledge, listSessions } from '../core/search.js';
 import { startWatcher } from '../indexer/watcher.js';
 import { backfillSessions, selectBackfillSessions } from '../capture/backfill.js';
+import { digestSweep, selectDigestSessions } from '../capture/digest.js';
 import { deleteMemory } from '../core/memories.js';
 import { selectNarrationMemories } from '../capture/prune.js';
 import { exportAll } from '../capture/export.js';
@@ -360,6 +361,36 @@ program
     console.log(`  Memories created:   ${chalk.bold(r.inserted)}`);
     console.log(`  Merged (duplicate): ${chalk.dim(r.merged)}`);
     console.log(`  Nothing to capture: ${chalk.dim(r.skippedNoSignal)}`);
+    db.close();
+  });
+
+// ── nexus digest ─────────────────────────────────────────────────────
+
+program
+  .command('digest')
+  .description('Write or update rolling session digests for idle sessions whose transcript changed (also the backfill)')
+  .option('--since <date>', 'Only sessions captured on/after this date', '2026-09-01')
+  .option('-l, --limit <n>', 'Max sessions to process', '100')
+  .option('-s, --session <id>', 'Digest one session only')
+  .option('--dry-run', 'List the sessions that would be digested, then exit')
+  .action(async (opts) => {
+    const db = openDatabase();
+    initializeSchema(db);
+    const sweepOpts = { since: opts.since, limit: parseInt(opts.limit, 10), sessionId: opts.session };
+
+    if (opts.dryRun) {
+      const ids = selectDigestSessions(db, sweepOpts);
+      console.log(chalk.blue(`${ids.length} session(s) would be digested.`));
+      for (const id of ids) console.log(`  ${id}`);
+      db.close();
+      return;
+    }
+
+    const counts = await digestSweep(db, sweepOpts, {}, (r) => {
+      const color = r.status === 'updated' ? chalk.green : r.status === 'failed' ? chalk.red : chalk.dim;
+      console.log(color(`  ${r.session_id} ${r.status}${r.calls ? ` (${r.calls} call${r.calls > 1 ? 's' : ''})` : ''}${r.detail ? ` — ${r.detail}` : ''}`));
+    });
+    console.log(chalk.blue(`Digest sweep: ${JSON.stringify(counts)}`));
     db.close();
   });
 

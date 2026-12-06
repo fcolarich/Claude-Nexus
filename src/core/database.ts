@@ -82,7 +82,30 @@ const MIGRATIONS: Migration[] = [
   { version: 27, name: 'memories-retired', up: migrateMemoriesRetired },
   { version: 28, name: 'memory-versions', up: migrateMemoryVersions },
   { version: 29, name: 'memory-stale-after-verbatim', up: migrateStaleAfterVerbatim },
+  { version: 30, name: 'session-digest', up: migrateSessionDigest },
 ];
+
+// ── Migration 30: rolling session digest ─────────────────────────────
+// One Haiku paragraph per session, searchable across sessions. digest_index is
+// its own transcript cursor (independent of last_reflected_index). The vec table
+// is keyed by sessions.rowid. session_messages_fts is dropped: it was rebuilt
+// only at web-server start and covered 1,465 of 25k sessions.
+
+function migrateSessionDigest(db: Database.Database): void {
+  if (db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'`).get()) {
+    for (const col of ['digest TEXT', 'digest_index INTEGER NOT NULL DEFAULT 0', 'digest_at TEXT']) {
+      try { db.exec(`ALTER TABLE sessions ADD COLUMN ${col}`); } catch {}
+    }
+  }
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS session_digest_fts USING fts5(
+      session_id UNINDEXED, project UNINDEXED, digest,
+      tokenize='porter unicode61'
+    );
+    DROP TABLE IF EXISTS session_messages_fts;
+  `);
+  try { db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS session_digest_vec USING vec0(embedding float[1024])`); } catch {}
+}
 
 // ── Migration 29: stale_after expiry + verbatim user corrections ──────
 // stale_after: absolute ISO end date for a time-bound fact (NULL = never).

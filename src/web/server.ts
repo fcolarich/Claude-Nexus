@@ -15,7 +15,7 @@ import {
 } from '../core/search.js';
 import { runFullIndex, reindexFile } from '../indexer/indexer.js';
 import { resolveProjectSlug } from '../core/project-root.js';
-import { reindexSessionMessages, searchSessionMessages } from '../indexer/session-messages.js';
+import { searchSessionDigests } from '../core/session-search.js';
 import { refreshSessionStatuses } from './session-monitor.js';
 import { reflect } from '../capture/reflector.js';
 import { exportAll } from '../capture/export.js';
@@ -51,12 +51,6 @@ setInterval(() => {
   try { runFullIndex(db).catch(() => {}); } catch {}
   try { flagStaleMemories(db, getNexusConfig().recall.min_confidence); } catch {}
 }, 60_000);
-
-// Build the session-message search index shortly after startup (off the
-// critical path). New sessions become searchable on the next restart.
-setTimeout(() => {
-  try { reindexSessionMessages(db); } catch {}
-}, 3_000);
 
 const app = express();
 app.use(cors({
@@ -205,10 +199,10 @@ app.get('/api/sessions', (req, res) => {
   });
 });
 
-// Full-text search over raw session messages (user-facing — browse session history)
-app.get('/api/sessions/search', (req, res) => {
+// Cross-session search over rolling session digests (capture/digest.ts)
+app.get('/api/sessions/search', async (req, res) => {
   const q = (req.query.q as string) ?? '';
-  res.json({ results: searchSessionMessages(db, q) });
+  res.json({ results: await searchSessionDigests(db, q, { limit: 30 }) });
 });
 
 app.get('/api/sessions/:id', (req, res) => {

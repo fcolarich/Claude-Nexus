@@ -121,7 +121,8 @@ export interface ProjectRequest { project?: string; cwd?: string }
 export interface SetInitRequest { id: string; loadAtInit: boolean }
 
 // ── /sessions ────────────────────────────────────────────────────────
-export interface SessionsRequest { project?: string; status?: string }
+/** With `query`, ranks sessions by digest relevance instead of listing them. */
+export interface SessionsRequest { project?: string; status?: string; query?: string; cwd?: string; limit?: number }
 
 // ── /search_session ──────────────────────────────────────────────────
 export interface SearchSessionRequest {

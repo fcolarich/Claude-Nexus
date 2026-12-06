@@ -13,6 +13,7 @@ import Database from 'better-sqlite3';
 import { openDatabase, initializeSchema } from '../core/database.js';
 import { resolveProjectSlug } from '../core/project-root.js';
 import { reflect } from './reflector.js';
+import { updateSessionDigest } from './digest.js';
 import { exportAll } from './export.js';
 import { readTranscriptWindow } from './transcript.js';
 import { getMemory, recordFeedback } from '../core/memories.js';
@@ -142,6 +143,15 @@ async function main(): Promise<void> {
       console.error(`[nexus-reflect] ${JSON.stringify({ ...result, exported: exp.files })}`);
     } else {
       console.error(`[nexus-reflect] ${JSON.stringify(result)}`);
+    }
+
+    // Only on forced events: one digest call per Stop would cost more than capture itself.
+    if (!result.excluded_reason && FORCING_EVENTS.has(hookEvent ?? '')) {
+      try {
+        console.error(`[nexus-digest] ${JSON.stringify(await updateSessionDigest(db, sessionId))}`);
+      } catch (err) {
+        console.error('[nexus-digest] error:', err);
+      }
     }
 
     // Retrospective usefulness pass — full transcript (index 0) for hindsight,

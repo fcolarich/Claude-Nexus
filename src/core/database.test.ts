@@ -464,6 +464,17 @@ describe('schema migrations', () => {
     db.close();
   });
 
+  it('migration v30: session digest columns + FTS, session_messages_fts dropped', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    for (const col of ['digest', 'digest_index', 'digest_at']) {
+      expect(columnExists(db, 'sessions', col)).toBe(true);
+    }
+    expect(tableExists(db, 'session_digest_fts')).toBe(true);
+    expect(tableExists(db, 'session_messages_fts')).toBe(false);
+    db.close();
+  });
+
   it('migration v18: embed_input_hash column exists after initializeSchema', () => {
     const db = openDatabase(':memory:');
     initializeSchema(db);

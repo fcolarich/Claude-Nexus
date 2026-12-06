@@ -244,21 +244,31 @@ server.tool(
 
 server.tool(
   'nexus_sessions',
-  'List Claude Code sessions with their status, project, branch, and message counts.',
+  'List Claude Code sessions, or with `query` find past sessions by what they did: ranks per-session digests (goal, files, decisions, outcome) across sessions and returns session_id + digest + transcript path. Use to answer "which session / when did we work on X"; drill in with nexus_search_session.',
   {
+    query: z.string().optional().describe('Find sessions whose digest matches this (natural language or keywords). Omit to list sessions.'),
+    cwd: z.string().optional().describe('Caller working directory — scopes a query to the current project. Omit both cwd and project to search all projects.'),
     project: z.string().optional().describe('Filter by project slug'),
-    status: z.string().optional().describe('Filter by status: active, waiting_input, processing, idle, dead'),
+    status: z.string().optional().describe('Filter by status: active, waiting_input, processing, idle, dead (list mode only)'),
+    limit: z.coerce.number().min(1).max(50).optional().describe('Max sessions returned in query mode (default 10)'),
   },
-  async ({ project, status }) => {
+  async ({ query, cwd, project, status, limit }) => {
     const client = await getDaemonClient();
     if (client) {
       try {
-        const text = await client.sessions({ project, status });
+        const text = await client.sessions({ project, status, query, cwd, limit });
         return { content: [{ type: 'text', text }] };
       } catch { /* fall through to degraded */ }
     }
 
     const db = await getDegradedDb();
+    if (query?.trim()) {
+      const { resolveProjectFromCwd } = await import('../core/project-root.js');
+      const { searchSessionDigests, formatSessionDigestHits } = await import('../core/session-search.js');
+      const effectiveProject = project ?? (cwd ? resolveProjectFromCwd(db, cwd) : undefined);
+      const hits = await searchSessionDigests(db, query.trim(), { project: effectiveProject, limit });
+      return { content: [{ type: 'text', text: formatSessionDigestHits(query.trim(), hits) }] };
+    }
     const { listSessions } = await import('../core/search.js');
     const sessions = listSessions(db, { project, status });
     if (sessions.length === 0) {

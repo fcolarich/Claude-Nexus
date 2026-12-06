@@ -1,0 +1,170 @@
+/**
+ * Rolling session digest — one paragraph per session, searchable across
+ * sessions (session-search.ts). Never a memory and never injected: it answers
+ * "which session was it", and nexus_search_session drills into the transcript.
+ *
+ * Incremental: digest_index is this module's own transcript cursor, so each run
+ * folds only the new lines into the previous digest.
+ */
+
+import Database from 'better-sqlite3';
+import { existsSync, statSync } from 'fs';
+import { getNexusConfig } from '../core/config.js';
+import { generateEmbedding } from '../core/embeddings.js';
+import { callModelStrict } from '../core/llm.js';
+import { normalize, vecToBlob } from '../core/memories.js';
+import { readTranscriptWindow, chunkText } from './transcript.js';
+
+/** ~45k tokens per call — well inside Haiku's window, with room for the prompt and previous digest. */
+const DIGEST_CHUNK_CHARS = 180_000;
+import { classifyOrigin } from './origin.js';
+import { findMemoryInjection } from './injection-guard.js';
+
+const SYSTEM = `You maintain a short digest of one Claude Code session so the session can be found again later by search.
+
+Write ONE paragraph, at most 120 words, plain past tense. Lead with what the session set out to do. Name files, commands, tools, functions and other identifiers verbatim. State each decision with its reason. End with the outcome: done, unfinished, or blocked, and on what.
+
+You may receive the previous digest and the next part of the transcript. Fold the new part into the digest: rewrite it as one paragraph, do not append, and compress older detail when space runs out.
+
+Refer to the person as "the user", never by name. Never mention the OS, shell, model, or working directory. Output only the paragraph, no heading or preamble.`;
+
+export interface DigestDeps {
+	model?: (system: string, user: string) => Promise<string>;
+	embed?: (text: string) => Promise<Float32Array | null>;
+	/** Environment for the origin gate. A sweep passes {}: its own NEXUS_NO_CAPTURE says nothing about the target session. */
+	env?: NodeJS.ProcessEnv;
+}
+
+export type DigestStatus = 'updated' | 'up-to-date' | 'no-signal' | 'no-transcript' | 'excluded' | 'rejected' | 'failed';
+export interface DigestResult { session_id: string; status: DigestStatus; calls: number; detail?: string }
+
+interface Row {
+	rowid: number; session_id: string; project: string; jsonl_path: string; cwd: string | null;
+	digest: string | null; digest_index: number; started_at: string | null; last_active: string | null;
+}
+
+function timestampRange(rawLines: string[]): { first: string | null; last: string | null } {
+	let first: string | null = null;
+	let last: string | null = null;
+	for (const line of rawLines) {
+		const m = /"timestamp":"([^"]+)"/.exec(line);
+		if (!m) continue;
+		if (!first || m[1] < first) first = m[1];
+		if (!last || m[1] > last) last = m[1];
+	}
+	return { first, last };
+}
+
+export async function updateSessionDigest(db: Database.Database, sessionId: string, deps: DigestDeps = {}): Promise<DigestResult> {
+	const model = deps.model ?? callModelStrict;
+	const embed = deps.embed ?? generateEmbedding;
+	const res = (status: DigestStatus, calls = 0, detail?: string): DigestResult => ({ session_id: sessionId, status, calls, detail });
+
+	const row = db.prepare(
+		`SELECT rowid, session_id, project, jsonl_path, cwd, digest, digest_index, started_at, last_active FROM sessions WHERE session_id = ?`
+	).get(sessionId) as Row | undefined;
+	if (!row || !row.jsonl_path || !existsSync(row.jsonl_path)) return res('no-transcript');
+
+	const origin = classifyOrigin(row.jsonl_path, row.cwd ?? 'unknown-cwd', getNexusConfig().exclude, deps.env ?? process.env);
+	if (origin.excluded) return res('excluded', 0, origin.reason ?? undefined);
+
+	const window = readTranscriptWindow(row.jsonl_path, row.digest_index);
+	if (window.newLines === 0) return res('up-to-date');
+
+	const { first, last } = timestampRange(window.rawLines);
+	const advance = db.prepare(`
+		UPDATE sessions SET digest_index = MAX(digest_index, @to), digest_at = datetime('now'),
+			started_at = COALESCE(started_at, @first),
+			last_active = CASE WHEN @last IS NOT NULL AND (last_active IS NULL OR last_active < @last) THEN @last ELSE last_active END
+		WHERE session_id = @id`);
+
+	// A trivial first window (a greeting, an aborted start) is not worth a digest yet.
+	if (!row.digest && !window.hasSignal) {
+		advance.run({ to: window.totalLines, first, last, id: sessionId });
+		return res('no-signal');
+	}
+
+	let digest = row.digest ?? '';
+	let calls = 0;
+	try {
+		// Coarser than extraction's 60k chunks: a summary needs no fine windows, and the
+		// first 10-session trial spent up to 25 calls on one long session.
+		for (const chunk of chunkText(window.text, DIGEST_CHUNK_CHARS)) {
+			const user = digest
+				? `Previous digest:\n${digest}\n\nNext part of the transcript:\n${chunk}`
+				: `Transcript:\n${chunk}`;
+			calls++;
+			const out = (await model(SYSTEM, user)).trim();
+			if (!out) throw new Error('empty digest from model');
+			digest = out;
+		}
+	} catch (err) {
+		// Cursor held: the next forced pass or sweep retries these lines.
+		return res('failed', calls, (err as Error).message);
+	}
+
+	if (findMemoryInjection({ title: '', body: digest }).length > 0) {
+		advance.run({ to: window.totalLines, first, last, id: sessionId });
+		console.error(`[nexus-digest] digest for ${sessionId} rejected: injection markers`);
+		return res('rejected', calls);
+	}
+
+	const vec = await embed(digest);
+	db.transaction(() => {
+		advance.run({ to: window.totalLines, first, last, id: sessionId });
+		db.prepare(`UPDATE sessions SET digest = ? WHERE session_id = ?`).run(digest, sessionId);
+		db.prepare(`DELETE FROM session_digest_fts WHERE session_id = ?`).run(sessionId);
+		db.prepare(`INSERT INTO session_digest_fts (session_id, project, digest) VALUES (?, ?, ?)`).run(sessionId, row.project, digest);
+		if (vec) {
+			try {
+				// sqlite-vec rejects a bound rowid; row.rowid is a SQLite integer, so the literal is safe.
+				db.prepare(`DELETE FROM session_digest_vec WHERE rowid = ?`).run(row.rowid);
+				db.prepare(`INSERT INTO session_digest_vec(rowid, embedding) VALUES (${row.rowid}, ?)`).run(vecToBlob(normalize(vec)));
+			} catch { /* vec0 unavailable — FTS still finds it */ }
+		}
+	})();
+	return res('updated', calls);
+}
+
+export interface DigestSweepOptions { since?: string; limit?: number; sessionId?: string; idleMinutes?: number }
+
+/**
+ * Sessions whose transcript grew past digest_index and has been quiet for a
+ * while, so a sweep never races a live session's forced pass.
+ */
+export function selectDigestSessions(db: Database.Database, opts: DigestSweepOptions = {}): string[] {
+	if (opts.sessionId) return [opts.sessionId];
+	const since = opts.since ?? '2026-09-01';
+	const idleMs = (opts.idleMinutes ?? 60) * 60_000;
+	const rows = db.prepare(`
+		SELECT session_id, jsonl_path, digest_at FROM sessions
+		WHERE last_reflect_ok_at >= ? AND jsonl_path IS NOT NULL AND jsonl_path != ''
+			AND (reflecting_until IS NULL OR reflecting_until < datetime('now'))
+		ORDER BY last_reflect_ok_at DESC
+	`).all(since) as { session_id: string; jsonl_path: string; digest_at: string | null }[];
+
+	const out: string[] = [];
+	for (const r of rows) {
+		if (opts.limit !== undefined && out.length >= opts.limit) break;
+		let st;
+		try { st = statSync(r.jsonl_path); } catch { continue; }
+		if (Date.now() - st.mtimeMs < idleMs) continue;
+		// Unchanged since the last pass: skip without reading the transcript.
+		if (r.digest_at && st.mtimeMs <= Date.parse(r.digest_at.replace(' ', 'T') + 'Z')) continue;
+		out.push(r.session_id);
+	}
+	return out;
+}
+
+export async function digestSweep(
+	db: Database.Database, opts: DigestSweepOptions = {}, deps: DigestDeps = {},
+	onResult?: (r: DigestResult) => void,
+): Promise<Record<DigestStatus, number>> {
+	const counts: Record<DigestStatus, number> = { updated: 0, 'up-to-date': 0, 'no-signal': 0, 'no-transcript': 0, excluded: 0, rejected: 0, failed: 0 };
+	for (const id of selectDigestSessions(db, opts)) {
+		const r = await updateSessionDigest(db, id, { env: {}, ...deps });
+		counts[r.status]++;
+		onResult?.(r);
+	}
+	return counts;
+}

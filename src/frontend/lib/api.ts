@@ -146,8 +146,9 @@ export interface MemoryQuery {
 
 export interface TranscriptSearchResult {
   session_id: string;
-  role: string;
-  snippet: string;
+  project: string;
+  last_active: string | null;
+  digest: string;
 }
 
 export interface SessionListResponse {

@@ -253,13 +253,13 @@
                 tabindex="0"
                 role="button"
               >
-                <span class="result-role result-role-{r.role}">{r.role}</span>
-                <span class="result-snippet">{@html r.snippet}</span>
-                <span class="result-session">{r.session_id.slice(0, 8)}</span>
+                <span class="result-role">{r.last_active ? r.last_active.slice(0, 10) : "—"}</span>
+                <span class="result-snippet">{r.digest}</span>
+                <span class="result-session">{r.project} · {r.session_id.slice(0, 8)}</span>
               </div>
             {/each}
             {#if searchResults.length === 0}
-              <p class="empty">No transcript matches.</p>
+              <p class="empty">No session digests match.</p>
             {/if}
           </div>
         {/if}
@@ -527,19 +527,11 @@
     text-transform: uppercase;
     letter-spacing: 0.04em;
   }
-  .result-role-user { color: var(--accent); }
-  .result-role-assistant { color: var(--text-secondary); }
   .result-snippet {
     font-size: 12px;
     line-height: 1.5;
     color: var(--text-secondary);
     word-break: break-word;
-  }
-  .result-snippet :global(mark) {
-    background: rgba(251, 191, 36, 0.3);
-    color: var(--text-primary);
-    border-radius: 2px;
-    padding: 0 1px;
   }
   .result-session {
     font-size: 10px;
