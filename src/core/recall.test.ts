@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { openDatabase, initializeSchema } from './database.js';
 import { insertMemory, embedMemory, type MemoryInput } from './memories.js';
-import { recallMemories, recallByQuery, estTokensForTest, trimToRelevant } from './recall.js';
+import { recallMemories, recallByQuery, estTokensForTest, trimToRelevant, formatAge, renderFull } from './recall.js';
 import { recordRecallEvents } from './recall-events.js';
 import * as embeddings from './embeddings.js';
 import * as searchModule from './search.js';
@@ -708,6 +708,38 @@ describe('recallByQuery size budget', () => {
 		expect(total).toBeLessThanOrEqual(3000);
 		expect(r.items[0].memory.body.length).toBeLessThanOrEqual(1500);
 		expect(r.items[0].memory.body).toContain('(trimmed, id ');
+		db.close();
+	});
+});
+
+describe('formatAge / renderFull age', () => {
+	const now = new Date('2026-12-06T12:00:00Z');
+	it.each([
+		['2026-12-06 03:00:00', 'today'],
+		['2026-12-05 11:00:00', '1d old'],
+		['2026-10-08 12:00:00', '59d old'], ['2026-09-03 12:00:00', '3mo old'],
+		['2026-10-07 12:00:00', '2mo old'],
+		['2026-04-06 12:00:00', '8mo old'],
+		['2024-06-01 12:00:00', '2y old'],
+		['2026-12-07 12:00:00', 'today'],
+		['not a date', ''],
+		['', ''],
+	])('%s -> %s', (created, expected) => {
+		expect(formatAge(created, now)).toBe(expected);
+	});
+
+	it('appends age to the heading line and omits it when unparseable', () => {
+		const m = { memory_type: 'tool_quirk', title: 'T', scope: 'shared', body: 'b', id: 'x', created_at: '2026-09-03 12:00:00' } as never;
+		expect(renderFull(m, false, now)).toBe('## [tool_quirk] T [SHARED] (3mo old)\nb\n');
+		expect(renderFull({ ...(m as object), created_at: 'bad' } as never, false, now)).toBe('## [tool_quirk] T [SHARED]\nb\n');
+	});
+
+	it('prompt block uses the framing header inside the tag', async () => {
+		const db = freshDb();
+		add(db, { title: 'A', body: 'tabs aaa' });
+		const r = await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn: passRerank });
+		expect(r.markdown).toMatch(/^<nexus-recalled-memory>\n# Notes from earlier sessions/);
+		expect(r.markdown).toContain('## [convention] A (today)');
 		db.close();
 	});
 });
