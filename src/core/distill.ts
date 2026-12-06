@@ -70,6 +70,11 @@ const MAX_CLUSTER = 3;
 const LLM_FAILURE_ABORT = 5;
 const SANITIZE_OVER_CHARS = 800;
 
+// Merges kept compounding into mega-memories (30 live > 3000 chars, avg 5.8 KB)
+// that dominate prompt injection. An oversize merge is skipped, not truncated:
+// truncating would drop identifiers.
+export const MAX_MERGED_BODY_CHARS = 2500;
+
 const MEMORY_TYPES = new Set(['preference', 'convention', 'failure', 'correction', 'decision', 'insight', 'tool_quirk', 'reference', 'handoff']);
 const DECAY_CLASSES = new Set(['stable', 'architecture', 'api_contract', 'implementation']);
 const SCOPES = new Set(['global', 'shared', 'project']);
@@ -89,6 +94,7 @@ export interface DistillResult {
   merged: number;     // original memories folded into a consolidation
   created: number;    // new consolidated memories written
   rejected: number;   // merges discarded by the coverage gate; their sources left intact
+  skippedOversize: number;  // merges skipped for exceeding MAX_MERGED_BODY_CHARS (or a model {"skip":true}); sources left intact and stamped
   sanitized: number;  // verbose singletons tightened in place
   backendFailed: boolean;  // run aborted on consecutive model-call failures; unprocessed candidates were un-stamped
   interrupted: boolean;    // opts.signal fired mid-run; the unprocessed tail was never stamped and stays eligible
@@ -122,7 +128,7 @@ Output STRICT JSON ONLY, one object:
 memory_type: preference|convention|failure|correction|decision|insight|tool_quirk|reference|handoff
 scope: project|global|shared
 decay_class: stable|architecture|api_contract|implementation
-body: up to ${clusterSize * 3} self-contained sentences — use as many as the facts require, no more. No prose or fences outside the JSON.`;
+body: up to ${clusterSize * 3} self-contained sentences — use as many as the facts require, no more — and at most ${MAX_MERGED_BODY_CHARS} characters; if the facts cannot fit, reply {"skip": true}. No prose or fences outside the JSON.`;
 
 // Same identifier rule as the merge prompt: sanitize rewrites a memory in place,
 // so anything it drops is gone too.
@@ -359,7 +365,7 @@ export function formatDistillResult(r: DistillResult): string {
     return `Dry run: ${r.processed} memor${r.processed === 1 ? 'y' : 'ies'} would be processed under scope '${r.scope}'.${remainingNote}`;
   }
   const stopNote = r.interrupted ? ' Stopped early at the time budget; progress so far is saved.' : '';
-  return `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${stopNote}${remainingNote}`;
+  return `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.skippedOversize} skipped as oversize, ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${stopNote}${remainingNote}`;
 }
 
 export async function distillMemories(
@@ -377,7 +383,7 @@ export async function distillMemories(
     const countEligibleSnapshot = countEligible(db, scope, since);
     const processed = Math.min(countEligibleSnapshot, clampedLimit);
     return {
-      embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, sanitized: 0, backendFailed: false, interrupted: false,
+      embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
       processed,
       // Projection, not a measurement: a dry run marks nothing, so this is what
       // the real run would leave behind.
@@ -395,7 +401,7 @@ export async function distillMemories(
 
   const assigned = new Set<string>();
   const result: DistillResult = {
-    embedded, clusters: 0, merged: 0, created: 0, rejected: 0, sanitized: 0, backendFailed: false, interrupted: false,
+    embedded, clusters: 0, merged: 0, created: 0, rejected: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
     processed: all.length,
     eligibleRemaining: 0,  // measured after the sweep advances the cursor, below
     scope: scopeLabel(scope),
@@ -477,6 +483,13 @@ export async function distillMemories(
       .join('\n\n');
     const raw = await callFn(mergePrompt(cluster.length), listing);
     const obj = firstJsonObject(raw);
+    if (obj?.skip === true) {
+      // A deliberate refusal, not a failure: stamp every member so the cursor advances.
+      for (const c of cluster) markDistilled.run(runStamp, c.id);
+      result.skippedOversize++;
+      consecutiveFailures = 0;
+      continue;
+    }
     if (!obj || typeof obj.title !== 'string' || typeof obj.body !== 'string'
         || hasEscapeDamage(`${obj.title}\n${obj.body}`)) {
       // Log the unusable response, not just the fact of failure. A silent skip
@@ -516,6 +529,12 @@ export async function distillMemories(
       continue;
     }
     consecutiveFailures = 0;
+
+    if ((obj.body as string).length > MAX_MERGED_BODY_CHARS) {
+      for (const c of cluster) markDistilled.run(runStamp, c.id);
+      result.skippedOversize++;
+      continue;
+    }
 
     const memory_type = MEMORY_TYPES.has(obj.memory_type as string) ? obj.memory_type as MemoryType : m.memory_type;
     // A project scope without a project is invisible to every recall path —

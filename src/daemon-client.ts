@@ -22,6 +22,7 @@ import {
   type RecallRequest,
   type RecallByQueryRequest,
   type RecallByQueryResponse,
+  type RecordRecallRequest,
   type ProjectRequest,
   type SetInitRequest,
   type SessionsRequest,
@@ -184,6 +185,7 @@ export interface DaemonClient {
   context(req: ContextRequest): Promise<string>;
   recall(req: RecallRequest): Promise<string>;
   recallByQuery(req: RecallByQueryRequest): Promise<RecallByQueryResponse>;
+  recordRecall(req: RecordRecallRequest): Promise<string>;
   shared(): Promise<string>;
   setInit(req: SetInitRequest): Promise<string>;
   project(req: ProjectRequest): Promise<string>;
@@ -215,6 +217,7 @@ function makeClient(cfg: NexusConfig, port: number, token: string): DaemonClient
     context: (req) => text(ROUTES.context, req),
     recall: (req) => text(ROUTES.recall, req),
     recallByQuery: (req) => callJson<RecallByQueryResponse>(cfg, port, 'POST', ROUTES.recallByQuery, token, req),
+    recordRecall: (req) => text(ROUTES.recordRecall, req),
     shared: () => text(ROUTES.shared, {}),
     setInit: (req) => text(ROUTES.setInit, req),
     project: (req) => text(ROUTES.project, req),

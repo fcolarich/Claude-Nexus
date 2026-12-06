@@ -1,10 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import {
 	KINDS, ROUTE_KINDS, MEMORY_KINDS, DECISION_ORDER, inboxFolder, validPair, isRouteKind,
-	renderPromptSection, renderPolicyMarkdown,
+	renderPromptSection, renderPolicyMarkdown, NEVER_RECORD_RULE,
 } from './routing-policy.js';
 
 describe('routing-policy', () => {
+	it('tells the extractor never to record the session environment, in prompt and POLICY.md', () => {
+		expect(NEVER_RECORD_RULE).toContain('Never record the session\'s environment');
+		expect(renderPromptSection()).toContain(NEVER_RECORD_RULE);
+		expect(renderPolicyMarkdown()).toContain(NEVER_RECORD_RULE);
+	});
+
 	it('lists every kind in the prompt section and in POLICY.md', () => {
 		const prompt = renderPromptSection();
 		const policy = renderPolicyMarkdown();

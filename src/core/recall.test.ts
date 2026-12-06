@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { openDatabase, initializeSchema } from './database.js';
 import { insertMemory, embedMemory, type MemoryInput } from './memories.js';
-import { recallMemories, recallByQuery, estTokensForTest } from './recall.js';
+import { recallMemories, recallByQuery, estTokensForTest, trimToRelevant } from './recall.js';
+import { recordRecallEvents } from './recall-events.js';
 import * as embeddings from './embeddings.js';
 import * as searchModule from './search.js';
 import * as gptTokenizer from 'gpt-tokenizer';
@@ -201,6 +202,39 @@ describe('recallByQuery', () => {
     const m = add(db, { title: 'Tabs rule', body: 'always use tabs for indentation' });
     const r = await recallByQuery(db, { project: 'projA', query: 'tabs', excludeIds: [m.id] });
     expect(r.items.map(i => i.memory.title)).not.toContain('Tabs rule');
+    db.close();
+  });
+
+  it('excludes memories this session already has recall events for', async () => {
+    const db = freshDb();
+    const m = add(db, { title: 'Tabs rule', body: 'always use tabs for indentation' });
+    recordRecallEvents(db, { sessionId: 's1', source: 'mcp', memoryIds: [m.id] });
+    const same = await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn: passRerank, sessionId: 's1', record: false });
+    expect(same.items).toHaveLength(0);
+    const other = await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn: passRerank, sessionId: 's2', record: false });
+    expect(other.items.map(i => i.memory.title)).toEqual(['Tabs rule']);
+    db.close();
+  });
+
+  it('excludes a merged memory whose original was already injected this session', async () => {
+    const db = freshDb();
+    const orig = add(db, { title: 'Old tabs', body: 'old tabs note' });
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: [orig.id] });
+    const merged = add(db, { title: 'Merged tabs', body: 'merged tabs note' });
+    db.prepare(`UPDATE memories SET superseded_by = ? WHERE id = ?`).run(merged.id, orig.id);
+    const r = await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn: passRerank, sessionId: 's1', record: false });
+    expect(r.items).toHaveLength(0);
+    db.close();
+  });
+
+  it('records events by default and not with record: false', async () => {
+    const db = freshDb();
+    add(db, { title: 'Tabs rule', body: 'always use tabs for indentation' });
+    const count = () => (db.prepare(`SELECT COUNT(*) n FROM recall_events`).get() as { n: number }).n;
+    await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn: passRerank, sessionId: 's1', record: false });
+    expect(count()).toBe(0);
+    await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn: passRerank, sessionId: 's1' });
+    expect(count()).toBe(1);
     db.close();
   });
 
@@ -626,4 +660,54 @@ describe('recallByQuery decay handling', () => {
     expect(r.items).toHaveLength(0);
     db.close();
   });
+});
+
+describe('trimToRelevant', () => {
+	it('keeps highest-overlap paragraphs in original order and appends the suffix', () => {
+		const body = ['alpha filler text here', 'kubernetes ingress config notes', 'unrelated middle paragraph', 'ingress kubernetes tuning'].join('\n\n');
+		const out = trimToRelevant(body, 'kubernetes ingress', 100, 'mem-1');
+		expect(out).toContain('kubernetes ingress config notes');
+		expect(out).toContain('ingress kubernetes tuning');
+		expect(out).not.toContain('alpha filler');
+		expect(out.indexOf('config notes')).toBeLessThan(out.indexOf('tuning'));
+		expect(out.endsWith('\n...(trimmed, id mem-1)')).toBe(true);
+	});
+
+	it('respects maxChars including the suffix', () => {
+		const body = Array.from({ length: 20 }, (_, i) => `paragraph ${i} about tabs and indentation rules`).join('\n\n');
+		expect(trimToRelevant(body, 'tabs indentation', 200, 'x').length).toBeLessThanOrEqual(200);
+	});
+
+	it('splits a single giant paragraph into sentences', () => {
+		const body = 'Intro nothing. The deploy uses docker compose. More filler words. Docker compose restarts nightly. Trailing filler.';
+		const out = trimToRelevant(body, 'docker compose', 90, 'x');
+		expect(out).toContain('The deploy uses docker compose.');
+		expect(out).not.toContain('Intro nothing.');
+	});
+
+	it('hard-slices the top segment when it alone exceeds the cap', () => {
+		const body = 'tabs ' + 'x'.repeat(500);
+		const out = trimToRelevant(body, 'tabs', 100, 'abc');
+		expect(out.length).toBeLessThanOrEqual(100);
+		expect(out.startsWith('tabs')).toBe(true);
+		expect(out).toContain('(trimmed, id abc)');
+	});
+});
+
+describe('recallByQuery size budget', () => {
+	it('trims long bodies and skips an item that would exceed prompt_max_chars', async () => {
+		const db = freshDb();
+		add(db, { title: 'A', body: 'tabs aaa ' + 'a'.repeat(2500) });
+		add(db, { title: 'B', body: 'tabs bbb ' + 'b'.repeat(1380) });
+		add(db, { title: 'C', body: 'tabs ccc ' + 'c'.repeat(291) });
+		const rerankFn = async (_q: string, docs: string[]) =>
+			docs.map((d, index) => ({ index, score: d.includes('aaa') ? 0.9 : d.includes('bbb') ? 0.8 : 0.7 }));
+		const r = await recallByQuery(db, { project: 'projA', query: 'tabs', rerankFn });
+		expect(r.items.map(i => i.memory.title)).toEqual(['A', 'B']);
+		const total = r.items.reduce((n, i) => n + i.memory.body.length, 0);
+		expect(total).toBeLessThanOrEqual(3000);
+		expect(r.items[0].memory.body.length).toBeLessThanOrEqual(1500);
+		expect(r.items[0].memory.body).toContain('(trimmed, id ');
+		db.close();
+	});
 });

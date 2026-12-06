@@ -148,4 +148,18 @@ describe('recall ledger', () => {
     expect(stats.distinctMemories30d).toBe(2);
     db.close();
   });
+
+  it('counts judged/helped only inside the 30d window', () => {
+    const db = freshDb();
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: ['old', 'new1', 'new2'] });
+    db.prepare(`UPDATE recall_events SET helped = 1, judged_at = datetime('now')`).run();
+    db.prepare(`UPDATE recall_events SET ts = datetime('now','-40 days') WHERE memory_id = 'old'`).run();
+    db.prepare(`UPDATE recall_events SET helped = 0 WHERE memory_id = 'new2'`).run();
+
+    const stats = getRecallLedgerStats(db);
+    expect(stats.injections30d).toBe(2);
+    expect(stats.judged).toBe(2);
+    expect(stats.helped).toBe(1);
+    db.close();
+  });
 });

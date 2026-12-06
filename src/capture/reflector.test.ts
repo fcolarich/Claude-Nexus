@@ -2,8 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import { writeFileSync, mkdtempSync, mkdirSync, existsSync, readdirSync, readFileSync } from 'fs';
 import { join, basename } from 'path';
 import { tmpdir } from 'os';
+import { execFileSync } from 'child_process';
 import { openDatabase, initializeSchema } from '../core/database.js';
-import { reflect } from './reflector.js';
+import { reflect, isEnvironmentDump } from './reflector.js';
 import * as reflectorModule from './reflector.js';
 import type { MemoryCandidate, RouteFinding } from './extract.js';
 
@@ -62,6 +63,24 @@ function freshDb() {
 }
 const countMemories = (db: ReturnType<typeof freshDb>) =>
   (db.prepare(`SELECT COUNT(*) AS c FROM memories`).get() as { c: number }).c;
+
+describe('isEnvironmentDump', () => {
+  it('flags an email address in the body', () => {
+    expect(isEnvironmentDump({ title: 'User details', body: 'Contact: someone@example.com for access.' })).toBe(true);
+  });
+  it('flags a session-context title', () => {
+    expect(isEnvironmentDump({ title: 'Claude Agent Session Context, Nov 2', body: 'Windows 11, PowerShell.' })).toBe(true);
+    expect(isEnvironmentDump({ title: 'Session summary', body: 'did things' })).toBe(true);
+  });
+  it('keeps a normal finding that merely mentions a session', () => {
+    expect(isEnvironmentDump({ title: 'Hook fires once per session', body: 'SessionStart hooks run once per session, not per prompt.' })).toBe(false);
+  });
+  it('keeps a git SSH remote, which looks like an email', () => {
+    expect(isEnvironmentDump({ title: 'Multiple GitHub accounts', body: 'Use git remote set-url origin git@github.com:acct/repo.git to pick the account.' })).toBe(false);
+    expect(isEnvironmentDump({ title: 'SSH push', body: 'Push to ssh://git@gitlab.example.org/x.git instead.' })).toBe(false);
+    expect(isEnvironmentDump({ title: 'HTTPS user', body: 'Set origin to https://acct@github.com/acct/repo.git.' })).toBe(false);
+  });
+});
 
 describe('reflect', () => {
   it('extracts and inserts distinct memories, advancing the cursor', async () => {
@@ -382,8 +401,13 @@ describe('reflect', () => {
       kind: 'bug', title: 'Retire leaves FTS rows', body: 'delete trigger misses memories_fts; seen in retire.ts.', ...over,
     });
     const found = (memories: MemoryCandidate[], routes: RouteFinding[]) => async () => ({ memories, routes, dropped: [] });
+    const gitDir = () => {
+      const d = mkdtempSync(join(tmpdir(), 'nexus-repo-'));
+      execFileSync('git', ['init', '-q', d]);
+      return d;
+    };
     const dirs = () => ({
-      cwd: mkdtempSync(join(tmpdir(), 'nexus-repo-')),
+      cwd: gitDir(),
       root: join(mkdtempSync(join(tmpdir(), 'nexus-inbox-')), 'inbox'),
       spool: join(mkdtempSync(join(tmpdir(), 'nexus-spool-')), 'spool'),
     });
@@ -408,6 +432,32 @@ describe('reflect', () => {
       expect(entry).toContain(`repo: ${basename(cwd)}`);
       expect(entry).toContain('session_id: r1');
       expect(countMemories(db)).toBe(1);
+      db.close();
+    });
+
+    it('drops environment-dump candidates and routes before writing', async () => {
+      const db = freshDb();
+      const { cwd, root, spool } = dirs();
+      const p = makeTranscript(SIGNAL_TRANSCRIPT);
+      const dumpMem = { ...candA, title: 'Claude Agent Session Context, Nov 2', body: 'OS Windows 11, user a@b.com' };
+      const r = await reflect(db, { session_id: 'r-env', transcript_path: p, project: 'proj', cwd },
+        { routing: 'on', extractFindings: found([dumpMem, candA], [route({ title: 'Session summary', body: 'x' }), route()]), inbox: { root, spool }, embed: async (t) => vecFromText(t) });
+      expect(r.routed).toBe(1);
+      expect(r.inserted).toBe(1);
+      expect(countMemories(db)).toBe(1);
+      db.close();
+    });
+
+    it('routes a non-git cwd to _unassigned', async () => {
+      const db = freshDb();
+      const { root, spool } = dirs();
+      const cwd = mkdtempSync(join(tmpdir(), 'nexus-nogit-'));
+      const p = makeTranscript(SIGNAL_TRANSCRIPT);
+      await reflect(db, { session_id: 'r-ng', transcript_path: p, project: 'proj', cwd },
+        { routing: 'on', extractFindings: found([], [route()]), inbox: { root, spool } });
+      const files = filesUnder(root);
+      expect(files).toHaveLength(1);
+      expect(readFileSync(files[0], 'utf8')).toContain('repo: _unassigned');
       db.close();
     });
 

@@ -21,7 +21,9 @@ import type { MemoryType } from './core/types.js';
 import type { ConsolidateResult } from './core/consolidate.js';
 import type { DistillResult } from './core/distill.js';
 
-export const DAEMON_PROTOCOL_VERSION = 1;
+// 2: recall_by_query takes `record`, returns `scores`; /record_recall added. An old daemon would
+// ignore `record: false` and double-record, so skew must shut it down.
+export const DAEMON_PROTOCOL_VERSION = 2;
 
 export const ROUTES = {
   health: '/health',              // liveness only — reserved, unauthenticated, never anything else
@@ -29,6 +31,7 @@ export const ROUTES = {
   search: '/search',
   context: '/context',
   recall: '/recall',
+  recordRecall: '/record_recall', // prompt-runner.ts, after the injection was delivered
   recallByQuery: '/recall_by_query', // new — used by capture/prompt-runner.ts
   shared: '/shared',
   setInit: '/set_init',
@@ -96,10 +99,19 @@ export interface RecallByQueryRequest {
   limit?: number;
   excludeIds?: string[];
   sessionId?: string | null; // for the recall ledger — additive, no version bump
+  record?: boolean; // false = caller records via /record_recall once delivered
 }
 export interface RecallByQueryResponse {
   markdown: string;
   itemIds: string[]; // memory ids recalled, for the caller's injected-state dedup
+  scores: number[];  // parallel to itemIds, for /record_recall
+}
+
+// ── /record_recall ───────────────────────────────────────────────────
+export interface RecordRecallRequest {
+  sessionId: string | null;
+  memoryIds: string[];
+  scores?: number[];
 }
 
 // ── /shared, /project ────────────────────────────────────────────────

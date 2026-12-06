@@ -129,8 +129,8 @@ export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {
       SELECT
         SUM(CASE WHEN ts >= datetime('now','-7 days') THEN 1 ELSE 0 END) AS i7,
         SUM(CASE WHEN ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS i30,
-        SUM(CASE WHEN helped IS NOT NULL THEN 1 ELSE 0 END) AS judged,
-        SUM(CASE WHEN helped = 1 THEN 1 ELSE 0 END) AS helped,
+        SUM(CASE WHEN helped IS NOT NULL AND ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS judged,
+        SUM(CASE WHEN helped = 1 AND ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS helped,
         COUNT(DISTINCT CASE WHEN ts >= datetime('now','-30 days') THEN memory_id END) AS d30
       FROM recall_events
     `).get() as { i7: number | null; i30: number | null; judged: number | null; helped: number | null; d30: number | null };

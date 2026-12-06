@@ -70,6 +70,33 @@ describe('daemon-server', () => {
     expect(res.status).toBe(400);
   });
 
+  it('/record_recall writes prompt recall_events with scores', async () => {
+    handle = await startDaemon({ port: 0 }, { db });
+    const token = await tokenFor();
+    const res = await fetch(`http://127.0.0.1:${handle.port}/record_recall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Nexus-Token': token },
+      body: JSON.stringify({ sessionId: 's1', memoryIds: ['a', 'b'], scores: [0.9, 0.5] }),
+    });
+    expect(res.status).toBe(200);
+    const rows = db.prepare(`SELECT session_id, memory_id, source, rank, score FROM recall_events ORDER BY rank`).all();
+    expect(rows).toEqual([
+      { session_id: 's1', memory_id: 'a', source: 'prompt', rank: 0, score: 0.9 },
+      { session_id: 's1', memory_id: 'b', source: 'prompt', rank: 1, score: 0.5 },
+    ]);
+  });
+
+  it('/record_recall without memoryIds returns 400', async () => {
+    handle = await startDaemon({ port: 0 }, { db });
+    const token = await tokenFor();
+    const res = await fetch(`http://127.0.0.1:${handle.port}/record_recall`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Nexus-Token': token },
+      body: JSON.stringify({ sessionId: 's1' }),
+    });
+    expect(res.status).toBe(400);
+  });
+
   it('/stats returns 200 with authorized token', async () => {
     handle = await startDaemon({ port: 0 }, { db });
     const token = await tokenFor();

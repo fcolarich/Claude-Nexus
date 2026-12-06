@@ -25,8 +25,14 @@ import { extractMemories, extractFindings, type Extractor, type FindingsExtracto
 import { readDecisionIndex } from './docspine.js';
 import { buildDestinationDigest } from './destination-digest.js';
 import { writeInboxEntry, type WriteOpts } from './inbox.js';
-import { resolveGitProjectRoot } from '../core/project-root.js';
+import { findGitRoot } from '../core/project-root.js';
 import { basename } from 'path';
+
+/** Environment/identity dumps are not findings. Drops whole candidates; this is not secret redaction. */
+export function isEnvironmentDump(c: { title: string; body: string }): boolean {
+  // `git@host` and `https://user@host` are remotes, not a person's address.
+  return /(?<![A-Z0-9._%+\-/])(?!git@)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(`${c.title}\n${c.body}`) || /session context|session summary/i.test(c.title);
+}
 
 export interface ReflectOptions {
   session_id: string;
@@ -184,7 +190,7 @@ export async function reflect(
   const extractionText = window.text;
 
   const routingOn = (deps.routing ?? cfg.routing) === 'on';
-  const repoPath = opts.cwd ? resolveGitProjectRoot(opts.cwd) : undefined;
+  const repoPath = opts.cwd ? findGitRoot(opts.cwd) ?? undefined : undefined;
   const digest = routingOn ? buildDestinationDigest(repoPath) : '';
   const decisions = routingOn ? [] : readDecisionIndex(opts.cwd);
 
@@ -229,7 +235,7 @@ export async function reflect(
   // both fail is the cursor held.
   let routed = 0;
   try {
-    for (const route of rawRoutes) {
+    for (const route of rawRoutes.filter(r => !isEnvironmentDump(r))) {
       writeInboxEntry({
         kind: route.kind,
         repo: repoPath ? basename(repoPath) : '_unassigned',
@@ -248,7 +254,7 @@ export async function reflect(
     return holdCursor('inbox write', err);
   }
 
-  const candidates = rawCandidates;
+  const candidates = rawCandidates.filter(c => !isEnvironmentDump(c));
 
   let inserted = 0;
   let merged = 0;

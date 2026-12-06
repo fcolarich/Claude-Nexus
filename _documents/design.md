@@ -20,3 +20,5 @@
 | [DDR-013](decisions/ddr-20261103095138-b0-finding-taxonomy-six-route-kinds-four-memory-kinds.md) | Finding taxonomy: six route kinds, four memory kinds, one decision order | 2026-11-03 | accepted |
 | [DDR-014](decisions/ddr-20261104001447-8a-memory-claim-settlement-claimed-retry-or-removed-n.md) | Memory claim settlement: claimed, retry or removed, never marked with none | 2026-11-04 | accepted |
 | [DDR-015](decisions/ddr-20261111034746-90-auto-injected-recall-is-floored-on-the-final-score.md) | Auto-injected recall is floored on the final score (recall.min_score 0.1) | 2026-11-11 | accepted |
+| [DDR-016](decisions/ddr-20261206175829-52-capture-drops-environment-dumps.md) | Capture drops environment dumps | 2026-12-06 | accepted |
+| [DDR-017](decisions/ddr-20261206175829-ec-recall-score-floor-02-trial.md) | Recall score floor 0.2 (trial) | 2026-12-06 | accepted |

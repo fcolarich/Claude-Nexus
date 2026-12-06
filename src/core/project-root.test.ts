@@ -3,7 +3,26 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const execFileSyncMock = vi.fn();
 vi.mock('child_process', () => ({ execFileSync: (...args: unknown[]) => execFileSyncMock(...args) }));
 
-const { resolveGitProjectRoot, resolveProjectSlug, cwdToProjectSlug } = await import('./project-root.js');
+const { findGitRoot, resolveGitProjectRoot, resolveProjectSlug, cwdToProjectSlug } = await import('./project-root.js');
+
+describe('findGitRoot', () => {
+  beforeEach(() => execFileSyncMock.mockReset());
+
+  it('returns the repo root for a git cwd', () => {
+    execFileSyncMock.mockReturnValue('../.git\n');
+    expect(findGitRoot('C:\\Fran\\claude-nexus\\src')).toBe('C:\\Fran\\claude-nexus');
+  });
+
+  it('returns null when git fails (non-git dir)', () => {
+    execFileSyncMock.mockImplementationOnce(() => { throw new Error('fatal: not a git repository'); });
+    expect(findGitRoot('C:\\tmp\\local_abc')).toBeNull();
+  });
+
+  it('returns null on empty git output', () => {
+    execFileSyncMock.mockReturnValue('\n');
+    expect(findGitRoot('C:\\tmp\\x')).toBeNull();
+  });
+});
 
 describe('resolveGitProjectRoot', () => {
   beforeEach(() => execFileSyncMock.mockReset());

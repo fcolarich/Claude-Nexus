@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { openDatabase, initializeSchema } from './database.js';
 import { insertMemory, embedMemory, type MemoryInput } from './memories.js';
-import { distillMemories, buildEligibleQuery, countEligible, cursorClause, coverageShortfall, hasEscapeDamage, resolveScope, type ResolvedScope } from './distill.js';
+import { distillMemories, buildEligibleQuery, countEligible, cursorClause, coverageShortfall, hasEscapeDamage, MAX_MERGED_BODY_CHARS, formatDistillResult, resolveScope, type ResolvedScope } from './distill.js';
 
 function freshDb() {
   const db = openDatabase(':memory:');
@@ -1075,6 +1075,42 @@ describe('distillMemories scope of the merged memory', () => {
     expect(r.created).toBe(1);
     const merged = db.prepare(`SELECT scope, project FROM memories WHERE superseded_by IS NULL`).get();
     expect(merged).toEqual({ scope: 'global', project: null });
+    db.close();
+  });
+});
+
+describe('distillMemories — oversize merge cap', () => {
+  const seed = () => {
+    const db = freshDb();
+    insertMemory(db, { ...base, title: 'One', body: 'ALPHA first phrasing' });
+    insertMemory(db, { ...base, title: 'Two', body: 'BETA second phrasing' });
+    return db;
+  };
+  const distilledCount = (db: ReturnType<typeof freshDb>) =>
+    (db.prepare(`SELECT COUNT(*) c FROM memories WHERE distilled_at IS NOT NULL`).get() as { c: number }).c;
+
+  it('skips a merge whose body exceeds MAX_MERGED_BODY_CHARS, keeping originals live and stamped', async () => {
+    const db = seed();
+    const huge = async () => JSON.stringify({
+      title: 'Big', body: 'ALPHA ' + 'x'.repeat(MAX_MERGED_BODY_CHARS), memory_type: 'convention',
+      scope: 'project', decay_class: 'stable', tags: [],
+    });
+    const r = await distillMemories(db, undefined, fakeEmbed, huge, confirmedGuard);
+    expect(r.skippedOversize).toBe(1);
+    expect(r.created).toBe(0);
+    expect(liveCount(db)).toBe(2);
+    expect(distilledCount(db)).toBe(2);
+    expect(formatDistillResult(r)).toContain('1 skipped as oversize');
+    db.close();
+  });
+
+  it('treats a {"skip": true} reply the same way', async () => {
+    const db = seed();
+    const r = await distillMemories(db, undefined, fakeEmbed, async () => '{"skip": true}', confirmedGuard);
+    expect(r.skippedOversize).toBe(1);
+    expect(r.created).toBe(0);
+    expect(liveCount(db)).toBe(2);
+    expect(distilledCount(db)).toBe(2);
     db.close();
   });
 });

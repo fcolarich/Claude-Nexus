@@ -76,6 +76,47 @@ function renderFull(m: Memory, withId = false): string {
   return `## [${m.memory_type}] ${m.title}${badge}${id}\n${m.body}\n`;
 }
 
+function queryTerms(query: string): Set<string> {
+  return new Set((query.toLowerCase().match(/[a-z0-9_.-]+/g) ?? []).filter(t => t.length >= 3));
+}
+
+/**
+ * Shrinks a long memory body to the segments that overlap the query most,
+ * kept in original order, so one mega-memory cannot flood the prompt.
+ */
+export function trimToRelevant(body: string, query: string, maxChars: number, id: string): string {
+  const suffix = `\n...(trimmed, id ${id})`;
+  const budget = Math.max(0, maxChars - suffix.length);
+  let sep = '\n\n';
+  let segs = body.split(/\n\s*\n/);
+  if (segs.length === 1) {
+    sep = ' ';
+    segs = body.split(/(?<=[.!?])\s+/);
+  }
+  const terms = queryTerms(query);
+  const scored = segs.map((text, idx) => {
+    const lower = text.toLowerCase();
+    let score = 0;
+    for (const t of terms) if (lower.includes(t)) score++;
+    return { text, idx, score };
+  }).sort((a, b) => b.score - a.score || a.idx - b.idx);
+
+  const picked: { text: string; idx: number }[] = [];
+  let used = 0;
+  for (const seg of scored) {
+    const cost = seg.text.length + (picked.length ? sep.length : 0);
+    if (picked.length === 0) {
+      picked.push({ idx: seg.idx, text: seg.text.slice(0, budget) });
+      used = picked[0].text.length;
+    } else if (used + cost <= budget) {
+      picked.push(seg);
+      used += cost;
+    }
+  }
+  picked.sort((a, b) => a.idx - b.idx);
+  return picked.map(p => p.text).join(sep) + suffix;
+}
+
 function titleLine(m: Memory): string {
   return `- [${m.memory_type}] ${m.title}`;
 }
@@ -213,6 +254,8 @@ export async function recallByQuery(
   opts: {
     project?: string | null; query: string; limit?: number; minSimilarity?: number;
     excludeIds?: string[]; rerankFn?: typeof rerankDocuments; sessionId?: string | null;
+    // false = the caller records recall_events itself, once the injection was actually delivered.
+    record?: boolean;
     // Eval hook (scripts/retrieval-eval.mjs): replaces how the FTS, vector and trigram lists are fused.
     fuseFn?: (lists: { fts: number[]; vec: number[]; tri: number[] }) => Array<{ id: number; score: number }>;
   }
@@ -230,6 +273,13 @@ export async function recallByQuery(
   const minSimilarity = opts.minSimilarity ?? cfg.min_similarity;
   const project = opts.project ?? '';
   const exclude = new Set(opts.excludeIds ?? []);
+  // The ledger, not the hook's state file, is the session's dedup source: it survives
+  // concurrent hook writes, and distill repoints its rows onto merged ids.
+  if (opts.sessionId) {
+    const seen = db.prepare(`SELECT DISTINCT memory_id FROM recall_events WHERE session_id = ?`)
+      .all(opts.sessionId) as { memory_id: string }[];
+    for (const r of seen) exclude.add(r.memory_id);
+  }
   const scopeClause = `(m.scope IN ('global','shared') OR (m.scope='project' AND m.project = @project))`;
   const doRerank = opts.rerankFn ?? rerankDocuments;
 
@@ -410,19 +460,32 @@ export async function recallByQuery(
     .slice(0, Math.min(limit, cfg.prompt_limit));
   if (top.length === 0) return empty;
 
-  const items: RecalledItem[] = top.map(({ m, score }) => ({ memory: m, score, mode: 'full' as const }));
+  // Trim long bodies, then walk in rank order under a total character budget.
+  // An over-budget item is skipped, not a stop: a smaller later one may fit.
+  const items: RecalledItem[] = [];
+  let usedChars = 0;
+  for (const { m, score } of top) {
+    const body = m.body.length > cfg.prompt_max_chars_per_memory
+      ? trimToRelevant(m.body, opts.query, cfg.prompt_max_chars_per_memory, m.id)
+      : m.body;
+    if (items.length > 0 && usedChars + body.length > cfg.prompt_max_chars) continue;
+    usedChars += body.length;
+    items.push({ memory: body === m.body ? m : { ...m, body }, score, mode: 'full' as const });
+  }
   const HEADER = '# Recalled Memory\n';
   const parts: string[] = [HEADER.trim()];
   for (const i of items) parts.push(renderFull(i.memory).trim());
   // Named tag so the model can tell injected memory from the user's own words.
   const markdown = items.length ? `<nexus-recalled-memory>\n${parts.join('\n\n')}\n</nexus-recalled-memory>` : parts.join('\n\n');
 
-  recordRecallEvents(db, {
-    sessionId: opts.sessionId ?? null,
-    source: 'prompt',
-    memoryIds: items.map(i => i.memory.id),
-    scores: items.map(i => i.score),
-  });
+  if (opts.record !== false) {
+    recordRecallEvents(db, {
+      sessionId: opts.sessionId ?? null,
+      source: 'prompt',
+      memoryIds: items.map(i => i.memory.id),
+      scores: items.map(i => i.score),
+    });
+  }
 
   return { items, markdown, tokenEstimate: estTokens(markdown), total: hydrated.length };
 }

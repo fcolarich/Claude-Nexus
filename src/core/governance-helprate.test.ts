@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import Database from 'better-sqlite3';
 import { openDatabase, initializeSchema } from './database.js';
-import { governByHelpRate, retireNeverHelped, CONFIDENCE_FLOOR } from './governance.js';
+import { governByHelpRate, retireNeverHelped, findDeadWeight, retireDeadWeight, CONFIDENCE_FLOOR } from './governance.js';
 import { recordRecallEvents, recordRecallVerdict } from './recall-events.js';
 
 // ── Test setup ────────────────────────────────────────────────────────
@@ -310,6 +310,95 @@ describe('retireNeverHelped', () => {
 		judge(db, 'm', ['s1', 's2', 's3']);
 		judge(db, 'm', ['s4'], true);
 		expect(retireNeverHelped(db)).toBe(0);
+		db.close();
+	});
+});
+
+describe('findDeadWeight / retireDeadWeight', () => {
+	const judge = (db: Database.Database, id: string, n: number, helped = false) => {
+		for (let i = 0; i < n; i++) {
+			recordRecallEvents(db, { sessionId: `${id}-s${i}`, source: 'prompt', memoryIds: [id] });
+			recordRecallVerdict(db, `${id}-s${i}`, id, helped);
+		}
+	};
+	const set = (db: Database.Database, id: string, sql: string) => db.prepare(`UPDATE memories SET ${sql} WHERE id = ?`).run(id);
+	const daysAgo = (n: number) => `datetime('now', '-${n} days')`;
+	const reasons = (db: Database.Database) => Object.fromEntries(findDeadWeight(db).map((r) => [r.id, r.reason]));
+
+	it('never_helped: floored confidence, 5 judged, none helped', () => {
+		const db = freshDb();
+		seedMemory(db, { id: 'hit', confidence: CONFIDENCE_FLOOR });
+		judge(db, 'hit', 5);
+		expect(reasons(db)).toEqual({ hit: 'never_helped' });
+		db.close();
+	});
+
+	it('never_helped near-misses: 4 judged, one helped, above floor, verdicts before created_at', () => {
+		const db = freshDb();
+		seedMemory(db, { id: 'four', confidence: CONFIDENCE_FLOOR });
+		judge(db, 'four', 4);
+		seedMemory(db, { id: 'helped', confidence: CONFIDENCE_FLOOR });
+		judge(db, 'helped', 4);
+		judge(db, 'helped', 1, true);
+		seedMemory(db, { id: 'above', confidence: 0.5 });
+		judge(db, 'above', 5);
+		seedMemory(db, { id: 'early', confidence: CONFIDENCE_FLOOR });
+		judge(db, 'early', 5);
+		set(db, 'early', `created_at = '2099-01-01T00:00:00.000Z'`);
+		expect(reasons(db)).toEqual({});
+		db.close();
+	});
+
+	it('never retires a memory only because it was never recalled (DDR-20261019225703-8b)', () => {
+		const db = freshDb();
+		seedMemory(db, { id: 'old' });
+		set(db, 'old', `created_at = ${daysAgo(400)}`);
+		expect(reasons(db)).toEqual({});
+		db.close();
+	});
+
+	it('unreviewed: pending older than 30 days; 29 days and approved are near-misses', () => {
+		const db = freshDb();
+		seedMemory(db, { id: 'stale', review_status: 'pending' });
+		set(db, 'stale', `created_at = ${daysAgo(31)}`);
+		seedMemory(db, { id: 'fresh', review_status: 'pending' });
+		set(db, 'fresh', `created_at = ${daysAgo(29)}`);
+		seedMemory(db, { id: 'ok' });
+		set(db, 'ok', `created_at = ${daysAgo(31)}`);
+		recordRecallEvents(db, { sessionId: 's', source: 'prompt', memoryIds: ['ok'] });
+		expect(reasons(db)).toEqual({ stale: 'unreviewed' });
+		db.close();
+	});
+
+	it('a memory matching several rules is reported once, first rule wins', () => {
+		const db = freshDb();
+		seedMemory(db, { id: 'multi', confidence: CONFIDENCE_FLOOR, review_status: 'pending' });
+		judge(db, 'multi', 5);
+		set(db, 'multi', `created_at = ${daysAgo(100)}`);
+		// events were recorded "now", after created_at, so never_helped applies
+		const found = findDeadWeight(db);
+		expect(found).toHaveLength(1);
+		expect(found[0].reason).toBe('never_helped');
+		db.close();
+	});
+
+	it('dryRun reports counts but retires nothing; apply moves rows to memories_retired', () => {
+		const db = freshDb();
+		seedMemory(db, { id: 'old', confidence: CONFIDENCE_FLOOR });
+		judge(db, 'old', 5);
+		seedMemory(db, { id: 'stale', review_status: 'pending' });
+		set(db, 'stale', `created_at = ${daysAgo(31)}`);
+
+		const dry = retireDeadWeight(db, { dryRun: true });
+		expect(dry).toMatchObject({ neverHelped: 1, unreviewed: 1 });
+		expect(dry.ids.sort()).toEqual(['old', 'stale']);
+		expect(db.prepare(`SELECT COUNT(*) n FROM memories`).get()).toEqual({ n: 2 });
+
+		const res = retireDeadWeight(db);
+		expect(res.ids.sort()).toEqual(['old', 'stale']);
+		expect(db.prepare(`SELECT COUNT(*) n FROM memories`).get()).toEqual({ n: 0 });
+		expect(db.prepare(`SELECT COUNT(*) n FROM memories_retired`).get()).toEqual({ n: 2 });
+		expect(db.prepare(`SELECT COUNT(*) n FROM diagnostics WHERE type = 'stale'`).get()).toEqual({ n: 2 });
 		db.close();
 	});
 });

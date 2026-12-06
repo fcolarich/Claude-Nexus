@@ -106,10 +106,15 @@ async function main(): Promise<void> {
 	if (client) {
 		try {
 			const result = await withDeadline(
-				client.recallByQuery({ project, query: prompt, limit: 5, excludeIds, sessionId })
+				client.recallByQuery({ project, query: prompt, limit: 5, excludeIds, sessionId, record: false })
 			);
 			if (result && result.itemIds.length > 0 && result.markdown.trim()) {
 				emit(result.markdown, result.itemIds);
+				// Recorded only after delivery: a result that lost the deadline race must
+				// leave no ledger row, or it reads as injected and its later delivery as a repeat.
+				try {
+					await withDeadline(client.recordRecall({ sessionId: sessionId || null, memoryIds: result.itemIds, scores: result.scores }));
+				} catch { /* the ledger must never break the prompt */ }
 			}
 			return; // proxy path succeeded (even if empty) — skip the degraded fallback
 		} catch { /* fall through to degraded */ }
@@ -117,13 +122,20 @@ async function main(): Promise<void> {
 
 	const { openDatabase } = await import('../core/database.js');
 	const { recallByQuery } = await import('../core/recall.js');
+	const { recordRecallEvents } = await import('../core/recall-events.js');
 	const db = openDatabase(process.env.NEXUS_DB);
 	try {
 		const result = await withDeadline(
-			recallByQuery(db, { project, query: prompt, limit: 5, excludeIds, sessionId })
+			recallByQuery(db, { project, query: prompt, limit: 5, excludeIds, sessionId, record: false })
 		);
 		if (!result || result.items.length === 0 || !result.markdown.trim()) return;
 		emit(result.markdown, result.items.map(i => i.memory.id));
+		recordRecallEvents(db, {
+			sessionId: sessionId || null,
+			source: 'prompt',
+			memoryIds: result.items.map(i => i.memory.id),
+			scores: result.items.map(i => i.score),
+		});
 	} finally {
 		db.close();
 	}

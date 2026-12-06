@@ -29,6 +29,11 @@ export function cwdToProjectSlug(cwd: string): string | null {
  * — callers must never block on this.
  */
 export function resolveGitProjectRoot(cwd: string): string {
+	return findGitRoot(cwd) ?? cwd;
+}
+
+/** Like resolveGitProjectRoot but null (not the raw cwd) when cwd is not in a git repo. */
+export function findGitRoot(cwd: string): string | null {
 	try {
 		const commonDir = execFileSync('git', ['-C', cwd, 'rev-parse', '--git-common-dir'], {
 			encoding: 'utf-8',
@@ -36,10 +41,10 @@ export function resolveGitProjectRoot(cwd: string): string {
 			windowsHide: true,
 			stdio: ['ignore', 'pipe', 'ignore'],
 		}).trim();
-		if (!commonDir) return cwd;
+		if (!commonDir) return null;
 		return dirname(resolve(cwd, commonDir));
 	} catch {
-		return cwd;
+		return null;
 	}
 }
 

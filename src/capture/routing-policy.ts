@@ -111,6 +111,8 @@ export const DECISION_ORDER: string[] = [
 	'Unsure it is worth keeping: KEEP it as a memory (or route it when it fits a route kind); being unsure is never a reason to drop. Unsure between route kinds: pick the most specific one.',
 ];
 
+export const NEVER_RECORD_RULE = 'Never record the session\'s environment (OS, shell, working directory, model name or knowledge cutoff), the user\'s identity or contact details, or a summary of what the session did. Record only the durable fact itself.';
+
 function kindLines(): string {
 	return KINDS.map((k) => {
 		const extra = k.class === 'memory' ? ` memory_type: ${(k.memoryTypes ?? []).join(' | ')}.` : '';
@@ -126,6 +128,8 @@ ${kindLines()}
 
 Decide in this order and stop at the first rule that applies:
 ${DECISION_ORDER.map((d, i) => `${i + 1}. ${d}`).join('\n')}
+
+${NEVER_RECORD_RULE}
 
 Dropped findings are simply left out of the output.`;
 }
@@ -150,6 +154,8 @@ ${KINDS.map((k) => `- **${k.kind}**: ${k.description}`).join('\n')}
 ## Decision order
 
 ${DECISION_ORDER.map((d, i) => `${i + 1}. ${d}`).join('\n')}
+
+${NEVER_RECORD_RULE}
 
 ## Writing an inbox entry
 

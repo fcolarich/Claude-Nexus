@@ -45,3 +45,21 @@ describe('getNexusConfig — reranker endpoint', () => {
 		expect(getNexusConfig().reranker.endpoint).toMatch(/\/upstream\/qwen3-reranker-0\.6b\/rerank$/);
 	});
 });
+
+describe('getNexusConfig - recall defaults', () => {
+	beforeEach(() => {
+		vi.resetModules();
+	});
+
+	it('defaults min_score 0.2 and the prompt size budgets when yaml omits recall', async () => {
+		vi.doMock('fs', () => ({
+			existsSync: vi.fn().mockReturnValue(true),
+			readFileSync: vi.fn().mockReturnValue('embedding:\n  model: test-model\n'),
+		}));
+		const { getNexusConfig } = await import('./config.js');
+		const r = getNexusConfig().recall;
+		expect(r.min_score).toBe(0.2);
+		expect(r.prompt_max_chars).toBe(3000);
+		expect(r.prompt_max_chars_per_memory).toBe(1500);
+	});
+});

@@ -45,7 +45,7 @@ import { consolidateDue, markConsolidate, DEFAULT_CONSOLIDATE_STATE } from './co
 import { confirmMemoryDuplicate } from './core/memory-dedup-confirm.js';
 import { callModel } from './core/llm.js';
 import { formatCaptureStatus, formatRecallLedger } from './mcp/format.js';
-import { getRecallLedgerStats } from './core/recall-events.js';
+import { getRecallLedgerStats, recordRecallEvents } from './core/recall-events.js';
 import { distillMemories, formatDistillResult } from './core/distill.js';
 import {
   DAEMON_PROTOCOL_VERSION,
@@ -58,6 +58,7 @@ import {
   type RecallRequest,
   type RecallByQueryRequest,
   type RecallByQueryResponse,
+  type RecordRecallRequest,
   type ProjectRequest,
   type SetInitRequest,
   type SessionsRequest,
@@ -398,12 +399,24 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
       limit: body.limit,
       excludeIds: body.excludeIds,
       sessionId: body.sessionId ?? null,
+      record: body.record,
     });
     const responseBody: RecallByQueryResponse = {
       markdown: result.markdown,
       itemIds: result.items.map(i => i.memory.id),
+      scores: result.items.map(i => i.score),
     };
     writeJson(res, 200, responseBody);
+  }
+
+  async function handleRecordRecall(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = (await readJsonBody(req)) as Partial<RecordRecallRequest>;
+    if (!Array.isArray(body.memoryIds)) {
+      writeError(res, 400, 'bad_request', 'missing or invalid required field: memoryIds');
+      return;
+    }
+    recordRecallEvents(db, { sessionId: body.sessionId ?? null, source: 'prompt', memoryIds: body.memoryIds, scores: body.scores });
+    writeJson(res, 200, { text: 'ok' } satisfies TextResponse);
   }
 
   async function handleShared(_req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -615,7 +628,7 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
     const r = await serialize(() => consolidateChain, (p) => { consolidateChain = p; }, () =>
       consolidateMemoriesFn(db, undefined, undefined, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel))
     );
-    const text = `Consolidation complete: ${r.embedded} embedded, ${r.merged} merged, ${r.pruned} pruned, ${r.demoted} demoted, ${r.reinforced} reinforced, ${r.retired} retired (never helped), ${r.deadRefs} demoted (dead file refs), ${r.contradictionPairsChecked} contradiction pair(s) checked (${r.contradictionsFlagged} flagged, ${r.contradictionsSuperseded} superseded).`;
+    const text = `Consolidation complete: ${r.embedded} embedded, ${r.merged} merged, ${r.pruned} pruned, ${r.demoted} demoted, ${r.reinforced} reinforced, ${r.retired} retired (never helped), ${r.deadWeight.neverHelped + r.deadWeight.unreviewed} retired as dead weight (${r.deadWeight.neverHelped} never helped, ${r.deadWeight.unreviewed} unreviewed), ${r.deadRefs} demoted (dead file refs), ${r.contradictionPairsChecked} contradiction pair(s) checked (${r.contradictionsFlagged} flagged, ${r.contradictionsSuperseded} superseded).`;
     writeJson(res, 200, { ...r, text } satisfies ConsolidateResponse);
   }
 
@@ -665,6 +678,7 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
     [ROUTES.context]: 'POST',
     [ROUTES.recall]: 'POST',
     [ROUTES.recallByQuery]: 'POST',
+    [ROUTES.recordRecall]: 'POST',
     [ROUTES.shared]: 'POST',
     [ROUTES.setInit]: 'POST',
     [ROUTES.project]: 'POST',
@@ -715,6 +729,7 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
       case ROUTES.context: return handleContext(req, res);
       case ROUTES.recall: return handleRecall(req, res);
       case ROUTES.recallByQuery: return handleRecallByQuery(req, res);
+      case ROUTES.recordRecall: return handleRecordRecall(req, res);
       case ROUTES.shared: return handleShared(req, res);
       case ROUTES.setInit: return handleSetInit(req, res);
       case ROUTES.project: return handleProject(req, res);

@@ -75,7 +75,7 @@ function seedMemory(db: Database.Database, o: SeedOverrides): string {
 		superseded_by: o.superseded_by ?? null,
 		review_status: o.review_status ?? 'approved',
 		content_hash: `hash-${o.id}`,
-		created_at: OLD_TIMESTAMP,
+		created_at: new Date().toISOString(),
 		updated_at: OLD_TIMESTAMP,
 	});
 	return o.id;
@@ -177,6 +177,7 @@ describe('consolidateMemories', () => {
 		expect(result.merged).toBe(1);
 		expect(result.demoted).toBe(1);
 		expect(result.reinforced).toBe(1);
+		expect(result.deadWeight).toEqual({ neverHelped: 0, unreviewed: 0 });
 		expect(result.contradictionsFlagged).toBe(1);
 		expect(result.contradictionPairsChecked).toBe(1);
 

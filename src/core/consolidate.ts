@@ -18,7 +18,7 @@ import { getNexusConfig } from './config.js';
 import { generateEmbedding } from './embeddings.js';
 import { embedUnindexedMemories, findSimilarMemory, normalize } from './memories.js';
 import { retireDeadRefs } from './dead-refs.js';
-import { governByHelpRate, retireNeverHelped, detectContradictions, type HaikuFn } from './governance.js';
+import { governByHelpRate, retireNeverHelped, retireDeadWeight, detectContradictions, type HaikuFn } from './governance.js';
 import { callModel } from './llm.js';
 import { confirmMemoryDuplicate, type MemoryDuplicateVerdict } from './memory-dedup-confirm.js';
 
@@ -44,6 +44,7 @@ export interface ConsolidateResult {
   reinforced: number; // high help-rate memories reinforced
   retired: number;
   deadRefs: number;
+  deadWeight: { neverHelped: number; unreviewed: number };
   contradictionsFlagged: number;      // memory pairs confirmed as contradicting
   contradictionPairsChecked: number;  // candidate pairs sent to the LLM
   contradictionsSuperseded: number;
@@ -187,10 +188,11 @@ export async function consolidateMemories(
   // 4. Govern by help-rate: demote low performers, reinforce high performers.
   const { demoted, reinforced } = governByHelpRate(db);
   const retired = retireNeverHelped(db);
+  const { neverHelped, unreviewed } = retireDeadWeight(db);
   const deadRefs = retireDeadRefs(db);
 
   // 5. Detect contradictions among 'related' pairs (gated behind DDR-005).
   const { contradictionsFlagged, contradictionPairsChecked, contradictionsSuperseded } = await detectContradictions(db, haikuFn);
 
-  return { embedded, merged, pruned, demoted, reinforced, retired, deadRefs, contradictionsFlagged, contradictionPairsChecked, contradictionsSuperseded };
+  return { embedded, merged, pruned, demoted, reinforced, retired, deadRefs, deadWeight: { neverHelped, unreviewed }, contradictionsFlagged, contradictionPairsChecked, contradictionsSuperseded };
 }

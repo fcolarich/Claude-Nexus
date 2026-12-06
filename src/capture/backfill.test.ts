@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { writeFileSync, mkdtempSync, existsSync } from 'fs';
 import { join, basename } from 'path';
 import { tmpdir } from 'os';
+import { execFileSync } from 'child_process';
 import Database from 'better-sqlite3';
 import { openDatabase, initializeSchema } from '../core/database.js';
 import { selectBackfillSessions, backfillSessions } from './backfill.js';
@@ -92,6 +93,8 @@ describe('backfillSessions', () => {
     const db = freshDb();
     insertSession(db, { id: 's1', messages: 20, jsonl: makeTranscript() });
     const cwd = mkdtempSync(join(tmpdir(), 'nexus-bf-repo-'));
+    // Non-git cwds route to _unassigned, so the repo must be real.
+    execFileSync('git', ['init', '-q', cwd]);
     db.prepare(`UPDATE sessions SET cwd = ? WHERE session_id = 's1'`).run(cwd);
     const root = join(mkdtempSync(join(tmpdir(), 'nexus-bf-inbox-')), 'inbox');
     const r = await backfillSessions(db, {}, {

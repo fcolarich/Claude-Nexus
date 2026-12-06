@@ -12,3 +12,4 @@
 | [NOTE-004](notes/note-004-evaluate-mxbai-embed-large-vs-embeddinggemma.md) | Evaluate mxbai-embed-large vs embeddinggemma | 2026-07-27 | open |
 | [NOTE-005](notes/note-20260730134513-3b-preference-preservation-addendum-to-extraction-sys.md) | Preference-preservation addendum to extraction SYSTEM_PROMPT | 2026-07-30 | open |
 | [NOTE-006](notes/note-20260808002947-32-gemma312b-evaluated-as-nightly-distill-merge-model.md) | gemma3:12b evaluated as nightly distill merge model -- not viable | 2026-08-08 | open |
+| [NOTE-007](notes/note-20261206175806-bd-2026-12-helped-rate-drop-attribution.md) | 2026-12 helped-rate drop attribution | 2026-12-06 | open |

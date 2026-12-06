@@ -47,3 +47,6 @@
 | [ADR-040](decisions/adr-20261103102315-28-routing-ships-on-by-default-nexus-promotions-and-n.md) | Routing ships on by default; nexus_promotions and nexus_mark_promoted are removed | 2026-11-03 | accepted |
 | [ADR-041](decisions/adr-20261104001446-49-distill-wall-clock-budget-below-the-mcp-timeout-no.md) | Distill wall-clock budget below the MCP timeout; no silent in-process fallback | 2026-11-04 | accepted |
 | [ADR-042](decisions/adr-20261110172014-31-remove-vcc-auto-compaction-vcc-bridge-post-extract.md) | Remove VCC auto-compaction: vcc-bridge, post-extraction parallel shrink, backfill script | 2026-11-10 | accepted |
+| [ADR-043](decisions/adr-20261206175747-1b-auto-injected-recall-has-a-character-budget.md) | Auto-injected recall has a character budget | 2026-12-06 | accepted |
+| [ADR-044](decisions/adr-20261206175747-74-dead-weight-retirement.md) | Dead-weight retirement | 2026-12-06 | accepted |
+| [ADR-045](decisions/adr-20261206182458-ab-prompt-recall-dedups-per-session-on-recall-events.md) | Prompt recall dedups per session on recall_events and records only delivered injections | 2026-12-06 | accepted |

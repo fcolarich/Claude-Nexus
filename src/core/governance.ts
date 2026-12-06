@@ -8,6 +8,7 @@
 
 import Database from 'better-sqlite3';
 import { callModel, parseJsonLoose } from './llm.js';
+import { retireMemory } from './retire.js';
 
 export const MIN_EVALUATIONS = 5;
 export const LOW_THRESHOLD = 0.3;
@@ -132,6 +133,54 @@ export function retireNeverHelped(db: Database.Database): number {
 		}
 	})();
 	return retired;
+}
+
+export const DEAD_MIN_JUDGED = 5;
+export type DeadWeightReason = 'never_helped' | 'unreviewed';
+
+/** Live memories that cost recall space and earn nothing. A memory matching several rules is reported once, in rule order. */
+export function findDeadWeight(db: Database.Database): { id: string; title: string; reason: DeadWeightReason }[] {
+	const seen = new Set<string>();
+	const out: { id: string; title: string; reason: DeadWeightReason }[] = [];
+	const collect = (rows: { id: string; title: string }[], reason: DeadWeightReason) => {
+		for (const r of rows) {
+			if (seen.has(r.id)) continue;
+			seen.add(r.id);
+			out.push({ id: r.id, title: r.title, reason });
+		}
+	};
+	collect(db.prepare(`
+		SELECT m.id, m.title
+		FROM memories m JOIN recall_events e ON e.memory_id = m.id AND julianday(e.ts) >= julianday(m.created_at)
+		WHERE m.superseded_by IS NULL AND m.confidence <= ?
+		GROUP BY m.id
+		HAVING COUNT(e.helped) >= ? AND COALESCE(SUM(e.helped = 1), 0) = 0
+	`).all(CONFIDENCE_FLOOR, DEAD_MIN_JUDGED) as { id: string; title: string }[], 'never_helped');
+	// No rule for never-recalled memories: non-use is not irrelevance, recall is query-driven (DDR-20261019225703-8b).
+	collect(db.prepare(`
+		SELECT m.id, m.title FROM memories m
+		WHERE m.superseded_by IS NULL AND m.review_status = 'pending'
+			AND julianday(m.created_at) < julianday('now', '-30 days')
+	`).all() as { id: string; title: string }[], 'unreviewed');
+	return out;
+}
+
+export function retireDeadWeight(db: Database.Database, opts: { dryRun?: boolean } = {}):
+	{ neverHelped: number; unreviewed: number; ids: string[] } {
+	const found = findDeadWeight(db);
+	const res = { neverHelped: 0, unreviewed: 0, ids: [] as string[] };
+	const diag = db.prepare(`INSERT INTO diagnostics (type, atom_id, message, details) VALUES ('stale', NULL, ?, ?)`);
+	for (const r of found) {
+		if (!opts.dryRun) {
+			const { retired } = retireMemory(db, r.id, 'dead-weight', r.reason);
+			if (retired.length === 0) continue;
+			diag.run(`Retired as dead weight (${r.reason}): ${r.title}`, JSON.stringify({ reason: r.reason, memory_id: r.id }));
+		}
+		res.ids.push(r.id);
+		if (r.reason === 'never_helped') res.neverHelped++;
+		else res.unreviewed++;
+	}
+	return res;
 }
 
 interface ContradictionCandidate {
