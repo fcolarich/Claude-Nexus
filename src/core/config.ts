@@ -56,6 +56,7 @@ export interface NexusConfig {
     prompt_max_chars: number; // total memory-body characters injected per prompt
     prompt_max_chars_per_memory: number; // longer bodies are trimmed to the query-relevant segments
     diversity_cosine: number; // skip an injected candidate this cosine-close to an already selected one; 0 disables
+    gate: 'off' | 'on';       // deterministic pre-check: skip recall for slash-only, acknowledgement and pasted-blob prompts
     lane_weighting: 'off' | 'on'; // per-query RRF lane weights: identifier queries favour FTS/trigram, prose favours vector
   };
   capture: {
@@ -156,6 +157,7 @@ const DEFAULTS: NexusConfig = {
     prompt_max_chars: 3000,
     prompt_max_chars_per_memory: 1500,
     diversity_cosine: 0,
+    gate: 'off',
     lane_weighting: 'off',
   },
   capture: {

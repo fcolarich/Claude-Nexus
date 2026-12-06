@@ -418,7 +418,7 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
       writeError(res, 400, 'bad_request', 'missing or invalid required field: memoryIds');
       return;
     }
-    recordRecallEvents(db, { sessionId: body.sessionId ?? null, source: 'prompt', memoryIds: body.memoryIds, scores: body.scores });
+    recordRecallEvents(db, { sessionId: body.sessionId ?? null, source: 'prompt', memoryIds: body.memoryIds, scores: body.scores, prompt: typeof body.prompt === 'string' ? body.prompt : undefined });
     writeJson(res, 200, { text: 'ok' } satisfies TextResponse);
   }
 

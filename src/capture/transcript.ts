@@ -221,3 +221,43 @@ export function readTranscriptWindow(jsonlPath: string, fromIndex: number): Tran
 
   return { text, chunks, rawLines: scrubbed, totalLines, newLines: scrubbed.length, hasSignal, truncated };
 }
+
+export interface UserPrompt { ts: number; text: string }
+
+/**
+ * Every real user-typed prompt in a session JSONL, in file order, with its epoch-ms timestamp.
+ * Skips tool results, meta/sidechain entries and harness noise. A slash command (stored as
+ * <command-name>/<command-args> tags) is rebuilt as "/name args", which is what the
+ * UserPromptSubmit hook saw.
+ */
+export function extractUserPrompts(jsonlPath: string): UserPrompt[] {
+  if (!existsSync(jsonlPath)) return [];
+  const out: UserPrompt[] = [];
+  for (const line of readFileSync(jsonlPath, 'utf-8').split('\n')) {
+    if (!line.includes('"user"') && !line.includes('queued_command')) continue;
+    let e: { type?: string; isMeta?: boolean; isSidechain?: boolean; timestamp?: string; message?: { role?: string; content?: unknown }; attachment?: { type?: string; prompt?: unknown } };
+    try { e = JSON.parse(line); } catch { continue; }
+    if (e.isSidechain) continue;
+    const ts = Date.parse(e.timestamp ?? '');
+    if (Number.isNaN(ts)) continue;
+    let raw = '';
+    if (e.type === 'attachment') {
+      // A prompt typed (or a cross-session message received) mid-turn: also fires the hook.
+      if (e.attachment?.type !== 'queued_command' || typeof e.attachment.prompt !== 'string') continue;
+      raw = e.attachment.prompt;
+    } else {
+      if (e.type !== 'user' || e.message?.role !== 'user') continue;
+      const c = e.message.content;
+      if (typeof c === 'string') raw = c;
+      else if (Array.isArray(c)) raw = (c as Block[]).filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n');
+      // Meta entries are harness-written; only a received cross-session message is a hook prompt.
+      if (e.isMeta && !raw.includes('<cross-session-message')) continue;
+    }
+    const name = /<command-name>\s*([^<]+?)\s*<\/command-name>/.exec(raw)?.[1];
+    const text = name
+      ? `${name} ${/<command-args>([\s\S]*?)<\/command-args>/.exec(raw)?.[1] ?? ''}`.trim()
+      : stripNoise(raw);
+    if (text) out.push({ ts, text });
+  }
+  return out.sort((a, b) => a.ts - b.ts); // queued entries are written out of order
+}

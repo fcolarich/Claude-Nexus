@@ -43,6 +43,7 @@ recall:
   prompt_max_chars: 3000        # total memory-body characters injected per prompt
   prompt_max_chars_per_memory: 1500 # longer bodies are trimmed to the query-relevant segments
   diversity_cosine: 0           # skip an injected candidate above this cosine to an already selected one (0 = off; try 0.88). eval-gated
+  gate: off                     # off|on: skip recall for slash-only, acknowledgement and pasted-blob prompts (src/core/recall-gate.ts). measured 2026-12-06 on 7155 judged events: suppresses 1.1% of not-helped vs 1.1% of helped (55 vs 22 events), no discrimination, so off
   lane_weighting: off           # off|on: per-query RRF lane weights (identifier query -> FTS/trigram x1.5, prose -> vector x1.5). eval-gated
   prompt_limit: 3               # max memories auto-injected per prompt (helped-rate by rank: 40/34/14/12/12%)
 

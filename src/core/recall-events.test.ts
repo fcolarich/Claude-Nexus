@@ -3,7 +3,7 @@ import { openDatabase, initializeSchema } from './database.js';
 import { insertMemory, type MemoryInput } from './memories.js';
 import {
   recordRecallEvents, recordRecallVerdict, loadHelpRates, helpMultiplier,
-  repointRecallEvents, getRecallLedgerStats, supersedeChain,
+  repointRecallEvents, getRecallLedgerStats, supersedeChain, redactPrompt,
 } from './recall-events.js';
 
 function freshDb() {
@@ -161,5 +161,25 @@ describe('recall ledger', () => {
     expect(stats.judged).toBe(2);
     expect(stats.helped).toBe(1);
     db.close();
+  });
+});
+
+describe('recall ledger prompt column', () => {
+  it('stores the prompt redacted and truncated for prompt source only', () => {
+    const db = freshDb();
+    const long = 'why does the build fail ' + 'x'.repeat(400);
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: ['a'], prompt: long });
+    recordRecallEvents(db, { sessionId: 's1', source: 'mcp', memoryIds: ['b'], prompt: 'ignored' });
+    const rows = db.prepare(`SELECT memory_id, prompt FROM recall_events ORDER BY id`).all() as { memory_id: string; prompt: string | null }[];
+    expect(rows[0].prompt).toHaveLength(300);
+    expect(rows[1].prompt).toBeNull();
+    db.close();
+  });
+
+  it('redacts credential-shaped text', () => {
+    expect(redactPrompt('use key sk-ant-api03-abcdefghijklmnopqrstuvwx now')).toBe('use key [REDACTED] now');
+    expect(redactPrompt('export API_KEY=abcd1234efgh5678')).toBe('export API_KEY=[REDACTED]');
+    expect(redactPrompt('db at postgres://bob:hunter2secret@host/x')).toBe('db at postgres://bob:[REDACTED]@host/x');
+    expect(redactPrompt('fix the recall hook')).toBe('fix the recall hook');
   });
 });

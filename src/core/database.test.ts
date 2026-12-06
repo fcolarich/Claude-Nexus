@@ -475,6 +475,14 @@ describe('schema migrations', () => {
     db.close();
   });
 
+  it('migration v31: recall_events.prompt column exists', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    expect(columnExists(db, 'recall_events', 'prompt')).toBe(true);
+    expect(schemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
+    db.close();
+  });
+
   it('migration v18: embed_input_hash column exists after initializeSchema', () => {
     const db = openDatabase(':memory:');
     initializeSchema(db);

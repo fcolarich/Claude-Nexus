@@ -112,6 +112,7 @@ export interface RecordRecallRequest {
   sessionId: string | null;
   memoryIds: string[];
   scores?: number[];
+  prompt?: string; // stored redacted + truncated on the ledger row
 }
 
 // ── /shared, /project ────────────────────────────────────────────────

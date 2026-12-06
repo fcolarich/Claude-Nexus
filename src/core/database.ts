@@ -83,7 +83,17 @@ const MIGRATIONS: Migration[] = [
   { version: 28, name: 'memory-versions', up: migrateMemoryVersions },
   { version: 29, name: 'memory-stale-after-verbatim', up: migrateStaleAfterVerbatim },
   { version: 30, name: 'session-digest', up: migrateSessionDigest },
+  { version: 31, name: 'recall-events-prompt', up: migrateRecallEventsPrompt },
 ];
+
+// â”€â”€ Migration 31: prompt text on recall_events â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// Redacted + truncated prompt (see redactPrompt in recall-events.ts) that triggered the
+// injection; makes each judged event a labelled (query, memory, helped) example.
+
+function migrateRecallEventsPrompt(db: Database.Database): void {
+  if (!db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='recall_events'`).get()) return;
+  try { db.exec(`ALTER TABLE recall_events ADD COLUMN prompt TEXT`); } catch {}
+}
 
 // ── Migration 30: rolling session digest ─────────────────────────────
 // One Haiku paragraph per session, searchable across sessions. digest_index is
