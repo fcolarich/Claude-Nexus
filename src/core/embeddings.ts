@@ -96,3 +96,12 @@ export async function generateEmbedding(text: string): Promise<Float32Array | nu
 	}
 	return null;
 }
+
+/**
+ * Embed a search query: configured embedding.query_prefix + text. The cap applies to the
+ * combined string; the query is trimmed, never the prefix.
+ */
+export async function generateQueryEmbedding(text: string): Promise<Float32Array | null> {
+	const prefix = getNexusConfig().embedding.query_prefix ?? '';
+	return generateEmbedding(prefix + text.slice(0, Math.max(0, EMBED_INPUT_MAX_CHARS - prefix.length)));
+}

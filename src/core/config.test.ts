@@ -63,3 +63,27 @@ describe('getNexusConfig - recall defaults', () => {
 		expect(r.prompt_max_chars_per_memory).toBe(1500);
 	});
 });
+
+describe('getNexusConfig â€” embedding.query_prefix', () => {
+	beforeEach(() => {
+		vi.resetModules();
+	});
+
+	it('defaults to empty when yaml omits it', async () => {
+		vi.doMock('fs', () => ({
+			existsSync: vi.fn().mockReturnValue(true),
+			readFileSync: vi.fn().mockReturnValue('embedding:\n  model: test-model\n'),
+		}));
+		const { getNexusConfig } = await import('./config.js');
+		expect(getNexusConfig().embedding.query_prefix).toBe('');
+	});
+
+	it('reads the yaml value', async () => {
+		vi.doMock('fs', () => ({
+			existsSync: vi.fn().mockReturnValue(true),
+			readFileSync: vi.fn().mockReturnValue('embedding:\n  query_prefix: "P: "\n'),
+		}));
+		const { getNexusConfig } = await import('./config.js');
+		expect(getNexusConfig().embedding.query_prefix).toBe('P: ');
+	});
+});

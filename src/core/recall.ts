@@ -12,7 +12,7 @@ import { encode } from 'gpt-tokenizer';
 import { getNexusConfig } from './config.js';
 import { sanitizeFts5Query, trigramFallbackQuery, MEMORIES_FTS_RANK } from './search.js';
 import { effectiveConfidence } from './decay.js';
-import { generateEmbedding } from './embeddings.js';
+import { generateQueryEmbedding } from './embeddings.js';
 import { rerank as rerankDocuments } from './reranker.js';
 import { normalize } from './memories.js';
 import { rrfFuse } from './rrf.js';
@@ -321,7 +321,7 @@ export async function recallByQuery(
   const vecSimMap = new Map<number, number>(); // rowid → cosine similarity
   const vecMemMap = new Map<number, Memory>();  // rowid → hydrated Memory (pre-loaded)
 
-  const queryVec = await generateEmbedding(opts.query);
+  const queryVec = await generateQueryEmbedding(opts.query);
   const vecTable = db.prepare(
     `SELECT name FROM sqlite_master WHERE type='table' AND name='memories_vec'`
   ).get();

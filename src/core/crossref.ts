@@ -7,7 +7,7 @@
 import type Database from 'better-sqlite3';
 import { buildBm25Corpus, rrfMerge } from './links.js';
 import type { RankedResult } from './links.js';
-import { generateEmbedding } from './embeddings.js';
+import { generateQueryEmbedding } from './embeddings.js';
 import type { LinkType } from './types.js';
 
 export interface CrossrefOptions {
@@ -30,7 +30,7 @@ export async function crossref(db: Database.Database, query: string, opts: Cross
   // Dense KNN over atoms_vec
   const denseResults: RankedResult[] = [];
   try {
-    const vec = await generateEmbedding(query);
+    const vec = await generateQueryEmbedding(query);
     if (vec) {
       const { vecToBlob, normalize } = await import('./memories.js');
       const blob = vecToBlob(normalize(vec));

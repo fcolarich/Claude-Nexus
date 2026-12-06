@@ -12,6 +12,9 @@ embedding:
   model: mxbai-embed-large
   dimensions: 1024          # must match the vec0 table width (memories_vec / atoms_vec)
   timeout_ms: 15000
+  # Prepended to search QUERIES only (stored documents stay unprefixed). mxbai-embed-large
+  # expects "Represent this sentence for searching relevant passages: ". '' = off.
+  query_prefix: ''
 
 # Reflector — distills session transcripts into typed memories.
 #   provider: claude-agent-sdk  -> drives the local `claude` CLI (OAuth / Max plan, no API key)

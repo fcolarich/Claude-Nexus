@@ -33,6 +33,8 @@ export interface NexusConfig {
     model: string;
     dimensions: number;
     timeout_ms: number;
+    /** Prepended to search queries only (never stored documents). mxbai wants "Represent this sentence for searching relevant passages: ". Empty = off. */
+    query_prefix: string;
   };
   extraction: {
     provider: string;
@@ -120,6 +122,7 @@ const DEFAULTS: NexusConfig = {
     model: 'mxbai-embed-large',
     dimensions: 1024,
     timeout_ms: 15000,
+    query_prefix: '',
   },
   extraction: {
     provider: 'claude-agent-sdk',
