@@ -72,7 +72,7 @@ Or run `/update-project-docs` after a change and let the doc-sync agent route it
 | `src/daemon-protocol.ts` | Shared wire contract (routes, types, protocol version) between daemon-server.ts and daemon-client.ts |
 | `src/daemon-auth.ts` | Daemon token auth — `~/.claude/memories/daemon-token`, `X-Nexus-Token` header |
 | `src/web/server.ts` | Express REST API server, port 3210; serves built dashboard from dist-frontend/ |
-| `src/cli/index.ts` | CLI entry point — index, search, context, list, health, stats, sessions, watch, backfill, prune-narration, migrate-projects |
+| `src/cli/index.ts` | CLI entry point — index, search, context, list, health, stats, sessions, watch, backfill, digest, prune-narration, migrate-projects |
 | `src/capture/origin.ts` | Origin classifier — decides whether a session may capture at all (scheduled-task + command denylists, `NEXUS_NO_CAPTURE`). Used by `reflect()` and by `scripts/purge-origin.mjs` (ADR-20260802200851-8e) |
 | `scripts/purge-origin.mjs` | Retroactive purge of memories from excluded-origin sessions. Dry-run by default; `--apply` snapshots via VACUUM INTO first |
 | `src/core/database.ts` | SQLite init, migrations, schema_version management |
@@ -87,6 +87,8 @@ Or run `/update-project-docs` after a change and let the doc-sync agent route it
 | `src/capture/archive-apply.ts` | Deterministic apply step for the decide-only `nexus-archivist` agent: validation, lock, git gates, writers, local commits (never push), retire (ADR-20261103095103-5c) |
 | `src/capture/export.ts` | Exports memories as markdown mirror files; prunes stale project export buckets with no live memories |
 | `src/capture/project-migrate.ts` | Merges fragmented project buckets onto their git-root-resolved canonical slug (ADR-013) |
+| `src/capture/digest.ts` | Rolling per-session digest (≤120-word Haiku paragraph, own cursor `digest_index`) on SessionEnd/PreCompact and via `nexus digest`; never a memory, never injected (ADR-20261206211609-aa) |
+| `src/core/session-search.ts` | `searchSessionDigests`: RRF over digest FTS + vec with recency boost; backs `nexus_sessions(query)` and dashboard session search |
 | `src/capture/prompt-runner.ts` | UserPromptSubmit hook — embeds prompt, injects relevance-floored recall (top 3-5, per-session dedup) |
 | `src/core/identifiers.ts` | Deterministic code-like identifier extraction — never lost across merges, never touched by a model |
 | `src/core/memory-versions.ts` | Append-only `memory_versions` log of memory text changes (old/new title+body, reason, actor); no FK, written in the same transaction as each change (ADR-20261206192942-9e) |

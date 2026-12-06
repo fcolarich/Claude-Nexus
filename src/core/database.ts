@@ -86,7 +86,7 @@ const MIGRATIONS: Migration[] = [
   { version: 31, name: 'recall-events-prompt', up: migrateRecallEventsPrompt },
 ];
 
-// â”€â”€ Migration 31: prompt text on recall_events â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Migration 31: prompt text on recall_events ─────────────────────────
 // Redacted + truncated prompt (see redactPrompt in recall-events.ts) that triggered the
 // injection; makes each judged event a labelled (query, memory, helped) example.
 

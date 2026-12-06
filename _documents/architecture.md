@@ -52,3 +52,5 @@
 | [ADR-045](decisions/adr-20261206182458-ab-prompt-recall-dedups-per-session-on-recall-events.md) | Prompt recall dedups per session on recall_events and records only delivered injections | 2026-12-06 | accepted |
 | [ADR-046](decisions/adr-20261206192942-9e-append-only-memory-versions-log-written-in-the-sam.md) | Append-only memory_versions log written in the same transaction as every text change | 2026-12-06 | accepted |
 | [ADR-047](decisions/adr-20261206195122-65-migration-29-memoriesstale-after-verbatim-and-from.md) | Migration 29: memories.stale_after, verbatim and from_correction; merges copy them in code | 2026-12-06 | accepted |
+| [ADR-048](decisions/adr-20261206211609-aa-rolling-per-session-digest-with-cross-session-sear.md) | Rolling per-session digest with cross-session search (migration 30); session_messages_fts dropped | 2026-12-06 | accepted |
+| [ADR-049](decisions/adr-20261206214835-cf-migration-31-recall-eventsprompt-stores-the-redact.md) | Migration 31: recall_events.prompt stores the redacted, truncated prompt behind each prompt-time injection | 2026-12-06 | accepted |

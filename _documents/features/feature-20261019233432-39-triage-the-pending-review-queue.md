@@ -1,10 +1,10 @@
 ---
 id: FEAT-20261019233432-39
 title: Triage the pending review queue
-status: planned
+status: cancelled
 date: 2026-10-19
 links: []
 tags: ["capture", "review"]
 ---
 
-1296 pending memories, oldest 142 days, never recalled (pending is excluded from recall). Options: dashboard batch review, or a one-time Haiku triage that approves clear keepers and rejects the rest. Rejected rows are hard-deleted by consolidate (a human-said-no semantic), so automated rejection needs a decision first.
+Cancelled 2026-12-06: moot. Live pending memories are 92, all captured the same day; the old 1296-row backlog was superseded or distilled away. Pending is the normal review state for fresh low-confidence captures.

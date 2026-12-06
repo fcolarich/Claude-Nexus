@@ -13,7 +13,7 @@ Maintained via the `update-file-map` skill.
 | `src/daemon-protocol.ts` | Shared wire contract between `daemon-server.ts` and `daemon-client.ts` — `ROUTES` map, `DAEMON_PROTOCOL_VERSION`, request/response types |
 | `src/daemon-auth.ts` | Daemon token auth — `~/.claude/memories/daemon-token`, `X-Nexus-Token` header, timing-safe compare, origin-header rejection |
 | `src/web/server.ts` | Express REST API server, port 3210; serves built dashboard from dist-frontend/; `/api/consolidate`+`/api/distill` proxy through the daemon with inline fallback |
-| `src/cli/index.ts` | CLI entry point — index, search, context, list, health, stats, sessions, watch, backfill, prune-narration, migrate-projects |
+| `src/cli/index.ts` | CLI entry point — index, search, context, list, health, stats, sessions, watch, backfill, digest, prune-narration, migrate-projects |
 | `hooks/hooks.json` | Claude Code hook manifest — wires UserPromptSubmit (recall) and Stop/PreCompact/SessionEnd (capture) |
 
 ## Key files
@@ -35,6 +35,8 @@ Maintained via the `update-file-map` skill.
 | `src/core/governance.ts` | consolidateMemories() phases 4-5: `governByHelpRate` (confidence demote/reinforce by observed help-rate), `retireNeverHelped`, `retireDeadWeight` (never_helped / unreviewed, ADR-20261206175747-74) and `detectContradictions` (heuristic pre-filter + bounded Haiku confirmation, surfacing-only via `diagnostics` rows, gated behind DDR-005) |
 | `src/core/search.ts` | `hybridSearch`/`hybridSearchMemories` — FTS5 + sqlite-vec retrieval fused via `rrf.ts`; backs the `nexus_search` MCP tool |
 | `src/core/rrf.ts` | Reciprocal Rank Fusion helper — merges ranked FTS5 and vector result lists (k=60) |
+| `src/core/session-search.ts` | `searchSessionDigests`: cross-session search over session digests: RRF over `session_digest_fts` and `session_digest_vec` (cosine floor 0.55) × mild recency boost; backs `nexus_sessions(query)` and the dashboard Sessions search (ADR-20261206211609-aa) |
+| `src/capture/digest.ts` | Rolling per-session digest: folds new transcript lines into a ≤120-word Haiku paragraph on `sessions.digest` (own cursor `digest_index`, origin gate, injection guard); `digestSweep` behind `nexus digest`. Called by `runner.ts` on SessionEnd/PreCompact (ADR-20261206211609-aa) |
 | `src/capture/feedback-judge.ts` | Retrospective feedback judge — feeds `governByHelpRate` demotion/reinforcement signal (DDR-006) |
 | `src/capture/reflector.ts` | Background capture pipeline: reads new transcript lines, calls Haiku, dedup-merges memories; drops environment dumps from memories and routes via `isEnvironmentDump` (DDR-20261206175829-52) |
 | `src/capture/origin.ts` | Origin classifier — decides whether a session may capture at all. Scheduled-task denylist, command/skill denylist (matched on the segment after the last `:`, so plugin-namespaced names hit), noise-cwd exclusion (OS home dir and drive roots), and `NEXUS_NO_CAPTURE`. Fails OPEN on an unreadable transcript. Gate is applied inside `reflect()` so both the hook runner and the web endpoint inherit it (ADR-20260802200851-8e). |
@@ -62,7 +64,7 @@ Maintained via the `update-file-map` skill.
 | `package.json` | Project manifest, scripts, dependencies |
 | `scripts/review-distill.mjs` | Read-only reviewer for `nexus_distill` output — shows each merged memory next to the originals it superseded, via `memories.superseded_by`. Run with `npm run review-distill -- <project-slug> [limit]`. |
 | `scripts/distill-sweep.mjs` | Drives `distillMemories` chunk-by-chunk until `eligibleRemaining` hits 0, importing the current `dist/` build (the long-lived MCP server pins whatever build it started with). Aborts on a stalled cursor or on `clusters > 0 && created == 0` (silent extraction-backend failure). `--merge-model` routes merges at a local Ollama model. `--min-free-vram`/`--vram-poll` park each chunk until the GPU has enough free VRAM (via `nvidia-smi`; no-op if unavailable). `--max-runtime-min` stops at the next chunk boundary once a wall-clock deadline passes, so an unattended run hands the machine back on schedule. `node scripts/distill-sweep.mjs [--limit N] [--project SLUG] [--merge-model M] [--min-free-vram N] [--max-runtime-min N] [--dry-run]`. |
-| `scripts/nightly-distill.ps1` | Task Scheduler wrapper around `distill-sweep.mjs` for the unattended overnight run (GPU-gated, 6h budget, gemma3:12b merge model); logs to `.flow/distill-logs/`, pruned at 30 days. Runs via `pwsh -NonInteractive -NoProfile -File` (not an inline `-Command`) — see NOTE for why. Always exits 0. |
+| `scripts/nightly-distill.ps1` | Task Scheduler wrapper: consolidate, then `nexus digest --limit 50` (session digests), then `distill-sweep.mjs` for the unattended overnight run (GPU-gated, 6h budget, gemma3:12b merge model); logs to `.flow/distill-logs/`, pruned at 30 days. Runs via `pwsh -NonInteractive -NoProfile -File` (not an inline `-Command`) — see NOTE for why. Always exits 0. |
 | `scripts/pre-sweep-snapshot.mjs` | Safety pre-check to run immediately before a sweep: `VACUUM INTO`s a WAL-consistent snapshot of `nexus.db` and records a `--since` rollback anchor (from SQLite's own clock, not the system clock) to `.flow/distill-sweep-anchor.json`. Pairs with `scripts/rollback-distill.mjs`. `node scripts/pre-sweep-snapshot.mjs`. |
 | `scripts/check-merge-model.mjs` | Pre-sweep gate for a candidate merge model — runs the real `mergePrompt()` over clusters with known identifiers and fails any model that drops one. Includes identifier-dense cases mirroring observed failures (ADR-018). `node scripts/check-merge-model.mjs <ollama-model\|configured>`. |
 | `scripts/validate-extraction.mjs` | Permanent eval-gate harness (same pattern as `check-merge-model.mjs`) — runs the real `extractMemories()` against two fixture cases and asserts known facts survive: preference-crowding (NOTE-20260730134513-3b) and phase-section-cue (FEAT-20260730150641-ad). Not part of `npm test` (makes real extraction-model calls); run manually before landing any `extract.ts` SYSTEM_PROMPT change. Replaces 13 one-off `scratch-*.ts`/`.json` files formerly at the repo root. `npm run build && node scripts/validate-extraction.mjs`. |
@@ -90,7 +92,7 @@ Maintained via the `update-file-map` skill.
 | `src/mcp/` | MCP server (thin daemon-proxy) and shared response formatters (`format.ts`) |
 | `src/web/` | Express REST API and route handlers |
 | `src/frontend/` | Svelte 5 SPA dashboard — Dashboard, Memories, Review, Sessions, Search, Plans, Agents, Skills views |
-| `src/cli/` | CLI commands: index, search, context, list, health, stats, sessions, watch, backfill, prune-narration, migrate-projects |
+| `src/cli/` | CLI commands: index, search, context, list, health, stats, sessions, watch, backfill, digest, prune-narration, migrate-projects |
 | `src/indexer/` | Knowledge file scanner and parser — indexes agents, skills, plans, notes from ~/.claude/ |
 | `hooks/` | Claude Code hook scripts and hooks.json manifest |
 | `dist/` | Compiled JS output from tsc — what hooks and MCP server actually run |

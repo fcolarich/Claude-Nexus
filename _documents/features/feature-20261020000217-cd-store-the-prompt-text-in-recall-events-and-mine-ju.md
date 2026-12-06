@@ -1,9 +1,9 @@
 ---
 id: FEAT-20261020000217-cd
 title: Store the prompt text in recall_events and mine judged events into eval cases
-status: planned
+status: implemented
 date: 2026-10-20
-links: ["FEAT-20260924220817-24"]
+links: ["FEAT-20260924220817-24", "ADR-20261206214835-cf"]
 tags: ["recall", "ledger", "eval"]
 ---
 

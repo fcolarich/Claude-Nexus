@@ -127,7 +127,7 @@ new transcript lines, and trivial windows skip the LLM call entirely.
 | `nexus_backfill` | Retroactively extract memories from past sessions (predating the hooks) |
 | `nexus_shared` | Global/shared knowledge for session start |
 | `nexus_set_init` | Toggle the load-at-init flag on a global/shared atom |
-| `nexus_sessions` | List Claude Code sessions |
+| `nexus_sessions` | List Claude Code sessions; with `query` (+ `cwd`/`project`, `limit`), find past sessions by their rolling digest (goal, files, decisions, outcome) across sessions. Drill in with `nexus_search_session` |
 | `nexus_health` | Diagnostics: broken refs, duplicates, orphans, stale memories |
 | `nexus_stats` | Atom / memory / link / session counts |
 | `nexus_reindex` | Force a full re-index of knowledge files |
@@ -201,6 +201,7 @@ npm run nexus -- <command> [options]
 | `sessions` | List indexed sessions (paginated) |
 | `watch` | Watch directories for changes and re-index automatically |
 | `backfill` | Extract memories from past sessions; flags: `--project`, `--min-messages`, `--limit`, `--since`, `--force`, `--dry-run` |
+| `digest` | Write or update per-session digests for idle sessions whose transcript changed since the last pass (also the backfill); flags: `--since` (default 2026-09-01), `--limit` (default 100), `--session <id>`, `--dry-run`. About 1 min and 1-9 Haiku calls per session |
 | `prune-narration` | Remove handoff memories across all projects; flags: `--apply` (default dry-run) |
 | `migrate-projects` | Merge project buckets fragmented by pre-fix slug bugs or subdirectory-per-project sessions, via git-root resolution; flags: `--apply` (default dry-run) |
 | `reindex-memories` | Bulk re-embed existing memories against the current contextual header+body composition (`buildEmbedInput`); hash-skips rows whose composed embed input is unchanged, so a re-run only touches drifted rows. CLI-only — no MCP tool. Flags: `--force` (re-embed every row regardless of hash/vector state), `--limit <n>` (cap rows processed this run, resumable), `--no-snapshot` (skip the pre-embed VACUUM INTO snapshot — removes the only rollback path), `--dry-run` (no snapshot, no model calls — report counts only) |

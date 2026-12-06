@@ -7,6 +7,4 @@ links: []
 tags: ["capture", "judge", "quality", "inbox:127951b6636d"]
 ---
 
-Needs research: pass 1 (Haiku) emits trigger->action->why candidates with evidence; pass 2, a separate judge, keeps or discards each with a reason code (no trigger, derivable from code, already in CLAUDE.md, book/life content, narration, wrong scope). Motivation: audit found 28% of sampled memories were noise and no capture-time relevance gate. Build the replay harness first so the judge can be measured against marked windows (target keep-rate >= 50%). Related: FEAT-057 (instinct-style atomic fields).
-
-Filed from capture entry (session 68449c0b-9043-41a2-b4ff-845349767549).
+The replay harness exists: scripts/eval-arms-sample/run/judge/report.mjs (extraction-arms experiment, including pass-2 arms A3-A6) and scripts/eval-routing-replay.mjs (replay over human-marked windows, --fresh sheet, --score keep-rate). Results (.flow/memory-extraction-eval/report.md, human-check-results.md): on 40 human-checked memories neither pass-2 filter predicted the human keep call (both-keep 2/10 vs both-discard 2/10), and the Opus judge's useful rate is not a valid quality proxy (63% useful vs 22% human keep). Next step: the user marks .flow/memory-extraction-eval/routing-fresh-check.md (104 items), then --score; decide on a second pass only if the keep-rate gap justifies it.

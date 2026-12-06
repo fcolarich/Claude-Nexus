@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Shebang scripts are imported by tests; a CRLF shebang line is a syntax error under Node.
+*.mjs text eol=lf

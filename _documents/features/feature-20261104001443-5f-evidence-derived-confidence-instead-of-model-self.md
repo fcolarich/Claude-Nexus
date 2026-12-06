@@ -1,9 +1,9 @@
 ---
 id: FEAT-20261104001443-5f
 title: Evidence-derived confidence instead of model self-report
-status: planned
+status: implemented
 date: 2026-11-04
-links: ["PROP-20261019-221533"]
+links: ["PROP-20261019-221533", "DDR-20261206214835-1c"]
 tags: ["confidence", "capture", "review-gate", "inbox:7d539195e979"]
 ---
 
