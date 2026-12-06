@@ -57,6 +57,22 @@ export function recordSupersedeVersion(
 	});
 }
 
+/**
+ * Record a scope change. Text is unchanged, so recordMemoryVersion's no-op guard
+ * would skip it; the old to new scope goes in the reason instead. Call in the same transaction.
+ */
+export function recordScopeVersion(
+	db: Database.Database, id: string, oldScope: string, newScope: string, reason: string, actor?: string,
+): boolean {
+	const r = db.prepare(`SELECT title, body FROM memories WHERE id = ?`).get(id) as { title: string; body: string } | undefined;
+	if (!r) return false;
+	db.prepare(`
+		INSERT INTO memory_versions (memory_id, old_title, old_body, new_title, new_body, reason, actor)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`).run(id, r.title, r.body, r.title, r.body, `${reason} (scope ${oldScope} -> ${newScope})`, actor ?? null);
+	return true;
+}
+
 /** Record a memory about to be deleted (new_* null). Call inside the delete transaction, before the delete. */
 export function recordDeleteVersion(db: Database.Database, id: string, reason: string, actor?: string): boolean {
 	const r = db.prepare(`SELECT title, body FROM memories WHERE id = ?`).get(id) as { title: string; body: string } | undefined;

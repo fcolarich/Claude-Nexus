@@ -614,14 +614,14 @@ server.tool(
     }
 
     const db = await getDegradedDb();
-    const { consolidateMemories } = await import('../core/consolidate.js');
+    const { consolidateMemories, formatPromotions } = await import('../core/consolidate.js');
     const { confirmMemoryDuplicate } = await import('../core/memory-dedup-confirm.js');
     const { callModel } = await import('../core/llm.js');
     const r = await consolidateMemories(db, undefined, undefined, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel));
     return {
       content: [{
         type: 'text',
-        text: `Consolidation complete: ${r.embedded} embedded, ${r.merged} merged, ${r.pruned} pruned, ${r.demoted} demoted, ${r.reinforced} reinforced, ${r.retired} retired (never helped), ${r.deadWeight.neverHelped + r.deadWeight.unreviewed} retired as dead weight (${r.deadWeight.neverHelped} never helped, ${r.deadWeight.unreviewed} unreviewed), ${r.deadRefs} demoted (dead file refs), ${r.contradictionPairsChecked} contradiction pair(s) checked (${r.contradictionsFlagged} flagged, ${r.contradictionsSuperseded} superseded).`,
+        text: `Consolidation complete: ${r.embedded} embedded, ${r.merged} merged, ${r.pruned} pruned, ${r.demoted} demoted, ${r.reinforced} reinforced, ${r.retired} retired (never helped), ${r.deadWeight.neverHelped + r.deadWeight.unreviewed} retired as dead weight (${r.deadWeight.neverHelped} never helped, ${r.deadWeight.unreviewed} unreviewed), ${r.deadRefs} demoted (dead file refs), ${r.contradictionPairsChecked} contradiction pair(s) checked (${r.contradictionsFlagged} flagged, ${r.contradictionsSuperseded} superseded).${formatPromotions(r.promotions, r.promotionsApplied)}`,
       }],
     };
   }

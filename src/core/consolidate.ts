@@ -20,7 +20,9 @@ import { embedUnindexedMemories, findSimilarMemory, normalize } from './memories
 import { retireDeadRefs } from './dead-refs.js';
 import { governByHelpRate, retireNeverHelped, retireDeadWeight, detectContradictions, type HaikuFn } from './governance.js';
 import { callModel } from './llm.js';
-import { recordSupersedeVersion, recordDeleteVersion } from './memory-versions.js';
+import { recordSupersedeVersion, recordDeleteVersion, recordScopeVersion } from './memory-versions.js';
+import { effectiveConfidence } from './decay.js';
+import { GLOBAL_ELIGIBLE_TYPES } from '../capture/reflector.js';
 import { confirmMemoryDuplicate, type MemoryDuplicateVerdict } from './memory-dedup-confirm.js';
 
 /**
@@ -36,6 +38,24 @@ export type ConfirmDuplicateFn = (
 ) => Promise<MemoryDuplicateVerdict>;
 
 const CONFIRM_CONCURRENCY = 4;
+const PROMOTE_MIN_CONFIDENCE = 0.8;
+const PROMOTE_MIN_PROJECTS = 2;
+const PROMOTE_GLOBAL_MIN_PROJECTS = 3;
+
+export interface PromotionCandidate {
+  canonicalId: string;
+  copyIds: string[];
+  projects: string[];
+  avgConfidence: number;
+  /** Scope the canonical gets on apply. */
+  targetScope: 'shared' | 'global';
+}
+
+export function formatPromotions(c: PromotionCandidate[] | undefined, applied: boolean | undefined): string {
+  if (!c || c.length === 0) return '';
+  const lines = c.map((p) => `  ${p.canonicalId} -> ${p.targetScope} (copies: ${p.copyIds.join(', ')}; projects: ${p.projects.join(', ')}; avg confidence ${p.avgConfidence.toFixed(2)})`);
+  return `\nCross-project promotion ${applied ? 'applied' : 'proposed (set consolidate.cross_project_promotion: apply to act)'}: ${c.length} cluster(s)\n${lines.join('\n')}`;
+}
 
 export interface ConsolidateResult {
   embedded: number;   // memories given an embedding this run
@@ -49,6 +69,8 @@ export interface ConsolidateResult {
   contradictionsFlagged: number;      // memory pairs confirmed as contradicting
   contradictionPairsChecked: number;  // candidate pairs sent to the LLM
   contradictionsSuperseded: number;
+  promotions: PromotionCandidate[];   // cross-project clusters found (propose) or acted on (apply)
+  promotionsApplied: boolean;
 }
 
 /**
@@ -193,6 +215,12 @@ export async function consolidateMemories(
   };
   await Promise.all(Array.from({ length: CONFIRM_CONCURRENCY }, worker));
 
+  // 3b. Cross-project promotion. Runs after the merge loop, so it is sequential and the
+  //     busy-set guard above (one in-flight pair per memory) holds trivially.
+  const mode = getNexusConfig().consolidate.cross_project_promotion;
+  const promotions = mode === 'off' ? [] : await findPromotions(db, cachedVecs, gone, threshold, confirmDuplicateFn);
+  if (mode === 'apply') applyPromotions(db, promotions);
+
   // 4. Govern by help-rate: demote low performers, reinforce high performers.
   const { demoted, reinforced } = governByHelpRate(db);
   const retired = retireNeverHelped(db);
@@ -202,5 +230,78 @@ export async function consolidateMemories(
   // 5. Detect contradictions among 'related' pairs (gated behind DDR-005).
   const { contradictionsFlagged, contradictionPairsChecked, contradictionsSuperseded } = await detectContradictions(db, haikuFn);
 
-  return { embedded, merged, pruned, demoted, reinforced, retired, deadRefs, deadWeight: { neverHelped, unreviewed }, contradictionsFlagged, contradictionPairsChecked, contradictionsSuperseded };
+  return { embedded, merged, pruned, demoted, reinforced, retired, deadRefs, deadWeight: { neverHelped, unreviewed }, contradictionsFlagged, contradictionPairsChecked, contradictionsSuperseded, promotions, promotionsApplied: mode === 'apply' };
+}
+
+/**
+ * Clusters of approved project-scoped memories stating the same fact in 2+ projects.
+ * Greedy, strongest first: a seed collects every unclaimed memory above the cosine
+ * threshold that the claim-level gate confirms. Seed = canonical. Cosine is a plain
+ * dot product (vectors are normalized); findSimilarMemory only returns one hit and
+ * can't span projects.
+ */
+async function findPromotions(
+  db: Database.Database,
+  vecs: Map<string, Float32Array>,
+  gone: Set<string>,
+  threshold: number,
+  confirm: ConfirmDuplicateFn,
+): Promise<PromotionCandidate[]> {
+  const rows = db.prepare(`
+    SELECT * FROM memories
+    WHERE superseded_by IS NULL AND review_status = 'approved' AND scope = 'project' AND project IS NOT NULL
+  `).all() as (Parameters<typeof effectiveConfidence>[0] & { id: string; body: string; project: string; memory_type: MemoryType })[];
+  const cands = rows
+    .filter((r) => !gone.has(r.id) && vecs.has(r.id))
+    .map((r) => ({ ...r, eff: effectiveConfidence(r) }))
+    .sort((a, b) => b.eff - a.eff);
+
+  const claimed = new Set<string>();
+  const out: PromotionCandidate[] = [];
+  for (const seed of cands) {
+    if (claimed.has(seed.id)) continue;
+    const sv = vecs.get(seed.id)!;
+    const members = [seed];
+    for (const o of cands) {
+      if (o === seed || claimed.has(o.id)) continue;
+      const ov = vecs.get(o.id)!;
+      let dot = 0;
+      for (let i = 0; i < sv.length; i++) dot += sv[i] * ov[i];
+      if (dot < threshold) continue;
+      const verdict = await confirm(
+        db,
+        { id: seed.id, body: seed.body, memory_type: seed.memory_type, confidence: seed.confidence },
+        { id: o.id, body: o.body, memory_type: o.memory_type, confidence: o.confidence },
+      );
+      if (verdict === 'confirmed') members.push(o);
+    }
+    const projects = [...new Set(members.map((m) => m.project))];
+    if (projects.length < PROMOTE_MIN_PROJECTS) continue;
+    const avg = members.reduce((a, m) => a + m.eff, 0) / members.length;
+    if (avg < PROMOTE_MIN_CONFIDENCE) continue;
+    for (const m of members) claimed.add(m.id);
+    // Global only for types the extractor may also capture as global, and only on 3+ projects.
+    const targetScope = GLOBAL_ELIGIBLE_TYPES.has(seed.memory_type) && projects.length >= PROMOTE_GLOBAL_MIN_PROJECTS ? 'global' : 'shared';
+    out.push({ canonicalId: seed.id, copyIds: members.slice(1).map((m) => m.id), projects, avgConfidence: avg, targetScope });
+  }
+  return out;
+}
+
+function applyPromotions(db: Database.Database, promotions: PromotionCandidate[]): void {
+  const rescope = db.prepare(`UPDATE memories SET scope = ?, project = NULL, updated_at = datetime('now') WHERE id = ?`);
+  const supersede = db.prepare(`UPDATE memories SET superseded_by = ?, updated_at = datetime('now') WHERE id = ?`);
+  const link = db.prepare(`INSERT OR IGNORE INTO memory_links (source_id, target_id, link_type, confidence) VALUES (?, ?, 'duplicates', 1.0)`);
+  const reason = 'consolidate:promote-scope';
+  for (const p of promotions) {
+    db.transaction(() => {
+      const old = db.prepare(`SELECT scope, project FROM memories WHERE id = ?`).get(p.canonicalId) as { scope: string; project: string };
+      recordScopeVersion(db, p.canonicalId, `${old.scope}:${old.project}`, p.targetScope, reason, 'consolidate');
+      rescope.run(p.targetScope, p.canonicalId);
+      for (const id of p.copyIds) {
+        recordSupersedeVersion(db, id, p.canonicalId, reason, 'consolidate');
+        supersede.run(p.canonicalId, id);
+        link.run(p.canonicalId, id);
+      }
+    })();
+  }
 }
