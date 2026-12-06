@@ -50,6 +50,48 @@ function seedThree(db: ReturnType<typeof freshDb>) {
   insertMemory(db, { ...base, title: 'Three', body: 'DELTA third', confidence: 0.7 });
 }
 
+describe('size veto (distill.max_body_chars)', () => {
+	const cfg = getNexusConfig().distill;
+	const seedBig = (db: ReturnType<typeof freshDb>) => {
+		insertMemory(db, { ...base, title: 'One', body: 'ALPHA ' + 'z'.repeat(cfg.max_body_chars), confidence: 0.9 });
+		insertMemory(db, { ...base, title: 'Two', body: 'BETA second', confidence: 0.8 });
+	};
+
+	it('leaves a cluster unmerged when a source is over the cap, with no merge call', async () => {
+		const db = freshDb();
+		seedBig(db);
+		let calls = 0;
+		const r = await distillMemories(db, undefined, embed, async (system: string) => { if (system.startsWith('You consolidate')) calls++; return fakeMerge(); }, confirmedGuard);
+		expect(r.sizeVetoed).toBe(1);
+		expect(r.created).toBe(0);
+		expect(calls).toBe(0);
+		expect(liveCount(db)).toBe(2);
+		db.close();
+	});
+
+	it('passes normal-sized sources', async () => {
+		const db = freshDb();
+		insertMemory(db, { ...base, title: 'One', body: 'ALPHA first', confidence: 0.9 });
+		insertMemory(db, { ...base, title: 'Two', body: 'BETA second', confidence: 0.8 });
+		const r = await distillMemories(db, undefined, embed, fakeMerge, confirmedGuard);
+		expect(r.sizeVetoed).toBe(0);
+		expect(r.created).toBe(1);
+		db.close();
+	});
+
+	it('max_body_chars 0 disables the veto', async () => {
+		const prev = cfg.max_body_chars;
+		cfg.max_body_chars = 0;
+		try {
+			const db = freshDb();
+			seedBig(db);
+			const r = await distillMemories(db, undefined, embed, fakeMerge, confirmedGuard);
+			expect(r.sizeVetoed).toBe(0);
+			db.close();
+		} finally { cfg.max_body_chars = prev; }
+	});
+});
+
 describe('topic-coherence veto (distill.min_coherence)', () => {
   it('coherence helper: min pairwise cosine, 1 for fewer than two vectors', () => {
     expect(clusterCoherence([vecA])).toBe(1);

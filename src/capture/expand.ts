@@ -68,6 +68,10 @@ export async function expandMemory(
 		if (mv && isIncoherent([mv, candVec], minCoherence)) return null;
 	}
 
+	// Size veto (chain-compounding guard): never grow an already-large memory.
+	const maxBodyChars = getNexusConfig().distill.max_body_chars;
+	if (maxBodyChars > 0 && match.body.length > maxBodyChars) return null;
+
 	const listing = [match, cand].map((c, i) => `[${i + 1}] ${c.title}\n${c.body}`).join('\n\n');
 	let obj: Record<string, unknown> | null;
 	try {
@@ -77,6 +81,7 @@ export async function expandMemory(
 	}
 	if (!obj || typeof obj.title !== 'string' || typeof obj.body !== 'string'
 		|| hasEscapeDamage(`${obj.title}\n${obj.body}`)) return null;
+	if (maxBodyChars > 0 && obj.body.length > maxBodyChars) return null;
 
 	const memory_type = MEMORY_TYPES.has(obj.memory_type as string) ? obj.memory_type as MemoryType : match.memory_type;
 	const modelScope = SCOPES.has(obj.scope as string) ? obj.scope as AtomScope : match.scope;

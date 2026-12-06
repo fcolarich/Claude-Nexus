@@ -95,6 +95,7 @@ export interface DistillResult {
   merged: number;     // original memories folded into a consolidation
   created: number;    // new consolidated memories written
   rejected: number;   // merges discarded by the coverage gate; their sources left intact
+  sizeVetoed: number;  // clusters left unmerged because a source body already exceeded distill.max_body_chars (chain-compounding guard); no model call made
   coherenceVetoed: number;  // clusters left unmerged because their sources spanned unrelated topics (distill.min_coherence); no model call made
   skippedOversize: number;  // merges skipped for exceeding MAX_MERGED_BODY_CHARS (or a model {"skip":true}); sources left intact and stamped
   sanitized: number;  // verbose singletons tightened in place
@@ -391,7 +392,7 @@ export function formatDistillResult(r: DistillResult): string {
     return `Dry run: ${r.processed} memor${r.processed === 1 ? 'y' : 'ies'} would be processed under scope '${r.scope}'.${remainingNote}`;
   }
   const stopNote = r.interrupted ? ' Stopped early at the time budget; progress so far is saved.' : '';
-  return `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.coherenceVetoed} vetoed as incoherent, ${r.skippedOversize} skipped as oversize, ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${stopNote}${remainingNote}`;
+  return `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.coherenceVetoed} vetoed as incoherent, ${r.sizeVetoed} vetoed as already oversize, ${r.skippedOversize} skipped as oversize, ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${stopNote}${remainingNote}`;
 }
 
 export async function distillMemories(
@@ -409,7 +410,7 @@ export async function distillMemories(
     const countEligibleSnapshot = countEligible(db, scope, since);
     const processed = Math.min(countEligibleSnapshot, clampedLimit);
     return {
-      embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, coherenceVetoed: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
+      embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, coherenceVetoed: 0, sizeVetoed: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
       processed,
       // Projection, not a measurement: a dry run marks nothing, so this is what
       // the real run would leave behind.
@@ -420,7 +421,7 @@ export async function distillMemories(
   }
 
   const dedupThreshold = getNexusConfig().capture.dedup_cosine_threshold;
-  const minCoherence = getNexusConfig().distill.min_coherence;
+  const { min_coherence: minCoherence, max_body_chars: maxBodyChars } = getNexusConfig().distill;
   const { embedded } = await embedUnindexedMemories(db, embedFn);
 
   const { sql, params } = buildEligibleQuery(scope, clampedLimit, since);
@@ -428,7 +429,7 @@ export async function distillMemories(
 
   const assigned = new Set<string>();
   const result: DistillResult = {
-    embedded, clusters: 0, merged: 0, created: 0, rejected: 0, coherenceVetoed: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
+    embedded, clusters: 0, merged: 0, created: 0, rejected: 0, coherenceVetoed: 0, sizeVetoed: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
     processed: all.length,
     eligibleRemaining: 0,  // measured after the sweep advances the cursor, below
     scope: scopeLabel(scope),
@@ -504,6 +505,14 @@ export async function distillMemories(
     const cluster = [m, ...related.map(r => r.memory)].slice(0, MAX_CLUSTER);
     for (const c of cluster) assigned.add(c.id);
     result.clusters++;
+
+    // Size veto: merging into an already-large source compounds hubs (each merge
+    // folds in the previous blob, so bodies and topics only grow). Unlike a
+    // coherence check this needs no vectors, so it holds even when they are missing.
+    if (maxBodyChars > 0 && cluster.some(c => c.body.length > maxBodyChars)) {
+      result.sizeVetoed++;
+      continue;
+    }
 
     // Coherence veto: related-to-the-seed is not related-to-each-other, so a
     // cluster can hold two members far apart. Leave it unmerged and stamped, before
