@@ -21,6 +21,36 @@ export interface RecallEventInput {
   source: RecallSource;
   memoryIds: string[];   // in the order they were injected — index becomes rank
   scores?: number[];
+  prompt?: string;       // prompt-time source only; stored redacted and truncated
+}
+
+const PROMPT_MAX_CHARS = 300;
+
+// Minimal hard redaction (ADR-6f removed the broad scrubber): high-confidence credential
+// formats only. Applied before truncation so a key is never cut into an unmatched stub.
+const SECRET_RES: RegExp[] = [
+  /-----BEGIN[ A-Z]*PRIVATE KEY-----[\s\S]*?(?:-----END[ A-Z]*PRIVATE KEY-----|$)/g,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{22,255}\b/g,
+  /\bxox[baprse]-[A-Za-z0-9-]{10,}\b/g,
+  /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}\b/g,
+  /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/g,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+  /\b(Bearer\s+)[A-Za-z0-9._~+\/-]{20,}=*/gi,
+  /\b([a-z][a-z0-9+.-]*:\/\/[^\s:@\/]+:)[^\s@\/]+(@)/gi,
+  /\b((?:api[_-]?key|secret|token|password|passwd)\s*[=:]\s*)[^\s'"]{8,}/gi,
+];
+
+/** Redact credential-shaped text, collapse whitespace, truncate to ~300 chars. */
+export function redactPrompt(prompt: string): string {
+  let t = prompt;
+  for (const re of SECRET_RES) t = t.replace(re, (...a) => {
+    const groups = a.slice(1, -2).filter((x): x is string => typeof x === 'string');
+    return groups.length ? `${groups[0]}[REDACTED]${groups[1] ?? ''}` : '[REDACTED]';
+  });
+  t = t.replace(/\s+/g, ' ').trim();
+  return t.length > PROMPT_MAX_CHARS ? t.slice(0, PROMPT_MAX_CHARS) : t;
 }
 
 /** Record one injection batch. Best-effort: never throws into a recall path. */
@@ -28,11 +58,12 @@ export function recordRecallEvents(db: Database.Database, input: RecallEventInpu
   if (input.memoryIds.length === 0) return;
   try {
     const stmt = db.prepare(
-      `INSERT INTO recall_events (session_id, memory_id, source, rank, score) VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO recall_events (session_id, memory_id, source, rank, score, prompt) VALUES (?, ?, ?, ?, ?, ?)`
     );
+    const prompt = input.source === 'prompt' && input.prompt?.trim() ? redactPrompt(input.prompt) : null;
     db.transaction(() => {
       input.memoryIds.forEach((id, i) => {
-        stmt.run(input.sessionId, id, input.source, i, input.scores?.[i] ?? null);
+        stmt.run(input.sessionId, id, input.source, i, input.scores?.[i] ?? null, prompt);
       });
     })();
   } catch { /* the ledger must never break recall */ }

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { writeFileSync, mkdtempSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { readTranscriptWindow } from './transcript.js';
+import { readTranscriptWindow, extractUserPrompts } from './transcript.js';
 
 function makeTranscript(entries: object[]): string {
   const dir = mkdtempSync(join(tmpdir(), 'nexus-tx-'));
@@ -186,5 +186,28 @@ describe('content-tool result scrubbing', () => {
       mk([{ type: 'tool_result', tool_use_id: 'unknown', content: 'ORPHAN CONTENT' }], 'user'),
     ]);
     expect(readTranscriptWindow(p, 0).text).not.toContain('ORPHAN CONTENT');
+  });
+});
+
+describe('extractUserPrompts', () => {
+  const at = (timestamp: string, o: object) => ({ timestamp, ...o });
+
+  it('returns typed prompts, queued prompts and slash commands in time order; skips tool results, meta and noise', () => {
+    const p = makeTranscript([
+      at('2026-12-01T10:00:00.000Z', userMsg('fix the recall hook <system-reminder>x</system-reminder>')),
+      at('2026-12-01T10:00:05.000Z', userMsg([{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }])),
+      at('2026-12-01T10:00:06.000Z', { type: 'user', isMeta: true, message: { role: 'user', content: 'meta thing' } }),
+      at('2026-12-01T10:03:00.000Z', { type: 'attachment', attachment: { type: 'queued_command', prompt: 'also run the tests' } }),
+      at('2026-12-01T10:02:00.000Z', userMsg('<command-name>/compact</command-name><command-args></command-args>')),
+    ]);
+    expect(extractUserPrompts(p)).toEqual([
+      { ts: Date.parse('2026-12-01T10:00:00.000Z'), text: 'fix the recall hook' },
+      { ts: Date.parse('2026-12-01T10:02:00.000Z'), text: '/compact' },
+      { ts: Date.parse('2026-12-01T10:03:00.000Z'), text: 'also run the tests' },
+    ]);
+  });
+
+  it('returns [] for a missing file', () => {
+    expect(extractUserPrompts('Z:/nope/missing.jsonl')).toEqual([]);
   });
 });

@@ -551,6 +551,7 @@ export async function recallByQuery(
       source: 'prompt',
       memoryIds: items.map(i => i.memory.id),
       scores: items.map(i => i.score),
+      prompt: opts.query,
     });
   }
 

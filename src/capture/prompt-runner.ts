@@ -15,6 +15,7 @@ import { join } from 'path';
 import { homedir } from 'os';
 import { getNexusConfig } from '../core/config.js';
 import { resolveProjectSlug } from '../core/project-root.js';
+import { shouldSkipRecall } from '../core/recall-gate.js';
 import { ensureDaemonReady } from '../daemon-client.js';
 
 async function readStdin(): Promise<string> {
@@ -83,6 +84,7 @@ async function main(): Promise<void> {
 
 	// Gate 1: skip trivial prompts ("yes", "ok", "do it") — nothing to match on.
 	if (prompt.split(/\s+/).filter(Boolean).length < cfg.min_words) return;
+	if (cfg.gate === 'on' && shouldSkipRecall(prompt)) return;
 
 	const project = resolveProjectSlug(payload.cwd || process.cwd()) ?? null;
 	const injected = sessionId ? loadInjected(sessionId) : new Map<string, boolean>();
@@ -113,7 +115,7 @@ async function main(): Promise<void> {
 				// Recorded only after delivery: a result that lost the deadline race must
 				// leave no ledger row, or it reads as injected and its later delivery as a repeat.
 				try {
-					await withDeadline(client.recordRecall({ sessionId: sessionId || null, memoryIds: result.itemIds, scores: result.scores }));
+					await withDeadline(client.recordRecall({ sessionId: sessionId || null, memoryIds: result.itemIds, scores: result.scores, prompt }));
 				} catch { /* the ledger must never break the prompt */ }
 			}
 			return; // proxy path succeeded (even if empty) — skip the degraded fallback
@@ -135,6 +137,7 @@ async function main(): Promise<void> {
 			source: 'prompt',
 			memoryIds: result.items.map(i => i.memory.id),
 			scores: result.items.map(i => i.score),
+			prompt,
 		});
 	} finally {
 		db.close();
