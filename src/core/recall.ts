@@ -82,12 +82,16 @@ export function formatAge(createdAt: string | undefined, now: Date = new Date())
   return months > 24 ? `${Math.floor(days / 365.25)}y old` : `${months}mo old`;
 }
 
+// julianday() is NULL for an unparseable value; such a row stays live rather than vanishing.
+const NOT_EXPIRED = `(m.stale_after IS NULL OR julianday(m.stale_after) IS NULL OR julianday(m.stale_after) > julianday('now'))`;
+
 export function renderFull(m: Memory, withId = false, now: Date = new Date()): string {
   const age = formatAge(m.created_at, now);
   const badge = m.scope === 'global' ? ' [GLOBAL]' : m.scope === 'shared' ? ' [SHARED]' : '';
   const ageLabel = age ? ` (${age})` : '';
   const id = withId ? `\n_id ${m.id}_` : '';
-  return `## [${m.memory_type}] ${m.title}${badge}${ageLabel}${id}\n${m.body}\n`;
+  const said = m.verbatim ? `User said: "${m.verbatim.replace(/\s+/g, ' ').replace(/"/g, "'")}"\n` : '';
+  return `## [${m.memory_type}] ${m.title}${badge}${ageLabel}${id}\n${m.body}\n${said}`;
 }
 
 function queryTerms(query: string): Set<string> {
@@ -170,7 +174,7 @@ export function recallMemories(
       SELECT m.* FROM memories_fts f
       JOIN memories m ON m.rowid = f.rowid
       WHERE memories_fts MATCH @q
-        AND m.review_status = 'approved' AND m.superseded_by IS NULL
+        AND m.review_status = 'approved' AND m.superseded_by IS NULL AND ${NOT_EXPIRED}
         AND ${scopeClause}
       ORDER BY ${MEMORIES_FTS_RANK}
       LIMIT @lim
@@ -179,7 +183,7 @@ export function recallMemories(
   } else {
     rows = db.prepare(`
       SELECT m.* FROM memories m
-      WHERE m.review_status = 'approved' AND m.superseded_by IS NULL
+      WHERE m.review_status = 'approved' AND m.superseded_by IS NULL AND ${NOT_EXPIRED}
         AND ${scopeClause}
     `).all({ project }) as Record<string, unknown>[];
   }
@@ -305,7 +309,7 @@ export async function recallByQuery(
       SELECT m.rowid FROM memories_fts f
       JOIN memories m ON m.rowid = f.rowid
       WHERE memories_fts MATCH @q
-        AND m.review_status = 'approved' AND m.superseded_by IS NULL
+        AND m.review_status = 'approved' AND m.superseded_by IS NULL AND ${NOT_EXPIRED}
         AND ${scopeClause}
       ORDER BY ${MEMORIES_FTS_RANK}
       LIMIT @lim
@@ -321,7 +325,7 @@ export async function recallByQuery(
       SELECT m.rowid FROM memories_tri t
       JOIN memories m ON m.rowid = t.rowid
       WHERE memories_tri MATCH @q
-        AND m.review_status = 'approved' AND m.superseded_by IS NULL
+        AND m.review_status = 'approved' AND m.superseded_by IS NULL AND ${NOT_EXPIRED}
         AND ${scopeClause}
       ORDER BY t.rank
       LIMIT @lim
@@ -356,7 +360,7 @@ export async function recallByQuery(
       const row = db.prepare(`
         SELECT m.* FROM memories m
         WHERE m.rowid = @rowid
-          AND m.review_status = 'approved' AND m.superseded_by IS NULL
+          AND m.review_status = 'approved' AND m.superseded_by IS NULL AND ${NOT_EXPIRED}
           AND ${scopeClause}
       `).get({ rowid: r.rowid, project }) as Record<string, unknown> | undefined;
       if (!row) continue;
@@ -381,7 +385,7 @@ export async function recallByQuery(
   const hydrateStmt = db.prepare(`
     SELECT m.* FROM memories m
     WHERE m.rowid = @rowid
-      AND m.review_status = 'approved' AND m.superseded_by IS NULL
+      AND m.review_status = 'approved' AND m.superseded_by IS NULL AND ${NOT_EXPIRED}
       AND ${scopeClause}
   `);
   const hydrated: { m: Memory; rrfScore: number }[] = [];

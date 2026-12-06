@@ -16,7 +16,7 @@ import Database from 'better-sqlite3';
 import type { AtomScope, MemoryType } from './types.js';
 import { getNexusConfig } from './config.js';
 import { generateEmbedding } from './embeddings.js';
-import { embedUnindexedMemories, findSimilarMemory, normalize } from './memories.js';
+import { embedUnindexedMemories, findSimilarMemory, normalize, mergeVerbatims } from './memories.js';
 import { retireDeadRefs } from './dead-refs.js';
 import { governByHelpRate, retireNeverHelped, retireDeadWeight, detectContradictions, type HaikuFn } from './governance.js';
 import { callModel } from './llm.js';
@@ -142,6 +142,16 @@ export async function consolidateMemories(
     cachedVecs.set(row.id, new Float32Array(row.embedding.buffer, row.embedding.byteOffset, row.embedding.byteLength / 4));
   }
 
+  // The survivor keeps a correction's own words even when the loser held them.
+  const readVerbatim = db.prepare(`SELECT verbatim, from_correction FROM memories WHERE id = ?`);
+  const writeVerbatim = db.prepare(`UPDATE memories SET verbatim = ?, from_correction = ? WHERE id = ?`);
+  const carryVerbatim = (winnerId: string, loserId: string) => {
+    const w = readVerbatim.get(winnerId) as { verbatim: string | null; from_correction: number };
+    const l = readVerbatim.get(loserId) as { verbatim: string | null; from_correction: number };
+    if (!l.verbatim && !l.from_correction) return;
+    writeVerbatim.run(mergeVerbatims(w.verbatim, l.verbatim), w.from_correction | l.from_correction, winnerId);
+  };
+
   const gone = new Set<string>();
   let merged = 0;
 
@@ -200,6 +210,7 @@ export async function consolidateMemories(
           db.transaction(() => {
             recordSupersedeVersion(db, loserId, winnerId, 'consolidate', 'consolidate');
             supersede.run(winnerId, loserId);
+            carryVerbatim(winnerId, loserId);
             link.run(winnerId, loserId);
           })();
           gone.add(loserId);

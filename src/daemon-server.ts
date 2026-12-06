@@ -45,7 +45,8 @@ import { consolidateMemories, formatPromotions } from './core/consolidate.js';
 import { consolidateDue, markConsolidate, DEFAULT_CONSOLIDATE_STATE } from './core/schedule.js';
 import { confirmMemoryDuplicate } from './core/memory-dedup-confirm.js';
 import { callModel } from './core/llm.js';
-import { formatCaptureStatus, formatRecallLedger } from './mcp/format.js';
+import { findExpiredMemories } from './core/governance.js';
+import { formatCaptureStatus, formatExpiredMemories, formatRecallLedger } from './mcp/format.js';
 import { getRecallLedgerStats, recordRecallEvents } from './core/recall-events.js';
 import { distillMemories, formatDistillResult } from './core/distill.js';
 import {
@@ -501,6 +502,7 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
 **Atoms:** ${stats.totalAtoms} | **Links:** ${stats.totalLinks} | **Sessions:** ${stats.totalSessions}
 **Issues:** ${stats.totalDiagnostics}
 ${formatCaptureStatus(stats)}
+${formatExpiredMemories(findExpiredMemories(db))}
 
 ${Object.entries(stats.diagnosticsByType).map(([t, c]) => `- ${t}: ${c}`).join('\n')}
 
@@ -540,6 +542,7 @@ ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}`
       tags: body.tags ?? [],
       promotion_target: 'none',
       load_at_init: body.loadAtInit ?? false,
+      stale_after: body.staleAfter,
     }));
 
     embedMemory(db, id).catch(() => {});
@@ -581,6 +584,7 @@ ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}`
         tags: m.tags ?? body.tags ?? [],
         promotion_target: 'none' as const,
         load_at_init: m.loadAtInit ?? body.loadAtInit ?? false,
+        stale_after: m.staleAfter,
       };
     });
 

@@ -10,6 +10,7 @@ import { callModelStrict, parseJsonLoose } from '../core/llm.js';
 import { getNexusConfig } from '../core/config.js';
 import type { MemoryType, DecayClass, AtomScope, PromotionTarget } from '../core/types.js';
 import { decayFor } from '../core/decay.js';
+import { findInjectionMarkers } from './injection-guard.js';
 import { KINDS, kindDef, renderPromptSection, validPair } from './routing-policy.js';
 
 export interface MemoryCandidate {
@@ -21,6 +22,24 @@ export interface MemoryCandidate {
   confidence: number;
   tags: string[];
   promotion_target: PromotionTarget;
+  stale_after?: string | null;  // ISO date, only for an explicitly time-bound fact
+  verbatim?: string | null;     // the user's own words behind a correction/preference
+}
+
+const VERBATIM_MAX = 400;
+
+/** Optional fields shared by both parsers. A bad date is dropped, never guessed. */
+function parseExtras(o: Record<string, unknown>): { stale_after?: string; verbatim?: string } {
+  const out: { stale_after?: string; verbatim?: string } = {};
+  if (typeof o.stale_after === 'string' && o.stale_after.trim()) {
+    const t = Date.parse(o.stale_after.trim());
+    if (!Number.isNaN(t)) out.stale_after = new Date(t).toISOString();
+  }
+  if (typeof o.verbatim === 'string') {
+    const v = o.verbatim.replace(/\s+/g, ' ').trim().slice(0, VERBATIM_MAX);
+    if (v && findInjectionMarkers(v).length === 0) out.verbatim = v;
+  }
+  return out;
 }
 
 /** Injectable for testing — the Reflector accepts a fake of this shape. */
@@ -100,6 +119,8 @@ For each memory write:
 - body: 1-3 terse sentences or fragments — telegraphic style. Drop articles, filler (just/really/basically/simply), pleasantries, and hedging; lead with the concrete fact and the keywords someone would search for. State the durable lesson AND its WHY. Self-contained — must read clearly with no other context. Dense, keyword-rich bodies retrieve better and cost fewer tokens than verbose prose.
 - confidence: 0.0-1.0. Explicit user statements = high; patterns you inferred = lower.
 - tags: 2-5 short lowercase keywords.
+- stale_after (optional): ISO 8601 date, ONLY when the transcript explicitly states the fact ends (a version pin, "until release X", a temporary workaround with a date). Otherwise omit it or use null. Never invent a date.
+- verbatim (optional): when the memory comes from an explicit user correction or stated preference ("no, use X"), the user's own words, copied exactly, under 300 characters. Otherwise omit it or use null. Never paraphrase.
 
 Rules:
 - Prefer 0 memories over noise. An empty array is the correct answer for a session with nothing durable.
@@ -114,7 +135,7 @@ Rules:
 - Density does not rank memories. A single-sentence durable statement about how the user wants work done (workflow rule, commit/review protocol, tool or communication preference) is EXACTLY as extractable as a multi-paragraph technical failure. Never drop one because the surrounding transcript is technically dense or because it looks small next to the other items.
 - Explicit, unconditional user directives about process ("only do X when I ask", "never do Y") are high-confidence global preferences. Emit them even when they appear once, in passing, and even when the rest of the window is about something unrelated.
 - If the transcript contains "### Phase:" headings (a Flow-structured session), treat each phase section as an independent extraction unit — scan every phase for durable facts rather than skimming the transcript as one flat block. Distinct phases (design/architect/execute/merge) commonly carry distinct ADR/DDR pointers, tool quirks, and decisions.
-- Output STRICT JSON ONLY: an array of objects with keys title, body, memory_type, scope, decay_class, confidence, tags, promotion_target. No prose, no markdown fences.`;
+- Output STRICT JSON ONLY: an array of objects with keys title, body, memory_type, scope, decay_class, confidence, tags, promotion_target, and optionally stale_after, verbatim. No prose, no markdown fences.`;
 
 /** Extract the first top-level JSON array from a model response and validate it. */
 export function parseCandidates(raw: string, maxCandidates: number = MAX_CANDIDATES): MemoryCandidate[] {
@@ -144,7 +165,7 @@ export function parseCandidates(raw: string, maxCandidates: number = MAX_CANDIDA
       ? (o.memory_type as PromotionTarget)
       : PROMOTION_TARGETS.has(o.promotion_target as string) ? (o.promotion_target as PromotionTarget) : 'none';
 
-    out.push({ title: title.slice(0, 120), body, memory_type, scope, decay_class, confidence, tags, promotion_target });
+    out.push({ title: title.slice(0, 120), body, memory_type, scope, decay_class, confidence, tags, promotion_target, ...parseExtras(o) });
     if (out.length >= maxCandidates) break;
   }
   return out;
@@ -261,7 +282,7 @@ export function parseFindings(raw: string, maxItems: number = MAX_CANDIDATES): F
     const tags = Array.isArray(o.tags)
       ? (o.tags as unknown[]).filter(t => typeof t === 'string').map(t => (t as string).toLowerCase()).slice(0, 5)
       : [];
-    out.memories.push({ title: title.slice(0, 120), body, memory_type, scope, decay_class, confidence, tags, promotion_target: 'none' });
+    out.memories.push({ title: title.slice(0, 120), body, memory_type, scope, decay_class, confidence, tags, promotion_target: 'none', ...parseExtras(o) });
   }
   return out;
 }
@@ -279,6 +300,8 @@ Output fields:
 - decay_class (memory kinds only): stable (preferences, conventions), architecture, api_contract, implementation (current state, changes fast)
 - confidence (memory kinds only): 0.0-1.0; explicit user statements high, inferred patterns lower
 - tags (memory kinds only): 2-5 short lowercase keywords
+- stale_after (memory kinds only, optional): ISO 8601 date, ONLY when the transcript explicitly states the fact ends (a version pin, "until release X", a temporary workaround with a date). Otherwise omit or null. Never invent a date.
+- verbatim (memory kinds only, optional): when the finding comes from an explicit user correction or stated preference ("no, use X"), the user's own words, copied exactly, under 300 characters. Otherwise omit or null. Never paraphrase.
 - unity_version (unity-knowledge only): the Unity version the transcript shows, if any
 
 Rules:

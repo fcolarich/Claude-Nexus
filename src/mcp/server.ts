@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import { getNexusConfig } from '../core/config.js';
 import { ensureDaemonReady, type DaemonClient } from '../daemon-client.js';
-import { formatSearchResults, formatCrossrefResults, formatCaptureStatus, formatRecallLedger } from './format.js';
+import { formatSearchResults, formatCrossrefResults, formatCaptureStatus, formatExpiredMemories, formatRecallLedger } from './format.js';
 import { getRecallLedgerStats } from '../core/recall-events.js';
 import type { MemoryType, DecayClass } from '../core/types.js';
 import { injectionRejection } from '../capture/injection-guard.js';
@@ -334,6 +334,7 @@ server.tool(
 
     const db = await getDegradedDb();
     const { getDiagnostics, getStats } = await import('../core/search.js');
+    const { findExpiredMemories } = await import('../core/governance.js');
     const diags = getDiagnostics(db, type, HEALTH_DETAIL_LIMIT);
     const stats = getStats(db);
     const totalForType = type ? (stats.diagnosticsByType[type] ?? 0) : stats.totalDiagnostics;
@@ -343,6 +344,7 @@ server.tool(
 **Atoms:** ${stats.totalAtoms} | **Links:** ${stats.totalLinks} | **Sessions:** ${stats.totalSessions}
 **Issues:** ${stats.totalDiagnostics}
 ${formatCaptureStatus(stats)}
+${formatExpiredMemories(findExpiredMemories(db))}
 
 ${Object.entries(stats.diagnosticsByType).map(([t, c]) => `- ${t}: ${c}`).join('\n')}
 
@@ -391,15 +393,16 @@ server.tool(
     cwd:         z.string().optional().describe('Caller working directory — derives project slug automatically.'),
     confidence:  z.coerce.number().min(0).max(1).optional().describe('Intrinsic confidence 0–1 (default: 0.85)'),
     load_at_init: z.boolean().optional().default(false).describe('If true, always recalled at session start regardless of decay'),
+    stale_after: z.string().optional().describe('ISO 8601 end date for an explicitly time-bound fact (version pin, "until release X"); recall drops the memory after it. Omit for durable facts.'),
   },
-  async ({ title, content, scope, memory_type, atom_type, tags, project, cwd, confidence, load_at_init }) => {
+  async ({ title, content, scope, memory_type, atom_type, tags, project, cwd, confidence, load_at_init, stale_after }) => {
     const rejected = injectionRejection({ title, body: content });
     if (rejected) return { content: [{ type: 'text', text: rejected }], isError: true };
     const client = await getDaemonClient();
     if (client) {
       try {
         const text = await client.remember({
-          title, content, scope, memoryType: memory_type, atomType: atom_type, tags, project, cwd, confidence, loadAtInit: load_at_init,
+          title, content, scope, memoryType: memory_type, atomType: atom_type, tags, project, cwd, confidence, loadAtInit: load_at_init, staleAfter: stale_after,
         });
         return { content: [{ type: 'text', text }] };
       } catch { /* fall through to degraded */ }
@@ -426,6 +429,7 @@ server.tool(
       tags: tags ?? [],
       promotion_target: 'none',
       load_at_init: load_at_init ?? false,
+      stale_after,
     });
 
     embedMemory(db, id).catch(() => {});
@@ -450,6 +454,7 @@ server.tool(
       confidence:   z.coerce.number().min(0).max(1).optional().describe('Intrinsic confidence 0–1 — overrides the top-level default'),
       load_at_init: z.boolean().optional().describe('Overrides the top-level load_at_init default'),
       project:      z.string().optional().describe('Project slug — overrides the top-level/cwd-derived project for this item'),
+      stale_after:  z.string().optional().describe('ISO 8601 end date for an explicitly time-bound fact (version pin, "until release X"); recall drops the memory after it. Omit for durable facts.'),
     })).min(1).max(50).describe('1–50 memories to write in one transaction'),
     scope:        z.enum(['global', 'shared', 'project']).optional().describe('Default scope for all items (default: project)'),
     memory_type:  z.enum(['preference', 'convention', 'failure', 'correction', 'decision', 'insight', 'tool_quirk', 'reference', 'handoff']).optional().describe('Default memory_type for all items (default: insight)'),
@@ -468,7 +473,7 @@ server.tool(
         const text = await client.rememberBatch({
           memories: memories.map(m => ({
             title: m.title, content: m.content, scope: m.scope, memoryType: m.memory_type,
-            tags: m.tags, confidence: m.confidence, loadAtInit: m.load_at_init, project: m.project,
+            tags: m.tags, confidence: m.confidence, loadAtInit: m.load_at_init, project: m.project, staleAfter: m.stale_after,
           })),
           scope, memoryType: memory_type, tags, confidence, loadAtInit: load_at_init, project, cwd,
         });
@@ -498,6 +503,7 @@ server.tool(
         tags: m.tags ?? tags ?? [],
         promotion_target: 'none' as const,
         load_at_init: m.load_at_init ?? load_at_init ?? false,
+        stale_after: m.stale_after,
       };
     });
 

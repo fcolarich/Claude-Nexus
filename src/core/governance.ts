@@ -399,3 +399,11 @@ async function resolveContradiction(db: Database.Database, c: ContradictionCandi
 		return changed > 0;
 	})();
 }
+
+/** Live memories past their stale_after date: hidden from recall, awaiting a human verify or retire. */
+export function findExpiredMemories(db: Database.Database, limit = 20): { count: number; ids: string[] } {
+	const where = `superseded_by IS NULL AND stale_after IS NOT NULL AND julianday(stale_after) <= julianday('now')`;
+	const count = (db.prepare(`SELECT COUNT(*) AS c FROM memories WHERE ${where}`).get() as { c: number }).c;
+	const ids = (db.prepare(`SELECT id FROM memories WHERE ${where} ORDER BY stale_after LIMIT ?`).all(limit) as { id: string }[]).map(r => r.id);
+	return { count, ids };
+}

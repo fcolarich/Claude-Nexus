@@ -84,3 +84,10 @@ export function formatCrossrefResults(entries: CrossrefEntry[]): string {
   }
   return parts.join('\n\n');
 }
+
+/** Health-report line for memories past stale_after; empty when none. */
+export function formatExpiredMemories(e: { count: number; ids: string[] }): string {
+  if (e.count === 0) return '';
+  const more = e.count > e.ids.length ? ` (+${e.count - e.ids.length} more)` : '';
+  return `**Expired memories (past stale_after, hidden from recall):** ${e.count} — ${e.ids.join(', ')}${more}`;
+}
