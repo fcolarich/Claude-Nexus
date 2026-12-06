@@ -74,6 +74,10 @@ export interface NexusConfig {
     /** Rollout switch for the routing extractor; off keeps the legacy prompt and flow. */
     routing: 'off' | 'on';
   };
+  distill: {
+    /** Topic-coherence veto: a merge whose sources fall below this (min pairwise cosine of source vectors) is left unmerged. 0 = off. */
+    min_coherence: number;
+  };
   consolidate: {
     /** Cross-project promotion: off skips it, propose reports candidate clusters only, apply rescopes and merges them. */
     cross_project_promotion: 'off' | 'propose' | 'apply';
@@ -161,6 +165,9 @@ const DEFAULTS: NexusConfig = {
     archivist_propose_only: true,
     routing: 'on',
   },
+  distill: {
+    min_coherence: 0,
+  },
   consolidate: {
     cross_project_promotion: 'propose',
   },
@@ -232,6 +239,7 @@ export function getNexusConfig(): NexusConfig {
     extraction: { ...DEFAULTS.extraction, ...loaded.extraction },
     recall: { ...DEFAULTS.recall, ...loaded.recall },
     capture: { ...DEFAULTS.capture, ...loaded.capture },
+    distill: { ...DEFAULTS.distill, ...loaded.distill },
     consolidate: { ...DEFAULTS.consolidate, ...loaded.consolidate },
     exclude: { ...DEFAULTS.exclude, ...loaded.exclude },
     reranker: {
