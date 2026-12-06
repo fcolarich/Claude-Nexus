@@ -48,6 +48,8 @@ Maintained via the `update-file-map` skill.
 | `src/capture/prompt-runner.ts` | UserPromptSubmit hook — embeds prompt, injects relevance-floored recall (top 3-5, per-session dedup) |
 | `src/mcp/format.ts` | Shared MCP response formatters (`formatSearchResults`/`formatCrossrefResults`) — both proxy and degraded modes render via these, guaranteeing byte-identical output |
 | `src/core/identifiers.ts` | Deterministic code-like identifier extraction (`extractIdentifiers`, `unionIdentifiers`) — Phase 1 structured-memory: identifiers live in their own column, set-unioned in code during merge, never touched by a model (ADR: Phase 1 zero-loss gate) |
+| `src/core/memory-versions.ts` | Append-only `memory_versions` log (`recordMemoryVersion`, `getMemoryVersions`): old/new title+body, reason, actor; no FK so deletes keep history (ADR-20261206192942-9e) |
+| `src/capture/injection-guard.ts` | Deterministic prompt-injection rules (`findInjectionMarkers`, `injectionRejection`); capture drops matches, explicit remember rejects (DDR-20261206192957-77) |
 | `src/core/claims.ts` | Claims data layer — CRUD for the immutable `claims` table (content-addressed ids, `markClaimInvalid`/`embedClaim`), Phase 2 structured-memory |
 | `src/core/claim-dedup.ts` | Claim dedup cascade — `classifyDedupBand` (auto_merge/flag/new), `combinedSimilarity` (embedding+fuzzy blend), `identifiersDisjoint` (any-difference precision veto, ADR-20260820230120-e1) |
 | `src/core/claim-contradiction.ts` | Deterministic numeric-contradiction guard between two claim facts — runs before similarity scoring, no score can override it |

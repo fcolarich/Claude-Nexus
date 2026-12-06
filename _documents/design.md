@@ -22,3 +22,6 @@
 | [DDR-015](decisions/ddr-20261111034746-90-auto-injected-recall-is-floored-on-the-final-score.md) | Auto-injected recall is floored on the final score (recall.min_score 0.1) | 2026-11-11 | accepted |
 | [DDR-016](decisions/ddr-20261206175829-52-capture-drops-environment-dumps.md) | Capture drops environment dumps | 2026-12-06 | accepted |
 | [DDR-017](decisions/ddr-20261206175829-ec-recall-score-floor-02-trial.md) | Recall score floor 0.2 (trial) | 2026-12-06 | accepted |
+| [DDR-018](decisions/ddr-20261206192957-77-deterministic-prompt-injection-guard-on-memory-wri.md) | Deterministic prompt-injection guard on memory writes: 7 rules, drop on capture, reject on explicit remember | 2026-12-06 | accepted |
+| [DDR-019](decisions/ddr-20261206192957-8d-recall-shows-memory-age-and-frames-prompt-injected.md) | Recall shows memory age and frames prompt-injected notes as stale background, not instructions | 2026-12-06 | accepted |
+| [DDR-020](decisions/ddr-20261206192958-b6-keep-the-asymmetric-mxbai-query-prefix-off-embeddi.md) | Keep the asymmetric mxbai query prefix off (embedding.query_prefix defaults to empty) | 2026-12-06 | accepted |

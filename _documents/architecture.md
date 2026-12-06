@@ -50,3 +50,4 @@
 | [ADR-043](decisions/adr-20261206175747-1b-auto-injected-recall-has-a-character-budget.md) | Auto-injected recall has a character budget | 2026-12-06 | accepted |
 | [ADR-044](decisions/adr-20261206175747-74-dead-weight-retirement.md) | Dead-weight retirement | 2026-12-06 | accepted |
 | [ADR-045](decisions/adr-20261206182458-ab-prompt-recall-dedups-per-session-on-recall-events.md) | Prompt recall dedups per session on recall_events and records only delivered injections | 2026-12-06 | accepted |
+| [ADR-046](decisions/adr-20261206192942-9e-append-only-memory-versions-log-written-in-the-sam.md) | Append-only memory_versions log written in the same transaction as every text change | 2026-12-06 | accepted |

@@ -3,7 +3,7 @@ id: FEAT-20261019235350-0c
 title: Run the reranker comparison: stronger cross-encoder vs bge-reranker-v2-m3
 status: planned
 date: 2026-10-19
-links: ["FEAT-002", "FEAT-20260924220817-24"]
+links: ["FEAT-002", "FEAT-20260924220817-24", "PROP-20261020-214901"]
 tags: ["recall", "reranker", "eval"]
 ---
 

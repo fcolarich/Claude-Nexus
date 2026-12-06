@@ -89,6 +89,8 @@ Or run `/update-project-docs` after a change and let the doc-sync agent route it
 | `src/capture/project-migrate.ts` | Merges fragmented project buckets onto their git-root-resolved canonical slug (ADR-013) |
 | `src/capture/prompt-runner.ts` | UserPromptSubmit hook — embeds prompt, injects relevance-floored recall (top 3-5, per-session dedup) |
 | `src/core/identifiers.ts` | Deterministic code-like identifier extraction — never lost across merges, never touched by a model |
+| `src/core/memory-versions.ts` | Append-only `memory_versions` log of memory text changes (old/new title+body, reason, actor); no FK, written in the same transaction as each change (ADR-20261206192942-9e) |
+| `src/capture/injection-guard.ts` | Deterministic prompt-injection rules; capture drops matches, `nexus_remember`/daemon `/remember` reject them (DDR-20261206192957-77) |
 | `src/core/claims.ts` | Claims data layer — immutable claim CRUD (content-addressed ids, `markClaimInvalid`, `embedClaim`) |
 | `src/core/claim-dedup.ts` | Claim dedup cascade — similarity bands, embedding+fuzzy blend, identifier-conflict veto |
 | `src/core/claim-contradiction.ts` | Deterministic numeric-contradiction guard between two claim facts |
