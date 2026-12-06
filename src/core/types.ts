@@ -68,6 +68,9 @@ export interface Memory {
   load_at_init: number;  // 0 | 1
   distilled_at: string | null;  // last distill run that examined this memory; NULL = never
   identifiers: string[];  // code-like tokens, extracted deterministically (src/core/identifiers.ts)
+  stale_after: string | null;  // ISO timestamp; recall drops the memory once past
+  verbatim: string | null;  // the user's own words for a correction/preference; copied through merges, never rewritten
+  from_correction: number;  // 0 | 1
 }
 
 /**

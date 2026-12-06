@@ -29,6 +29,31 @@ export interface MemoryInput {
   // src/core/distill.ts). When omitted, insertMemory extracts deterministically
   // from title+body itself. Callers never generate this list with a model.
   identifiers?: string[];
+  stale_after?: string | null;
+  verbatim?: string | null;
+  from_correction?: boolean | number;
+}
+
+export const VERBATIM_MAX_CHARS = 400;
+
+/** Distinct verbatims joined for a merge survivor, bounded so repeated merges cannot grow without limit. */
+export function mergeVerbatims(...vs: (string | null | undefined)[]): string | null {
+  const distinct = [...new Set(vs.filter((v): v is string => !!v && !!v.trim()).map(v => v.trim()))];
+  if (distinct.length === 0) return null;
+  return distinct.join(' / ').slice(0, VERBATIM_MAX_CHARS * 2);
+}
+
+/** ISO timestamp, or null when absent or unparseable â€” a bad date must never silently expire a memory. */
+export function normalizeStaleAfter(v: string | null | undefined): string | null {
+  if (!v) return null;
+  const t = Date.parse(v);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+}
+
+/** Earliest stale_after of a merge's sources: the survivor must not outlive any time-bound source. */
+export function earliestStale(...ds: (string | null | undefined)[]): string | null {
+  const set = ds.filter((d): d is string => !!d).sort();
+  return set[0] ?? null;
 }
 
 /** Content-addressed id — identical (type, body) collapses to one row. */
@@ -130,10 +155,10 @@ export function insertMemory(db: Database.Database, input: MemoryInput): { id: s
   const res = db.prepare(`
     INSERT OR IGNORE INTO memories
       (id, title, body, memory_type, scope, project, confidence, decay_class,
-       review_status, promotion_target, source_session_id, discovered_from, tags, content_hash, load_at_init, identifiers)
+       review_status, promotion_target, source_session_id, discovered_from, tags, content_hash, load_at_init, identifiers, stale_after, verbatim, from_correction)
     VALUES
       (@id, @title, @body, @memory_type, @scope, @project, @confidence, @decay_class,
-       @review_status, @promotion_target, @source_session_id, @discovered_from, @tags, @content_hash, @load_at_init, @identifiers)
+       @review_status, @promotion_target, @source_session_id, @discovered_from, @tags, @content_hash, @load_at_init, @identifiers, @stale_after, @verbatim, @from_correction)
   `).run({
     id,
     title: input.title,
@@ -151,6 +176,9 @@ export function insertMemory(db: Database.Database, input: MemoryInput): { id: s
     content_hash: contentHash(input.body),
     load_at_init: input.load_at_init ? 1 : 0,
     identifiers: JSON.stringify(identifiers),
+    stale_after: normalizeStaleAfter(input.stale_after),
+    verbatim: input.verbatim?.trim() ? input.verbatim.trim().slice(0, VERBATIM_MAX_CHARS * 2) : null,
+    from_correction: input.from_correction || input.verbatim ? 1 : 0,
   });
   return { id, inserted: res.changes > 0 };
 }

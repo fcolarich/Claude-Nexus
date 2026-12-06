@@ -81,7 +81,19 @@ const MIGRATIONS: Migration[] = [
   { version: 26, name: 'repurge-superseded-vectors', up: migratePurgeSupersededVectors },
   { version: 27, name: 'memories-retired', up: migrateMemoriesRetired },
   { version: 28, name: 'memory-versions', up: migrateMemoryVersions },
+  { version: 29, name: 'memory-stale-after-verbatim', up: migrateStaleAfterVerbatim },
 ];
+
+// ── Migration 29: stale_after expiry + verbatim user corrections ──────
+// stale_after: absolute ISO end date for a time-bound fact (NULL = never).
+// verbatim / from_correction: the user's own words and a flag that keeps them through merges.
+
+function migrateStaleAfterVerbatim(db: Database.Database): void {
+  if (!db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='memories'`).get()) return;
+  for (const col of ['stale_after TEXT', 'verbatim TEXT', 'from_correction INTEGER NOT NULL DEFAULT 0']) {
+    try { db.exec(`ALTER TABLE memories ADD COLUMN ${col}`); } catch {}
+  }
+}
 
 // ── Migration 28: memory version log ─────────────────────────────────
 // Append-only. No foreign key on purpose: deleting a memory must not cascade

@@ -8,7 +8,7 @@
 import Database from 'better-sqlite3';
 import { getNexusConfig } from '../core/config.js';
 import { decayFor } from '../core/decay.js';
-import { insertMemory, embedMemory } from '../core/memories.js';
+import { insertMemory, embedMemory, mergeVerbatims, earliestStale } from '../core/memories.js';
 import { recordSupersedeVersion } from '../core/memory-versions.js';
 import { extractIdentifiers, unionIdentifiers } from '../core/identifiers.js';
 import { mergePrompt, firstJsonObject, hasEscapeDamage, loadStoredVector, MERGE_COVERAGE_FLOOR } from '../core/distill.js';
@@ -33,6 +33,8 @@ export interface ExpandCandidate {
 	body: string;
 	confidence: number;
 	tags: string[];
+	stale_after?: string | null;
+	verbatim?: string | null;
 }
 
 export async function expandMemory(
@@ -86,6 +88,9 @@ export async function expandMemory(
 		load_at_init: match.load_at_init === 1,
 		promotion_target: match.promotion_target,
 		identifiers: unionIdentifiers(match.identifiers, extractIdentifiers(`${cand.title}\n${cand.body}`)),
+		stale_after: earliestStale(match.stale_after, cand.stale_after),
+		verbatim: mergeVerbatims(match.verbatim, cand.verbatim),
+		from_correction: match.from_correction === 1 || !!cand.verbatim,
 	});
 	if (!ins.inserted) return null;
 

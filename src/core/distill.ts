@@ -16,7 +16,7 @@ import { appendFileSync } from 'node:fs';
 import { getNexusConfig } from './config.js';
 import { generateEmbedding } from './embeddings.js';
 import { callModel } from './llm.js';
-import { embedUnindexedMemories, insertMemory, embedMemory, normalize } from './memories.js';
+import { embedUnindexedMemories, insertMemory, embedMemory, normalize, mergeVerbatims, earliestStale } from './memories.js';
 import { resolveProjectFromCwd } from './project-root.js';
 import { extractIdentifiers, unionIdentifiers } from './identifiers.js';
 import { confirmMemoryDuplicate, type MemoryDuplicateVerdict } from './memory-dedup-confirm.js';
@@ -571,6 +571,10 @@ export async function distillMemories(
       load_at_init: cluster.some(c => c.load_at_init === 1),
       promotion_target: 'none',
       identifiers: mergedIdentifiers,
+      // Copied from sources in code; the model never sees or rewrites these.
+      stale_after: earliestStale(...cluster.map(c => c.stale_after)),
+      verbatim: mergeVerbatims(...cluster.map(c => c.verbatim)),
+      from_correction: cluster.some(c => c.from_correction === 1),
     });
     if (!ins.inserted) continue;
     await embedMemory(db, ins.id, embedFn);

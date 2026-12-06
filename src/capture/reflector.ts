@@ -316,6 +316,8 @@ export async function reflect(
       discovered_from: null,
       tags: c.tags,
       promotion_target: c.promotion_target,
+      stale_after: c.stale_after,
+      verbatim: c.verbatim,
     });
 
     if (res.inserted) {

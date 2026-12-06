@@ -145,6 +145,7 @@ export interface RememberRequest {
   cwd?: string;
   confidence?: number;
   loadAtInit?: boolean;
+  staleAfter?: string;
 }
 
 // ── /remember_batch ──────────────────────────────────────────────────
@@ -157,6 +158,7 @@ export interface RememberBatchItem {
   confidence?: number;
   loadAtInit?: boolean;
   project?: string;
+  staleAfter?: string;
 }
 export interface RememberBatchRequest {
   memories: RememberBatchItem[];
