@@ -7,6 +7,7 @@ import { ensureDaemonReady, type DaemonClient } from '../daemon-client.js';
 import { formatSearchResults, formatCrossrefResults, formatCaptureStatus, formatRecallLedger } from './format.js';
 import { getRecallLedgerStats } from '../core/recall-events.js';
 import type { MemoryType, DecayClass } from '../core/types.js';
+import { injectionRejection } from '../capture/injection-guard.js';
 
 // ── Daemon proxy / degraded-mode plumbing ───────────────────────────────
 //
@@ -392,6 +393,8 @@ server.tool(
     load_at_init: z.boolean().optional().default(false).describe('If true, always recalled at session start regardless of decay'),
   },
   async ({ title, content, scope, memory_type, atom_type, tags, project, cwd, confidence, load_at_init }) => {
+    const rejected = injectionRejection({ title, body: content });
+    if (rejected) return { content: [{ type: 'text', text: rejected }], isError: true };
     const client = await getDaemonClient();
     if (client) {
       try {
@@ -457,6 +460,8 @@ server.tool(
     cwd:          z.string().optional().describe('Caller working directory — derives the default project slug automatically'),
   },
   async ({ memories, scope, memory_type, tags, confidence, load_at_init, project, cwd }) => {
+    const rejections = memories.map((m, i) => injectionRejection({ title: m.title, body: m.content }, `Item [${i}] "${m.title}"`)).filter(Boolean);
+    if (rejections.length) return { content: [{ type: 'text', text: `Batch rejected, nothing written.\n${rejections.join('\n')}` }], isError: true };
     const client = await getDaemonClient();
     if (client) {
       try {
