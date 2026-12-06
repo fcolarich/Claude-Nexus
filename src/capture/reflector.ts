@@ -27,6 +27,7 @@ import { buildDestinationDigest } from './destination-digest.js';
 import { writeInboxEntry, type WriteOpts } from './inbox.js';
 import { findGitRoot } from '../core/project-root.js';
 import { basename } from 'path';
+import { findMemoryInjection } from './injection-guard.js';
 
 /** Environment/identity dumps are not findings. Drops whole candidates; this is not secret redaction. */
 export function isEnvironmentDump(c: { title: string; body: string }): boolean {
@@ -86,6 +87,8 @@ export interface ReflectResult {
   expanded?: number;
   /** Route findings written to the inbox (or its spool) this run. */
   routed?: number;
+  /** Candidates and route findings dropped for carrying prompt-injection markers. */
+  injection_dropped?: number;
   touchedIds: string[]; // every memory id inserted/reconfirmed/superseded this run — for scoped export
   skipped: boolean;     // Observer gate skipped the LLM call
   deferred?: boolean;                // too few new lines yet — cursor held, retried next firing
@@ -233,9 +236,17 @@ export async function reflect(
   // between re-extracts the window (entry filenames are content-addressed) rather
   // than losing the routed half. The inbox falls back to a local spool; only when
   // both fail is the cursor held.
+  let injectionDropped = 0;
+  const notInjected = <T extends { title: string; body: string }>(x: T): boolean => {
+    const rules = findMemoryInjection(x);
+    if (rules.length === 0) return true;
+    injectionDropped++;
+    console.error(`[nexus] dropped capture "${x.title.slice(0, 80)}": injection marker(s) ${rules.join(', ')}`);
+    return false;
+  };
   let routed = 0;
   try {
-    for (const route of rawRoutes.filter(r => !isEnvironmentDump(r))) {
+    for (const route of rawRoutes.filter(r => !isEnvironmentDump(r)).filter(notInjected)) {
       writeInboxEntry({
         kind: route.kind,
         repo: repoPath ? basename(repoPath) : '_unassigned',
@@ -254,7 +265,7 @@ export async function reflect(
     return holdCursor('inbox write', err);
   }
 
-  const candidates = rawCandidates.filter(c => !isEnvironmentDump(c));
+  const candidates = rawCandidates.filter(c => !isEnvironmentDump(c)).filter(notInjected);
 
   let inserted = 0;
   let merged = 0;
@@ -333,6 +344,7 @@ export async function reflect(
     merged,
     expanded,
     routed,
+    injection_dropped: injectionDropped,
     touchedIds,
     skipped: false,
   };

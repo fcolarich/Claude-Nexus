@@ -40,6 +40,7 @@ import {
 import type { SessionSearchResult } from './core/search.js';
 import { recallMemories, recallByQuery } from './core/recall.js';
 import { verifyMemory, recordFeedback, insertMemory, embedMemory, rememberBatch, getMemory } from './core/memories.js';
+import { injectionRejection } from './capture/injection-guard.js';
 import { consolidateMemories } from './core/consolidate.js';
 import { consolidateDue, markConsolidate, DEFAULT_CONSOLIDATE_STATE } from './core/schedule.js';
 import { confirmMemoryDuplicate } from './core/memory-dedup-confirm.js';
@@ -516,6 +517,11 @@ ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}`
       writeError(res, 400, 'bad_request', 'missing or invalid required fields: title, content, scope');
       return;
     }
+    const rejected = injectionRejection({ title: body.title, body: body.content });
+    if (rejected) {
+      writeError(res, 400, 'bad_request', rejected);
+      return;
+    }
     const effectiveProject = body.project ?? (body.cwd ? resolveProjectFromCwd(db, body.cwd) : undefined);
     const resolvedMemType: MemoryType =
       body.memoryType ?? (body.atomType ? ATOM_TYPE_TO_MEMORY_TYPE[body.atomType] ?? 'insight' : 'insight');
@@ -547,6 +553,13 @@ ${diags.map(d => `- **[${d.type}]** ${d.message}${d.details ? `\n  ${d.details}`
     const body = (await readJsonBody(req)) as Partial<RememberBatchRequest>;
     if (!Array.isArray(body.memories) || body.memories.length === 0) {
       writeError(res, 400, 'bad_request', 'missing or invalid required field: memories');
+      return;
+    }
+    const rejections = body.memories
+      .map((m, i) => injectionRejection({ title: String(m.title), body: String(m.content) }, `Item [${i}] "${m.title}"`))
+      .filter(Boolean);
+    if (rejections.length) {
+      writeError(res, 400, 'bad_request', `Batch rejected, nothing written. ${rejections.join(' ')}`);
       return;
     }
     const defaultProject = body.project ?? (body.cwd ? resolveProjectFromCwd(db, body.cwd) : undefined);
