@@ -74,6 +74,12 @@ reranker:
   threshold: 0.05         # cross-encoder score floor; 0.2 left half of all prompts empty (retrieval-eval 2026-10-20: hit-in-top-3 0.43 -> 0.64, precision 0.72 -> 0.67)
   timeout_ms: 10000
 
+# Consolidate — cross-project promotion: the same fact in 2+ projects (avg effective
+# confidence >= 0.8) is rescoped to shared (global for eligible types in 3+ projects).
+# off = skip, propose = report candidate clusters only, apply = rescope + supersede copies.
+consolidate:
+  cross_project_promotion: propose
+
 # Capture exclusion — sessions whose ORIGIN disqualifies them from writing
 # memories at all. Book/article processing belongs in the Knowledge bases, not
 # Nexus; distill-audit runs otherwise capture commentary about their own

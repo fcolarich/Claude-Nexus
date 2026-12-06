@@ -41,7 +41,7 @@ import type { SessionSearchResult } from './core/search.js';
 import { recallMemories, recallByQuery } from './core/recall.js';
 import { verifyMemory, recordFeedback, insertMemory, embedMemory, rememberBatch, getMemory } from './core/memories.js';
 import { injectionRejection } from './capture/injection-guard.js';
-import { consolidateMemories } from './core/consolidate.js';
+import { consolidateMemories, formatPromotions } from './core/consolidate.js';
 import { consolidateDue, markConsolidate, DEFAULT_CONSOLIDATE_STATE } from './core/schedule.js';
 import { confirmMemoryDuplicate } from './core/memory-dedup-confirm.js';
 import { callModel } from './core/llm.js';
@@ -641,7 +641,7 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
     const r = await serialize(() => consolidateChain, (p) => { consolidateChain = p; }, () =>
       consolidateMemoriesFn(db, undefined, undefined, (db, a, b) => confirmMemoryDuplicate(db, a, b, callModel))
     );
-    const text = `Consolidation complete: ${r.embedded} embedded, ${r.merged} merged, ${r.pruned} pruned, ${r.demoted} demoted, ${r.reinforced} reinforced, ${r.retired} retired (never helped), ${r.deadWeight.neverHelped + r.deadWeight.unreviewed} retired as dead weight (${r.deadWeight.neverHelped} never helped, ${r.deadWeight.unreviewed} unreviewed), ${r.deadRefs} demoted (dead file refs), ${r.contradictionPairsChecked} contradiction pair(s) checked (${r.contradictionsFlagged} flagged, ${r.contradictionsSuperseded} superseded).`;
+    const text = `Consolidation complete: ${r.embedded} embedded, ${r.merged} merged, ${r.pruned} pruned, ${r.demoted} demoted, ${r.reinforced} reinforced, ${r.retired} retired (never helped), ${r.deadWeight.neverHelped + r.deadWeight.unreviewed} retired as dead weight (${r.deadWeight.neverHelped} never helped, ${r.deadWeight.unreviewed} unreviewed), ${r.deadRefs} demoted (dead file refs), ${r.contradictionPairsChecked} contradiction pair(s) checked (${r.contradictionsFlagged} flagged, ${r.contradictionsSuperseded} superseded).${formatPromotions(r.promotions, r.promotionsApplied)}`;
     writeJson(res, 200, { ...r, text } satisfies ConsolidateResponse);
   }
 

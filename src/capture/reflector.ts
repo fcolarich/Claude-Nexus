@@ -63,7 +63,7 @@ const LOCK_MINUTES = 10;
  * of them — book notes, philosophy, business asides — now pollute recall for
  * every other project.
  */
-const GLOBAL_ELIGIBLE_TYPES = new Set(['preference', 'correction', 'tool_quirk']);
+export const GLOBAL_ELIGIBLE_TYPES = new Set(['preference', 'correction', 'tool_quirk']);
 
 export interface ReflectDeps {
   /** Legacy extractor, used when capture.routing is off. */

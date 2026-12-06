@@ -72,6 +72,10 @@ export interface NexusConfig {
     /** Rollout switch for the routing extractor; off keeps the legacy prompt and flow. */
     routing: 'off' | 'on';
   };
+  consolidate: {
+    /** Cross-project promotion: off skips it, propose reports candidate clusters only, apply rescopes and merges them. */
+    cross_project_promotion: 'off' | 'propose' | 'apply';
+  };
   // Origin-based capture exclusion. A session matching any entry never writes
   // memories. Top-level (not nested under capture) so the shallow per-section
   // merge below picks up new default entries even when the YAML overrides a
@@ -153,6 +157,9 @@ const DEFAULTS: NexusConfig = {
     archivist_propose_only: true,
     routing: 'on',
   },
+  consolidate: {
+    cross_project_promotion: 'propose',
+  },
   exclude: {
     commands: [
       'harvest-knowledge',
@@ -221,6 +228,7 @@ export function getNexusConfig(): NexusConfig {
     extraction: { ...DEFAULTS.extraction, ...loaded.extraction },
     recall: { ...DEFAULTS.recall, ...loaded.recall },
     capture: { ...DEFAULTS.capture, ...loaded.capture },
+    consolidate: { ...DEFAULTS.consolidate, ...loaded.consolidate },
     exclude: { ...DEFAULTS.exclude, ...loaded.exclude },
     reranker: {
       ...DEFAULTS.reranker,
