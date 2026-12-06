@@ -309,7 +309,8 @@ export async function reflect(
       memory_type: c.memory_type,
       scope: c.scope,
       project: memProject,
-      confidence: c.confidence,
+      // The model's score only gates review; stored confidence is earned from evidence.
+      confidence: c.verbatim?.trim() ? getNexusConfig().remember.start_confidence : cfg.start_confidence,
       decay_class: c.decay_class,
       review_status,
       source_session_id: opts.session_id,

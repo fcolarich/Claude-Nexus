@@ -10,6 +10,7 @@ import type { Memory, MemoryType, DecayClass, ReviewStatus, AtomScope, Promotion
 import { generateEmbedding, ensureEmbeddingModelReady } from './embeddings.js';
 import { extractIdentifiers } from './identifiers.js';
 import { recordDeleteVersion } from './memory-versions.js';
+import { getNexusConfig } from './config.js';
 
 export interface MemoryInput {
   title: string;
@@ -361,10 +362,11 @@ export function recordFeedback(db: Database.Database, id: string, helped: boolea
     UPDATE memories
     SET use_count = use_count + 1,
         help_count = help_count + @helped,
+        confidence = MIN(1.0, confidence + @bump),
         last_verified_at = CASE WHEN @helped = 1 THEN datetime('now') ELSE last_verified_at END,
         updated_at = datetime('now')
     WHERE id = @id
-  `).run({ helped: helped ? 1 : 0, id });
+  `).run({ helped: helped ? 1 : 0, id, bump: helped ? getNexusConfig().remember.helped_bump : 0 });
   return res.changes > 0;
 }
 

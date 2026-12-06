@@ -401,7 +401,7 @@ server.tool(
     tags:        z.array(z.string()).optional().describe('Tags for searchability'),
     project:     z.string().optional().describe('Project slug (required for project scope). Prefer cwd.'),
     cwd:         z.string().optional().describe('Caller working directory — derives project slug automatically.'),
-    confidence:  z.coerce.number().min(0).max(1).optional().describe('Intrinsic confidence 0–1 (default: 0.85)'),
+    confidence:  z.coerce.number().min(0).max(1).optional().describe('Intrinsic confidence 0–1 (default: remember.start_confidence, 0.9)'),
     load_at_init: z.boolean().optional().default(false).describe('If true, always recalled at session start regardless of decay'),
     stale_after: z.string().optional().describe('ISO 8601 end date for an explicitly time-bound fact (version pin, "until release X"); recall drops the memory after it. Omit for durable facts.'),
   },
@@ -431,7 +431,7 @@ server.tool(
       memory_type: resolvedMemType,
       scope,
       project: effectiveProject ?? null,
-      confidence: confidence ?? 0.85,
+      confidence: confidence ?? getNexusConfig().remember.start_confidence,
       decay_class: MEMORY_TYPE_DECAY[resolvedMemType],
       review_status: 'approved',
       source_session_id: null,
@@ -445,7 +445,7 @@ server.tool(
     embedMemory(db, id).catch(() => {});
 
     const status_msg = inserted ? 'Memory stored' : 'Memory already exists (content-addressed dedup)';
-    return { content: [{ type: 'text', text: `${status_msg}: "${title}"\nID: ${id}\nType: ${resolvedMemType} | Scope: ${scope} | Confidence: ${(confidence ?? 0.85) * 100}%` }] };
+    return { content: [{ type: 'text', text: `${status_msg}: "${title}"\nID: ${id}\nType: ${resolvedMemType} | Scope: ${scope} | Confidence: ${Math.round((confidence ?? getNexusConfig().remember.start_confidence) * 100)}%` }] };
   }
 );
 
@@ -469,7 +469,7 @@ server.tool(
     scope:        z.enum(['global', 'shared', 'project']).optional().describe('Default scope for all items (default: project)'),
     memory_type:  z.enum(['preference', 'convention', 'failure', 'correction', 'decision', 'insight', 'tool_quirk', 'reference', 'handoff']).optional().describe('Default memory_type for all items (default: insight)'),
     tags:         z.array(z.string()).optional().describe('Default tags for all items'),
-    confidence:   z.coerce.number().min(0).max(1).optional().describe('Default confidence for all items (default: 0.85)'),
+    confidence:   z.coerce.number().min(0).max(1).optional().describe('Default confidence for all items (default: remember.start_confidence, 0.9)'),
     load_at_init: z.boolean().optional().describe('Default load_at_init for all items (default: false)'),
     project:      z.string().optional().describe('Default project slug (prefer cwd)'),
     cwd:          z.string().optional().describe('Caller working directory — derives the default project slug automatically'),
@@ -505,7 +505,7 @@ server.tool(
         memory_type: resolvedMemType,
         scope: (m.scope ?? scope ?? 'project'),
         project: effProject,
-        confidence: m.confidence ?? confidence ?? 0.85,
+        confidence: m.confidence ?? confidence ?? getNexusConfig().remember.start_confidence,
         decay_class: MEMORY_TYPE_DECAY[resolvedMemType],
         review_status: 'approved' as const,
         source_session_id: null,
