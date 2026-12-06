@@ -7,10 +7,10 @@ import { openDatabase, initializeSchema } from './database.js'
 import { insertMemory, embedMemory } from './memories.js'
 import { sanitizeFts5Query, trigramFallbackQuery, searchMemories, hybridSearchMemories, getSessionById, logSessionSearch, searchSession, getStats, getDiagnostics } from './search.js'
 
-// Mock generateEmbedding so tests don't require Ollama running.
+// Mock generateQueryEmbedding so tests don't require Ollama running.
 // Default: returns null (vec unavailable), overridden per-test for hybrid path.
 vi.mock('./embeddings.js', () => ({
-	generateEmbedding: vi.fn().mockResolvedValue(null),
+	generateQueryEmbedding: vi.fn().mockResolvedValue(null),
 	ensureEmbeddingModelReady: vi.fn().mockResolvedValue(undefined),
 }))
 
@@ -25,7 +25,7 @@ vi.mock('./rrf.js', async (importOriginal) => {
 	}
 })
 
-import { generateEmbedding } from './embeddings.js'
+import { generateQueryEmbedding } from './embeddings.js'
 import { rrfFuse } from './rrf.js'
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -233,11 +233,11 @@ describe('searchMemories', () => {
 
 describe('hybridSearchMemories', () => {
 	beforeEach(() => {
-		vi.mocked(generateEmbedding).mockResolvedValue(null)
+		vi.mocked(generateQueryEmbedding).mockResolvedValue(null)
 		vi.mocked(rrfFuse).mockClear()
 	})
 
-	it('falls back to FTS results when generateEmbedding returns null', async () => {
+	it('falls back to FTS results when generateQueryEmbedding returns null', async () => {
 		const db = freshDb()
 		insertMemory(db, { ...memBase, title: 'Alpha Hit', body: 'alpha beta gamma delta', memory_type: 'convention' })
 
@@ -252,7 +252,7 @@ describe('hybridSearchMemories', () => {
 		// but the fallback branch still exercises `if (vecRank.size === 0) return ftsResults`.
 		const queryVec = new Float32Array(1024)
 		queryVec[0] = 1.0
-		vi.mocked(generateEmbedding).mockResolvedValue(queryVec)
+		vi.mocked(generateQueryEmbedding).mockResolvedValue(queryVec)
 
 		// Bare DB: no schema at all → searchMemories returns [] → ftsResults is empty
 		// so vecMemIds.length === 0 fallback fires.
@@ -283,7 +283,7 @@ describe('hybridSearchMemories', () => {
 	it('delegates fusion to rrfFuse and returns results in fused order (B > A > C)', async () => {
 		const queryVec = new Float32Array(1024)
 		queryVec[0] = 1.0
-		vi.mocked(generateEmbedding).mockResolvedValue(queryVec)
+		vi.mocked(generateQueryEmbedding).mockResolvedValue(queryVec)
 
 		const db = freshDb()
 

@@ -9,7 +9,7 @@ import * as gptTokenizer from 'gpt-tokenizer';
 
 vi.mock('./embeddings.js', async () => {
   const actual = await vi.importActual<typeof import('./embeddings.js')>('./embeddings.js');
-  return { ...actual, generateEmbedding: vi.fn().mockResolvedValue(null) };
+  return { ...actual, generateQueryEmbedding: vi.fn().mockResolvedValue(null) };
 });
 
 // Wrap real sanitizeFts5Query in a vi.fn so the D-014 regression test can
@@ -182,7 +182,7 @@ describe('recallMemories', () => {
 });
 
 describe('recallByQuery', () => {
-  // Offline/CI has no Ollama, so generateEmbedding returns null and recallByQuery
+  // Offline/CI has no Ollama, so generateQueryEmbedding returns null and recallByQuery
   // uses its FTS5 fallback — these assertions hold on the fallback path.
   it('returns query-matching memories, dual-bank scope', async () => {
     const db = freshDb();
@@ -329,7 +329,7 @@ function oneHot(dim: number): Float32Array {
 }
 
 describe('recallByQuery RRF fusion (SC-5)', () => {
-  // All tests mock generateEmbedding to return non-null so the vector path runs
+  // All tests mock generateQueryEmbedding to return non-null so the vector path runs
   // alongside FTS5, enabling real fusion behaviour to be exercised.
 
   it('SC-5: FTS5-exact hit that vector-only would suppress appears in fused top-N', async () => {
@@ -341,7 +341,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
 
     await embedMemory(db, ftsHit.id, async () => oneHot(50));   // orthogonal → sim ≈ 0
     await embedMemory(db, vecDominant.id, async () => oneHot(0)); // aligned → sim = 1.0
-    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(oneHot(0));
+    vi.mocked(embeddings.generateQueryEmbedding).mockResolvedValueOnce(oneHot(0));
 
     const r = await recallByQuery(db, {
       project: 'projA',
@@ -369,7 +369,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
     await embedMemory(db, ftsHit.id, async () => oneHot(60));    // sim=0 (below floor)
     await embedMemory(db, vecAboveFloor.id, async () => oneHot(0)); // sim=1.0 (above floor)
     await embedMemory(db, vecBelowFloor.id, async () => oneHot(70)); // sim=0 (below floor)
-    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(oneHot(0));
+    vi.mocked(embeddings.generateQueryEmbedding).mockResolvedValueOnce(oneHot(0));
 
     const r = await recallByQuery(db, {
       project: 'projA',
@@ -394,7 +394,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
 
     await embedMemory(db, excluded.id, async () => oneHot(0));  // sim=1.0
     await embedMemory(db, kept.id, async () => oneHot(80));     // sim=0
-    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(oneHot(0));
+    vi.mocked(embeddings.generateQueryEmbedding).mockResolvedValueOnce(oneHot(0));
 
     const r = await recallByQuery(db, {
       project: 'projA',
@@ -419,7 +419,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
 
     await embedMemory(db, ftsOnly.id, async () => oneHot(90)); // sim=0
     await embedMemory(db, vecOnly.id, async () => oneHot(0));  // sim=1.0
-    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(oneHot(0));
+    vi.mocked(embeddings.generateQueryEmbedding).mockResolvedValueOnce(oneHot(0));
 
     const capturedDocs: string[] = [];
     const spyRerank = vi.fn(async (_q: string, documents: string[]) => {
@@ -445,7 +445,7 @@ describe('recallByQuery RRF fusion (SC-5)', () => {
     const db = freshDb();
     const m = add(db, { title: 'Some Memory', body: 'epsilonkeyword content here' });
     await embedMemory(db, m.id, async () => oneHot(0)); // sim=1.0
-    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(oneHot(0));
+    vi.mocked(embeddings.generateQueryEmbedding).mockResolvedValueOnce(oneHot(0));
 
     const throwingRerank = vi.fn(async () => { throw new Error('reranker service down'); });
 
@@ -488,7 +488,7 @@ describe('recallByQuery reranker isolation (D-006)', () => {
     await embedMemory(db, m1.id, async () => partialAligned(1.0));
     await embedMemory(db, m2.id, async () => partialAligned(0.7));
     await embedMemory(db, m3.id, async () => partialAligned(0.4));
-    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(partialAligned(1.0));
+    vi.mocked(embeddings.generateQueryEmbedding).mockResolvedValueOnce(partialAligned(1.0));
 
     const capturedDocs: string[] = [];
     const spyRerank = vi.fn(async (_q: string, documents: string[]) => {
@@ -534,13 +534,13 @@ describe('recallByQuery raw query passthrough (D-014)', () => {
     add(db, { title: 'Tabs rule', body: 'always use tabs for indentation', project: 'projA' });
 
     const query = 'find memories about indentation conventions';
-    vi.mocked(embeddings.generateEmbedding).mockClear();
-    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(null);
+    vi.mocked(embeddings.generateQueryEmbedding).mockClear();
+    vi.mocked(embeddings.generateQueryEmbedding).mockResolvedValueOnce(null);
 
     await recallByQuery(db, { project: 'projA', query, rerankFn: passRerank });
 
-    expect(embeddings.generateEmbedding).toHaveBeenCalledWith(query);
-    const calledWith = vi.mocked(embeddings.generateEmbedding).mock.calls.at(-1)?.[0] as string;
+    expect(embeddings.generateQueryEmbedding).toHaveBeenCalledWith(query);
+    const calledWith = vi.mocked(embeddings.generateQueryEmbedding).mock.calls.at(-1)?.[0] as string;
     expect(calledWith).toBe(query); // byte-for-byte, not just semantically similar
     expect(calledWith.startsWith('project: ')).toBe(false);
     expect(calledWith.includes('\n\n')).toBe(false);
@@ -578,7 +578,7 @@ describe('recallByQuery reranking', () => {
     // the point of this test is that the rerank floor, not cosine, decides.
     await embedMemory(db, relevant.id, async () => oneHot(0));
     await embedMemory(db, irrelevant.id, async () => oneHot(1));
-    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(oneHot(0));
+    vi.mocked(embeddings.generateQueryEmbedding).mockResolvedValueOnce(oneHot(0));
 
     const fakeRerank = vi.fn(async (_query: string, documents: string[]) =>
       documents
@@ -601,7 +601,7 @@ describe('recallByQuery reranking', () => {
     const far = add(db, { title: 'Far', body: 'far content' });
     await embedMemory(db, close.id, async () => oneHot(0));
     await embedMemory(db, far.id, async () => oneHot(1)); // orthogonal -> cosine sim 0
-    vi.mocked(embeddings.generateEmbedding).mockResolvedValueOnce(oneHot(0));
+    vi.mocked(embeddings.generateQueryEmbedding).mockResolvedValueOnce(oneHot(0));
 
     const failingRerank = vi.fn(passRerank);
     const r = await recallByQuery(db, {

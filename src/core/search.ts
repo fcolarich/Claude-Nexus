@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { existsSync, readFileSync } from 'fs';
 import type { Atom, AtomLink, SearchResult, Diagnostic, Session, Memory } from './types.js';
-import { generateEmbedding } from './embeddings.js';
+import { generateQueryEmbedding } from './embeddings.js';
 import { rrfFuse } from './rrf.js';
 import { grepText, type GrepMatch, type GrepOptions } from './text-search.js';
 import { readTranscriptWindow } from '../capture/transcript.js';
@@ -190,7 +190,7 @@ export async function hybridSearch(
   let vecRank = new Map<string, number>();
   let vecAtomIds: string[] = [];
 
-  const queryVec = await generateEmbedding(query);
+  const queryVec = await generateQueryEmbedding(query);
   if (queryVec !== null) {
     // Check atoms_vec exists before querying
     const tableExists = db.prepare(
@@ -349,7 +349,7 @@ export async function hybridSearchMemories(
 
   let vecMemIds: string[] = [];
 
-  const queryVec = await generateEmbedding(query);
+  const queryVec = await generateQueryEmbedding(query);
   if (queryVec !== null) {
     const tableExists = db.prepare(
       `SELECT name FROM sqlite_master WHERE type='table' AND name='memories_vec'`
