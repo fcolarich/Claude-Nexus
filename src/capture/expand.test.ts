@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { openDatabase, initializeSchema } from '../core/database.js';
 import { insertMemory, embedMemory, getMemory, normalize } from '../core/memories.js';
+import { getNexusConfig } from '../core/config.js';
 import { expandMemory, strictIdentifiers } from './expand.js';
 
 const SAME = (() => { const v = new Float32Array(1024); for (let i = 0; i < 1024; i++) v[i] = ((i % 7) + 1) / 10; return v; })();
@@ -47,6 +48,29 @@ describe('expandMemory', () => {
 		expect(getMemory(db, r!)!.identifiers).toContain('scripts/restart-daemon.mjs');
 		const versions = db.prepare(`SELECT reason, actor FROM memory_versions WHERE memory_id = ?`).all(match.id);
 		expect(versions).toEqual([{ reason: 'capture-merge', actor: 'expand' }]);
+	});
+
+	it('size veto: touch-only (null, no model call) when the match is already over distill.max_body_chars', async () => {
+		const { db, match } = await setup();
+		let called = false;
+		const big = { ...match, body: 'x'.repeat(getNexusConfig().distill.max_body_chars + 1) };
+		const r = await expandMemory(db, big, cand('Restart with scripts/restart-daemon.mjs.'), normalize(SAME), embed,
+			async () => { called = true; return mergeReply(); }, 's1');
+		expect(r).toBeNull();
+		expect(called).toBe(false);
+		expect(getMemory(db, match.id)!.superseded_by).toBeNull();
+	});
+
+	it('size veto: drops a merge whose result exceeds the cap, and max_body_chars 0 disables it', async () => {
+		const { db, match } = await setup();
+		const cfg = getNexusConfig().distill;
+		const prev = cfg.max_body_chars;
+		const hugeReply = async () => JSON.stringify({ title: 'Build step', body: 'scripts/restart-daemon.mjs ' + 'y'.repeat(cfg.max_body_chars) });
+		try {
+			expect(await expandMemory(db, match, cand('Restart with scripts/restart-daemon.mjs.'), normalize(SAME), embed, hugeReply, 's1')).toBeNull();
+			cfg.max_body_chars = 0;
+			expect(await expandMemory(db, match, cand('Restart with scripts/restart-daemon.mjs.'), normalize(SAME), embed, hugeReply, 's1')).not.toBeNull();
+		} finally { cfg.max_body_chars = prev; }
 	});
 
 	it('keeps the match live when the model call fails', async () => {

@@ -11,7 +11,7 @@ import { decayFor } from '../core/decay.js';
 import { insertMemory, embedMemory, mergeVerbatims, earliestStale } from '../core/memories.js';
 import { recordSupersedeVersion } from '../core/memory-versions.js';
 import { extractIdentifiers, unionIdentifiers } from '../core/identifiers.js';
-import { mergePrompt, firstJsonObject, hasEscapeDamage, loadStoredVector, MERGE_COVERAGE_FLOOR } from '../core/distill.js';
+import { mergePrompt, firstJsonObject, hasEscapeDamage, loadStoredVector, isIncoherent, MERGE_COVERAGE_FLOOR } from '../core/distill.js';
 import type { Memory, MemoryType, AtomScope, DecayClass } from '../core/types.js';
 
 const MEMORY_TYPES = new Set(['preference', 'convention', 'failure', 'correction', 'decision', 'insight', 'tool_quirk', 'reference', 'handoff']);
@@ -59,6 +59,19 @@ export async function expandMemory(
 	const fresh = strictIdentifiers(`${cand.title}\n${cand.body}`).filter(t => !known.has(t));
 	if (fresh.length === 0) return null;
 
+	// Coherence veto: refuse to fold a candidate into a match it is not about, before
+	// paying for a model call. No stored match vector -> fails open.
+	const minCoherence = getNexusConfig().distill.min_coherence;
+	if (minCoherence > 0) {
+		const mr = db.prepare(`SELECT rowid FROM memories WHERE id = ?`).get(match.id) as { rowid: number } | undefined;
+		const mv = mr ? loadStoredVector(db, mr.rowid) : null;
+		if (mv && isIncoherent([mv, candVec], minCoherence)) return null;
+	}
+
+	// Size veto (chain-compounding guard): never grow an already-large memory.
+	const maxBodyChars = getNexusConfig().distill.max_body_chars;
+	if (maxBodyChars > 0 && match.body.length > maxBodyChars) return null;
+
 	const listing = [match, cand].map((c, i) => `[${i + 1}] ${c.title}\n${c.body}`).join('\n\n');
 	let obj: Record<string, unknown> | null;
 	try {
@@ -68,6 +81,7 @@ export async function expandMemory(
 	}
 	if (!obj || typeof obj.title !== 'string' || typeof obj.body !== 'string'
 		|| hasEscapeDamage(`${obj.title}\n${obj.body}`)) return null;
+	if (maxBodyChars > 0 && obj.body.length > maxBodyChars) return null;
 
 	const memory_type = MEMORY_TYPES.has(obj.memory_type as string) ? obj.memory_type as MemoryType : match.memory_type;
 	const modelScope = SCOPES.has(obj.scope as string) ? obj.scope as AtomScope : match.scope;

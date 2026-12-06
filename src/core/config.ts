@@ -83,6 +83,12 @@ export interface NexusConfig {
     /** Added to confidence on each helped=1 recall verdict, capped at 1.0. */
     helped_bump: number;
   };
+  distill: {
+    /** Topic-coherence veto: a merge whose sources fall below this (min pairwise cosine of source vectors) is left unmerged. 0 = off. */
+    min_coherence: number;
+    /** Chain-compounding guard: a merge is refused when any source body (or, for capture-merge, the merged body) exceeds this many chars. 0 = off. */
+    max_body_chars: number;
+  };
   consolidate: {
     /** Cross-project promotion: off skips it, propose reports candidate clusters only, apply rescopes and merges them. */
     cross_project_promotion: 'off' | 'propose' | 'apply';
@@ -176,6 +182,10 @@ const DEFAULTS: NexusConfig = {
     start_confidence: 0.9,
     helped_bump: 0.05,
   },
+  distill: {
+    min_coherence: 0,
+    max_body_chars: 2500,
+  },
   consolidate: {
     cross_project_promotion: 'propose',
   },
@@ -248,6 +258,7 @@ export function getNexusConfig(): NexusConfig {
     recall: { ...DEFAULTS.recall, ...loaded.recall },
     capture: { ...DEFAULTS.capture, ...loaded.capture },
     remember: { ...DEFAULTS.remember, ...loaded.remember },
+    distill: { ...DEFAULTS.distill, ...loaded.distill },
     consolidate: { ...DEFAULTS.consolidate, ...loaded.consolidate },
     exclude: { ...DEFAULTS.exclude, ...loaded.exclude },
     reranker: {

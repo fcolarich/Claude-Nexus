@@ -84,6 +84,22 @@ remember:
   start_confidence: 0.9
   helped_bump: 0.05
 
+# Distill — topic-coherence veto. A cluster (distill) or candidate+match (capture
+# merge) whose source vectors have a minimum pairwise cosine below min_coherence is
+# left unmerged and counted as coherenceVetoed. 0 = off. Measured 2026-12-06 and kept
+# off: 50 reconstructed hub merge steps (re-embedded) had minPair p50 0.67, p10 0.60;
+# 40 ordinary clusters embedded the same way had p50 0.66, p10 0.59. No separation, so
+# any threshold vetoes normal merges as often as hub ones. Hubs form by chaining
+# (each step is individually coherent), which max_body_chars catches instead.
+#
+# max_body_chars: a cluster (distill) or match (capture merge) with a source body longer
+# than this is left unmerged (sizeVetoed / touch-only); a capture-merge result longer than
+# this is dropped. 0 = off. 2500 = MAX_MERGED_BODY_CHARS: live approved bodies >2500 are 1.0%
+# (p99 ~2500); 56% of hub merge steps had a source over 2500 vs 3.7% of ordinary clusters.
+distill:
+  min_coherence: 0
+  max_body_chars: 2500
+
 # Consolidate — cross-project promotion: the same fact in 2+ projects (avg effective
 # confidence >= 0.8) is rescoped to shared (global for eligible types in 3+ projects).
 # off = skip, propose = report candidate clusters only, apply = rescope + supersede copies.

@@ -95,6 +95,8 @@ export interface DistillResult {
   merged: number;     // original memories folded into a consolidation
   created: number;    // new consolidated memories written
   rejected: number;   // merges discarded by the coverage gate; their sources left intact
+  sizeVetoed: number;  // clusters left unmerged because a source body already exceeded distill.max_body_chars (chain-compounding guard); no model call made
+  coherenceVetoed: number;  // clusters left unmerged because their sources spanned unrelated topics (distill.min_coherence); no model call made
   skippedOversize: number;  // merges skipped for exceeding MAX_MERGED_BODY_CHARS (or a model {"skip":true}); sources left intact and stamped
   sanitized: number;  // verbose singletons tightened in place
   backendFailed: boolean;  // run aborted on consecutive model-call failures; unprocessed candidates were un-stamped
@@ -331,6 +333,30 @@ export function coverageShortfall(
   return worst;
 }
 
+/**
+ * Topic coherence of a set of source vectors: the minimum pairwise cosine. A merge
+ * of sources that include one unrelated pair writes a hub blob that then matches
+ * many unrelated prompts. Vectors are stored normalized, so cosine is a dot
+ * product. Returns 1 when fewer than 2 vectors are given (nothing to compare).
+ */
+export function clusterCoherence(vecs: Float32Array[]): number {
+  let min = 1;
+  for (let i = 0; i < vecs.length; i++) {
+    for (let j = i + 1; j < vecs.length; j++) {
+      if (vecs[i].length !== vecs[j].length) continue;
+      let dot = 0;
+      for (let k = 0; k < vecs[i].length; k++) dot += vecs[i][k] * vecs[j][k];
+      if (dot < min) min = dot;
+    }
+  }
+  return min;
+}
+
+/** True when `minCoherence` > 0 and the vectors' coherence falls below it. Fails open: callers pass only the vectors they have. */
+export function isIncoherent(vecs: Float32Array[], minCoherence: number): boolean {
+  return minCoherence > 0 && clusterCoherence(vecs) < minCoherence;
+}
+
 /** KNN over memories_vec, returning memories whose similarity falls in the related band. */
 function relatedMemories(
   db: Database.Database, queryVec: Float32Array, self: Memory, highExclusive: number
@@ -366,7 +392,7 @@ export function formatDistillResult(r: DistillResult): string {
     return `Dry run: ${r.processed} memor${r.processed === 1 ? 'y' : 'ies'} would be processed under scope '${r.scope}'.${remainingNote}`;
   }
   const stopNote = r.interrupted ? ' Stopped early at the time budget; progress so far is saved.' : '';
-  return `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.skippedOversize} skipped as oversize, ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${stopNote}${remainingNote}`;
+  return `Distill complete: ${r.clusters} cluster(s) → ${r.created} consolidated memories (${r.merged} folded in), ${r.rejected} rejected by the coverage gate (sources left intact), ${r.coherenceVetoed} vetoed as incoherent, ${r.sizeVetoed} vetoed as already oversize, ${r.skippedOversize} skipped as oversize, ${r.sanitized} tightened, ${r.embedded} embedded. Scope: ${r.scope}, processed ${r.processed}.${stopNote}${remainingNote}`;
 }
 
 export async function distillMemories(
@@ -384,7 +410,7 @@ export async function distillMemories(
     const countEligibleSnapshot = countEligible(db, scope, since);
     const processed = Math.min(countEligibleSnapshot, clampedLimit);
     return {
-      embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
+      embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, coherenceVetoed: 0, sizeVetoed: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
       processed,
       // Projection, not a measurement: a dry run marks nothing, so this is what
       // the real run would leave behind.
@@ -395,6 +421,7 @@ export async function distillMemories(
   }
 
   const dedupThreshold = getNexusConfig().capture.dedup_cosine_threshold;
+  const { min_coherence: minCoherence, max_body_chars: maxBodyChars } = getNexusConfig().distill;
   const { embedded } = await embedUnindexedMemories(db, embedFn);
 
   const { sql, params } = buildEligibleQuery(scope, clampedLimit, since);
@@ -402,7 +429,7 @@ export async function distillMemories(
 
   const assigned = new Set<string>();
   const result: DistillResult = {
-    embedded, clusters: 0, merged: 0, created: 0, rejected: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
+    embedded, clusters: 0, merged: 0, created: 0, rejected: 0, coherenceVetoed: 0, sizeVetoed: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
     processed: all.length,
     eligibleRemaining: 0,  // measured after the sweep advances the cursor, below
     scope: scopeLabel(scope),
@@ -478,6 +505,30 @@ export async function distillMemories(
     const cluster = [m, ...related.map(r => r.memory)].slice(0, MAX_CLUSTER);
     for (const c of cluster) assigned.add(c.id);
     result.clusters++;
+
+    // Size veto: merging into an already-large source compounds hubs (each merge
+    // folds in the previous blob, so bodies and topics only grow). Unlike a
+    // coherence check this needs no vectors, so it holds even when they are missing.
+    if (maxBodyChars > 0 && cluster.some(c => c.body.length > maxBodyChars)) {
+      result.sizeVetoed++;
+      continue;
+    }
+
+    // Coherence veto: related-to-the-seed is not related-to-each-other, so a
+    // cluster can hold two members far apart. Leave it unmerged and stamped, before
+    // any model call. Sources without a stored vector are skipped (fails open).
+    if (minCoherence > 0) {
+      const vecs = [normalize(vec)];
+      for (const c of cluster.slice(1)) {
+        const r = db.prepare(`SELECT rowid FROM memories WHERE id = ?`).get(c.id) as { rowid: number } | undefined;
+        const v = r ? loadStoredVector(db, r.rowid) : null;
+        if (v) vecs.push(v);
+      }
+      if (isIncoherent(vecs, minCoherence)) {
+        result.coherenceVetoed++;
+        continue;
+      }
+    }
 
     const listing = cluster
       .map((c, i) => `[${i + 1}] (${c.memory_type}) ${c.title}\n${c.body}`)
