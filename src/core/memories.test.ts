@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { z } from 'zod';
 import { openDatabase, initializeSchema } from './database.js';
-import { insertMemory, rememberBatch, getMemory, embedMemory, embedUnindexedMemories,buildEmbedInput, embedInputHash, contextHeader, type BatchMemoryItem, type MemoryInput, type EmbedInputRow } from './memories.js';
+import { insertMemory, editMemory, deleteMemory, rememberBatch, getMemory, embedMemory, embedUnindexedMemories,buildEmbedInput, embedInputHash, contextHeader, type BatchMemoryItem, type MemoryInput, type EmbedInputRow } from './memories.js';
+import { getMemoryVersions } from './memory-versions.js';
 
 /** Minimal in-memory DB with schema, no embedding (embed injected as no-op). */
 function freshDb() {
@@ -365,6 +366,45 @@ describe('embedUnindexedMemories', () => {
 		db.prepare(`UPDATE memories SET superseded_by = ? WHERE id = ?`).run(live.id, dead.id);
 		const r = await embedUnindexedMemories(db, async () => fakeVec());
 		expect(r).toEqual({ embedded: 1, skipped: 0 });
+		db.close();
+	});
+});
+
+describe('editMemory / deleteMemory version log', () => {
+	const seed = (db: ReturnType<typeof freshDb>) => insertMemory(db, {
+		title: 'Old title', body: 'Old body', memory_type: 'reference', scope: 'global', project: null,
+		confidence: 0.8, decay_class: 'stable', review_status: 'approved',
+		source_session_id: null, discovered_from: null, tags: [], promotion_target: 'none', load_at_init: false,
+	}).id;
+
+	it('logs old and new text for an edit', () => {
+		const db = freshDb();
+		const id = seed(db);
+		expect(editMemory(db, id, { body: 'New body', tags: ['x'] }, 'dashboard')).toBe(true);
+		const row = getMemory(db, id)!;
+		expect(row.title).toBe('Old title');
+		expect(row.body).toBe('New body');
+		expect(getMemoryVersions(db, id).map(v => [v.old_body, v.new_title, v.new_body, v.reason, v.actor]))
+			.toEqual([['Old body', 'Old title', 'New body', 'edit', 'dashboard']]);
+		db.close();
+	});
+
+	it('writes no version for a tags-only edit and reports a missing id', () => {
+		const db = freshDb();
+		const id = seed(db);
+		expect(editMemory(db, id, { tags: ['y'] }, 'dashboard')).toBe(true);
+		expect(getMemoryVersions(db, id)).toEqual([]);
+		expect(editMemory(db, 'nope', { body: 'x' }, 'dashboard')).toBe(false);
+		db.close();
+	});
+
+	it('delete keeps the text in the log under the given actor', () => {
+		const db = freshDb();
+		const id = seed(db);
+		expect(deleteMemory(db, id, 'dashboard')).toBe(true);
+		expect(getMemory(db, id)).toBeUndefined();
+		expect(getMemoryVersions(db, id).map(v => [v.old_body, v.new_body, v.reason, v.actor]))
+			.toEqual([['Old body', null, 'edit:delete', 'dashboard']]);
 		db.close();
 	});
 });

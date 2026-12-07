@@ -22,7 +22,7 @@ import { exportAll } from '../capture/export.js';
 import { recallMemories } from '../core/recall.js';
 import { flagStaleMemories, effectiveConfidence } from '../core/decay.js';
 import { getNexusConfig } from '../core/config.js';
-import { verifyMemory, recordFeedback, embedMemory } from '../core/memories.js';
+import { verifyMemory, recordFeedback, embedMemory, editMemory, deleteMemory } from '../core/memories.js';
 import { consolidateMemories } from '../core/consolidate.js';
 import { confirmMemoryDuplicate } from '../core/memory-dedup-confirm.js';
 import { callModel } from '../core/llm.js';
@@ -262,22 +262,7 @@ app.get('/api/memories/:id', (req, res) => {
 
 app.put('/api/memories/:id', (req, res) => {
   const { title, body, tags } = req.body as { title?: string; body?: string; tags?: string[] };
-  const existing = db.prepare('SELECT id FROM memories WHERE id = ?').get(req.params.id);
-  if (!existing) return res.status(404).json({ error: 'Memory not found' });
-
-  db.prepare(`
-    UPDATE memories SET
-      title = COALESCE(@title, title),
-      body = COALESCE(@body, body),
-      tags = COALESCE(@tags, tags),
-      updated_at = datetime('now')
-    WHERE id = @id
-  `).run({
-    id: req.params.id,
-    title: title ?? null,
-    body: body ?? null,
-    tags: tags ? JSON.stringify(tags) : null,
-  });
+  if (!editMemory(db, req.params.id, { title, body, tags }, 'dashboard')) return res.status(404).json({ error: 'Memory not found' });
 
   if (body !== undefined) embedMemory(db, req.params.id).catch(() => {}); // body changed -> re-embed
   const updated = db.prepare('SELECT * FROM memories WHERE id = ?').get(req.params.id) as Record<string, unknown>;
@@ -296,8 +281,7 @@ app.post('/api/memories/:id/review', (req, res) => {
 });
 
 app.delete('/api/memories/:id', (req, res) => {
-  const r = db.prepare('DELETE FROM memories WHERE id = ?').run(req.params.id);
-  if (r.changes === 0) return res.status(404).json({ error: 'Memory not found' });
+  if (!deleteMemory(db, req.params.id, 'dashboard')) return res.status(404).json({ error: 'Memory not found' });
   res.json({ ok: true });
 });
 

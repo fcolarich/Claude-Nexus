@@ -17,7 +17,7 @@ export function clampGlobalScope(scope: AtomScope, type: MemoryType, fallback: A
 }
 import { generateEmbedding, ensureEmbeddingModelReady } from './embeddings.js';
 import { extractIdentifiers } from './identifiers.js';
-import { recordDeleteVersion } from './memory-versions.js';
+import { recordDeleteVersion, recordMemoryVersion } from './memory-versions.js';
 import { getNexusConfig } from './config.js';
 
 export interface MemoryInput {
@@ -272,12 +272,35 @@ export function touchMemory(db: Database.Database, id: string): void {
   `).run(id);
 }
 
+/** Edit title/body/tags in place and log the text change. Returns false if the id was absent. */
+export function editMemory(
+  db: Database.Database, id: string, edit: { title?: string; body?: string; tags?: string[] }, actor: string,
+): boolean {
+  const old = db.prepare(`SELECT title, body FROM memories WHERE id = ?`).get(id) as { title: string; body: string } | undefined;
+  if (!old) return false;
+  db.transaction(() => {
+    recordMemoryVersion(db, {
+      memoryId: id, oldTitle: old.title, oldBody: old.body,
+      newTitle: edit.title ?? old.title, newBody: edit.body ?? old.body, reason: 'edit', actor,
+    });
+    db.prepare(`
+      UPDATE memories SET
+        title = COALESCE(@title, title),
+        body = COALESCE(@body, body),
+        tags = COALESCE(@tags, tags),
+        updated_at = datetime('now')
+      WHERE id = @id
+    `).run({ id, title: edit.title ?? null, body: edit.body ?? null, tags: edit.tags ? JSON.stringify(edit.tags) : null });
+  })();
+  return true;
+}
+
 /** Hard-delete a memory and its vector row. Returns false if the id was absent. */
-export function deleteMemory(db: Database.Database, id: string): boolean {
+export function deleteMemory(db: Database.Database, id: string, actor = 'deleteMemory'): boolean {
   const row = db.prepare(`SELECT rowid FROM memories WHERE id = ?`).get(id) as { rowid: number } | undefined;
   if (!row) return false;
   db.transaction(() => {
-    recordDeleteVersion(db, id, 'edit:delete', 'deleteMemory');
+    recordDeleteVersion(db, id, 'edit:delete', actor);
     try { db.prepare(`DELETE FROM memories_vec WHERE rowid = ?`).run(row.rowid); } catch { /* vec table absent */ }
     db.prepare(`DELETE FROM memories WHERE id = ?`).run(id);
   })();
