@@ -61,6 +61,10 @@ capture:
   # Routing: findings that belong in project docs or the Unity KB are written to
   # inbox_dir and filed by the nexus-archivist scheduled task. `off` keeps the
   # legacy extractor. Env overrides: NEXUS_ROUTING, NEXUS_INBOX_DIR.
+  # off|on: skip the model call for windows that are only harness transport, or under 300 chars
+  # of prose and 1500 chars in all with no tool error or user correction. Replay 2026-12-07
+  # (scripts/replay-worthiness.mjs): 29 of 3441 windows (0.8%), none of which had yielded anything.
+  worthiness_gate: on
   routing: on
   inbox_dir: C:\Fran\_Inboxes
   archivist_propose_only: false  # the apply script only records proposals until this is false

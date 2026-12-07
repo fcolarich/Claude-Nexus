@@ -100,6 +100,46 @@ describe('stripEnvironmentNoise', () => {
 });
 
 describe('reflect', () => {
+  describe('worthiness gate', () => {
+    const shallow = () => makeTranscript([
+      userMsg('hi'), asstMsg([{ type: 'text', text: 'Hello.' }]),
+      userMsg('thanks'), asstMsg([{ type: 'text', text: 'Sure.' }]),
+    ]);
+    const row = (db: ReturnType<typeof freshDb>) => db.prepare(
+      `SELECT last_reflected_index AS i, last_reflect_ok_at AS ok, reflecting_until AS lock FROM sessions`
+    ).get() as { i: number; ok: string | null; lock: string | null };
+
+    it('on: skips a shallow window without a model call, advancing the cursor', async () => {
+      const db = freshDb();
+      const extract = vi.fn(async () => []);
+      const r = await reflect(db, { session_id: 'g1', transcript_path: shallow(), project: 'proj' },
+        { extract, routing: 'off', worthinessGate: 'on' });
+      expect(r).toMatchObject({ skipped: true, gate_reason: 'shallow' });
+      expect(extract).not.toHaveBeenCalled();
+      expect(row(db)).toEqual({ i: 4, ok: null, lock: null });
+      db.close();
+    });
+
+    it('off: sends the same window to the model', async () => {
+      const db = freshDb();
+      const extract = vi.fn(async () => []);
+      const r = await reflect(db, { session_id: 'g2', transcript_path: shallow(), project: 'proj' },
+        { extract, routing: 'off', worthinessGate: 'off' });
+      expect(r.skipped).toBe(false);
+      expect(extract).toHaveBeenCalledOnce();
+      db.close();
+    });
+
+    it('on: holds a still-accumulating window instead of dropping it', async () => {
+      const db = freshDb();
+      const r = await reflect(db, { session_id: 'g3', transcript_path: shallow(), project: 'proj', minNewLines: 150 },
+        { extract: async () => [], routing: 'off', worthinessGate: 'on' });
+      expect(r.deferred).toBe(true);
+      expect(row(db).i).toBe(0);
+      db.close();
+    });
+  });
+
   it('extracts and inserts distinct memories, advancing the cursor', async () => {
     const db = freshDb();
     const p = makeTranscript(SIGNAL_TRANSCRIPT);

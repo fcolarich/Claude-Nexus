@@ -76,6 +76,8 @@ export interface NexusConfig {
     archivist_propose_only: boolean;
     /** Rollout switch for the routing extractor; off keeps the legacy prompt and flow. */
     routing: 'off' | 'on';
+    /** on: skip the model call for windows that are only transport noise or a shallow exchange (worthinessSkip). */
+    worthiness_gate: 'off' | 'on';
   };
   remember: {
     /** Starting confidence of deliberate memories (nexus_remember, /remember, remember_batch) and correction-sourced captures, when no confidence is given. Time decay applies via decay_class. */
@@ -181,6 +183,7 @@ const DEFAULTS: NexusConfig = {
     archivist_write_only_repos: [],
     archivist_propose_only: true,
     routing: 'on',
+    worthiness_gate: 'on',
   },
   remember: {
     start_confidence: 0.9,
