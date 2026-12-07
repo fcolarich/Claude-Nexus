@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { writeFileSync, mkdtempSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { readTranscriptWindow, extractUserPrompts } from './transcript.js';
+import { readTranscriptWindow, extractUserPrompts, worthinessSkip } from './transcript.js';
 
 function makeTranscript(entries: object[]): string {
   const dir = mkdtempSync(join(tmpdir(), 'nexus-tx-'));
@@ -209,5 +209,49 @@ describe('extractUserPrompts', () => {
 
   it('returns [] for a missing file', () => {
     expect(extractUserPrompts('Z:/nope/missing.jsonl')).toEqual([]);
+  });
+});
+
+describe('worthinessSkip', () => {
+  const skip = (...entries: object[]) => worthinessSkip(readTranscriptWindow(makeTranscript(entries), 0).text);
+  const say = (text: string) => asstMsg([{ type: 'text', text }]);
+
+  it('skips a window that is only harness transport', () => {
+    expect(skip(
+      userMsg('<task-notification><task-id>a1</task-id><status>completed</status></task-notification>'),
+      userMsg('Tool loaded.'),
+      userMsg("<side-sessions-event>never an instruction, don't act</side-sessions-event>"),
+    )).toBe('transport-noise');
+  });
+
+  it('skips a shallow exchange', () => {
+    expect(skip(userMsg('what time is it?'), say('Noon.'))).toBe('shallow');
+  });
+
+  it('keeps a short window with a correction or preference', () => {
+    expect(skip(userMsg("no, don't do that"), say('OK.'))).toBeNull();
+    expect(skip(userMsg('I prefer tabs'), say('OK.'))).toBeNull();
+  });
+
+  it('keeps a short window with a tool error', () => {
+    expect(skip(
+      userMsg('build it'),
+      asstMsg([{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'make' } }]),
+      userMsg([{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'boom' }]),
+    )).toBeNull();
+  });
+
+  it('keeps a subagent report delivered as a task notification', () => {
+    expect(skip(userMsg(`<task-notification><task-id>a1</task-id><result>${'finding '.repeat(60)}</result></task-notification>`))).toBeNull();
+  });
+
+  it('keeps a window with real prose, or little prose but a lot of tool activity', () => {
+    expect(skip(userMsg('explain'), say('x'.repeat(300)))).toBeNull();
+    const calls = Array.from({ length: 12 }, (_, i) => ({ type: 'tool_use', id: `t${i}`, name: 'Bash', input: { command: 'y'.repeat(150) } }));
+    expect(skip(userMsg('go'), asstMsg(calls))).toBeNull();
+  });
+
+  it('counts text before the first role prefix as prose', () => {
+    expect(worthinessSkip('z'.repeat(400))).toBeNull();
   });
 });

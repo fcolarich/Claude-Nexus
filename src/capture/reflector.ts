@@ -19,7 +19,7 @@ import {
 import { linkMemory } from '../core/links.js';
 import { callModel } from '../core/llm.js';
 import { expandMemory } from './expand.js';
-import { readTranscriptWindow, chunkText } from './transcript.js';
+import { readTranscriptWindow, chunkText, worthinessSkip } from './transcript.js';
 import { classifyOrigin } from './origin.js';
 import { extractMemories, extractFindings, type Extractor, type FindingsExtractor, type MemoryCandidate, type RouteFinding } from './extract.js';
 import { readDecisionIndex } from './docspine.js';
@@ -87,6 +87,7 @@ export interface ReflectDeps {
   /** Routing extractor, used when capture.routing is on. */
   extractFindings?: FindingsExtractor;
   routing?: 'on' | 'off';
+  worthinessGate?: 'on' | 'off';
   /** Inbox location overrides (tests). */
   inbox?: WriteOpts;
   embed?: (text: string) => Promise<Float32Array | null>;
@@ -111,6 +112,7 @@ export interface ReflectResult {
   busy?: boolean;                    // another runner holds this session's lock
   extraction_failed?: boolean;       // the model call failed — cursor deliberately NOT advanced
   excluded_reason?: string | null;   // set when the origin gate refused the session
+  gate_reason?: string;              // set when the worthiness gate skipped the window
 }
 
 /**
@@ -202,6 +204,19 @@ export async function reflect(
   }
   const releaseLock = () =>
     db.prepare(`UPDATE sessions SET reflecting_until = NULL WHERE session_id = ?`).run(opts.session_id);
+
+  // After the throttle, not with the observer gate: a window still accumulating
+  // is small by definition, and dropping it there would lose it for good.
+  // Under the lock, so it cannot advance past lines another runner is retrying.
+  const gate = (deps.worthinessGate ?? cfg.worthiness_gate) === 'on' ? worthinessSkip(window.text) : null;
+  if (gate) {
+    advanceCursor(window.totalLines, false);
+    releaseLock();
+    return {
+      session_id: opts.session_id, project: opts.project, newLines: window.newLines,
+      extracted: 0, inserted: 0, merged: 0, touchedIds: [], skipped: true, gate_reason: gate,
+    };
+  }
 
   // No pre-extraction VCC: on 48 sampled windows it was 52% longer than the
   // condensed text (full tool commands) and cost Haiku 16 points of useful rate

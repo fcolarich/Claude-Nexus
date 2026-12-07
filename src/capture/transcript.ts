@@ -162,6 +162,41 @@ function renderContent(content: unknown, role: string): string[] {
 const CORRECTION_RE = /\b(no,|don'?t|stop|actually|that'?s? wrong|not like that|instead|never (do|use)|that'?s not what)\b/i;
 const PREFERENCE_RE = /\b(I prefer|always |never |from now on|going forward|in future|make sure (to|you)|please (always|never))\b/i;
 
+const SEGMENT_RE = /^(User: |Assistant: |Assistant → |\[tool result\] |\[tool ERROR\] ?)/;
+// A task notification carrying a <result> is a subagent's report, not transport.
+const TRANSPORT_RE = /<task-notification>(?:(?!<result>|<\/task-notification>)[\s\S])*<\/task-notification>|<(side-sessions-event|ci-monitor-event)\b[\s\S]*?<\/\1>|^Tool loaded\.$|^\[Request interrupted[^\]]*\]$/g;
+const SHALLOW_PROSE_CHARS = 300;
+const SHALLOW_TOTAL_CHARS = 1500;
+
+/**
+ * Worthiness gate over a condensed window: why it is not worth a model call, or
+ * null to extract. Narrow on purpose: on 3,441 replayed windows neither size, tool
+ * mix nor wording predicted an empty result beyond the very small ones, so do not
+ * loosen the limits without re-running scripts/replay-worthiness.mjs.
+ */
+export function worthinessSkip(condensed: string): 'transport-noise' | 'shallow' | null {
+  const segments: { kind: string; body: string }[] = [];
+  for (const line of condensed.split('\n')) {
+    const prefix = SEGMENT_RE.exec(line)?.[1];
+    if (prefix) segments.push({ kind: prefix.trim(), body: line.slice(prefix.length) });
+    else if (segments.length) segments[segments.length - 1].body += `\n${line}`;
+    else segments.push({ kind: 'Assistant:', body: line });
+  }
+
+  let prose = 0;
+  let total = 0;
+  for (const { kind, body } of segments) {
+    if (kind.startsWith('[tool ERROR')) return null;
+    const text = kind === 'User:' ? body.trim().replace(TRANSPORT_RE, '').trim() : body.trim();
+    if (kind === 'User:' && (CORRECTION_RE.test(text) || PREFERENCE_RE.test(text))) return null;
+    total += text.length;
+    if (kind === 'User:' || kind === 'Assistant:') prose += text.length;
+  }
+
+  if (total === 0) return 'transport-noise';
+  return prose < SHALLOW_PROSE_CHARS && total < SHALLOW_TOTAL_CHARS ? 'shallow' : null;
+}
+
 /**
  * Read a session JSONL from `fromIndex` to the end and condense it.
  * `fromIndex` is the count of lines already reflected (sessions.last_reflected_index).
