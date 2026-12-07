@@ -14,4 +14,5 @@
 | [BUG-007](bugs/bug-20261207035119-52-flaky-daemon-contract-parity-test-nexus-stats-is-b.md) | Flaky daemon-contract-parity test: nexus_stats is byte-identical | open | - |
 | [BUG-008](bugs/bug-20261207035121-e9-memories-from-desktop-side-sessions-land-in-side-s.md) | Memories from desktop side sessions land in side-session-notes junk project slugs | open | BUG-20261207034856-33 |
 | [BUG-009](bugs/bug-20261207035122-ff-isenvironmentdump-retires-real-memories-that-conta.md) | isEnvironmentDump retires real memories that contain a stray email address | open | - |
+| [BUG-010](bugs/bug-20261207035530-95-session-rows-lack-last-active-message-count-and-ti.md) | Session rows lack last_active, message_count and title since September; summary overwritten | open | - |
 | [BUG-002](bugs/bug-20261104002759-96-nexus-archivist-command-sets-wrong-unity-knowledge.md) | nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT | fixed | - |
