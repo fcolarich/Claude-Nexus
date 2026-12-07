@@ -29,3 +29,4 @@
 | [DDR-022](decisions/ddr-20261206195122-ba-recall-failure-memories-marked-already-tried-diver.md) | Recall: failure memories marked 'already tried'; diversity guard and per-query lane weighting ship off | 2026-12-06 | accepted |
 | [DDR-023](decisions/ddr-20261206214835-05-merge-guards-size-cap-on-distillmax-body-chars-250.md) | Merge guards: size cap on (distill.max_body_chars 2500), topic-coherence veto and the trivial-prompt recall gate ship off | 2026-12-06 | accepted |
 | [DDR-024](decisions/ddr-20261206214835-1c-confidence-is-earned-from-evidence-captures-start.md) | Confidence is earned from evidence: captures start at 0.6, deliberate memories at 0.9, each helped verdict adds 0.05 | 2026-12-06 | accepted |
+| [DDR-025](decisions/ddr-20261207214452-23-project-records-get-their-own-prompt-slot-one-reco.md) | Project records get their own prompt slot: one record, 1200 chars, rerank floor 0.3 | 2026-12-07 | accepted |

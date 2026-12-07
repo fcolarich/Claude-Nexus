@@ -55,3 +55,4 @@
 | [ADR-048](decisions/adr-20261206211609-aa-rolling-per-session-digest-with-cross-session-sear.md) | Rolling per-session digest with cross-session search (migration 30); session_messages_fts dropped | 2026-12-06 | accepted |
 | [ADR-049](decisions/adr-20261206214835-cf-migration-31-recall-eventsprompt-stores-the-redact.md) | Migration 31: recall_events.prompt stores the redacted, truncated prompt behind each prompt-time injection | 2026-12-06 | accepted |
 | [ADR-050](decisions/adr-20261207132014-c1-usefulness-judge-off-by-default-recorded-verdicts.md) | Usefulness judge off by default; recorded verdicts no longer rank, demote or retire memories | 2026-12-07 | accepted |
+| [ADR-051](decisions/adr-20261207214452-7b-prompt-recall-injects-project-records-from-the-rep.md) | Prompt recall injects project records from the repo's _documents via a Nexus-owned records index | 2026-12-07 | accepted |

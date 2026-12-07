@@ -86,7 +86,8 @@ async function main(): Promise<void> {
 	if (prompt.split(/\s+/).filter(Boolean).length < cfg.min_words) return;
 	if (cfg.gate === 'on' && shouldSkipRecall(prompt)) return;
 
-	const project = resolveProjectSlug(payload.cwd || process.cwd()) ?? null;
+	const cwd = payload.cwd || process.cwd();
+	const project = resolveProjectSlug(cwd) ?? null;
 	const injected = sessionId ? loadInjected(sessionId) : new Map<string, boolean>();
 	const excludeIds = [...injected.keys()];
 
@@ -108,14 +109,15 @@ async function main(): Promise<void> {
 	if (client) {
 		try {
 			const result = await withDeadline(
-				client.recallByQuery({ project, query: prompt, limit: 5, excludeIds, sessionId, record: false })
+				client.recallByQuery({ project, query: prompt, limit: 5, excludeIds, sessionId, record: false, cwd })
 			);
-			if (result && result.itemIds.length > 0 && result.markdown.trim()) {
-				emit(result.markdown, result.itemIds);
+			const recordIds = result?.recordIds ?? [];
+			if (result && (result.itemIds.length > 0 || recordIds.length > 0) && result.markdown.trim()) {
+				emit(result.markdown, [...result.itemIds, ...recordIds]);
 				// Recorded only after delivery: a result that lost the deadline race must
 				// leave no ledger row, or it reads as injected and its later delivery as a repeat.
 				try {
-					await withDeadline(client.recordRecall({ sessionId: sessionId || null, memoryIds: result.itemIds, scores: result.scores, prompt }));
+					await withDeadline(client.recordRecall({ sessionId: sessionId || null, memoryIds: result.itemIds, scores: result.scores, prompt, recordIds, recordScores: result.recordScores }));
 				} catch { /* the ledger must never break the prompt */ }
 			}
 			return; // proxy path succeeded (even if empty) — skip the degraded fallback
@@ -128,15 +130,23 @@ async function main(): Promise<void> {
 	const db = openDatabase(process.env.NEXUS_DB);
 	try {
 		const result = await withDeadline(
-			recallByQuery(db, { project, query: prompt, limit: 5, excludeIds, sessionId, record: false })
+			recallByQuery(db, { project, query: prompt, limit: 5, excludeIds, sessionId, record: false, cwd })
 		);
-		if (!result || result.items.length === 0 || !result.markdown.trim()) return;
-		emit(result.markdown, result.items.map(i => i.memory.id));
+		const records = result?.records ?? [];
+		if (!result || (result.items.length === 0 && records.length === 0) || !result.markdown.trim()) return;
+		emit(result.markdown, [...result.items.map(i => i.memory.id), ...records.map(r => r.id)]);
 		recordRecallEvents(db, {
 			sessionId: sessionId || null,
 			source: 'prompt',
 			memoryIds: result.items.map(i => i.memory.id),
 			scores: result.items.map(i => i.score),
+			prompt,
+		});
+		recordRecallEvents(db, {
+			sessionId: sessionId || null,
+			source: 'archive',
+			memoryIds: records.map(r => r.id),
+			scores: records.map(r => r.score),
 			prompt,
 		});
 	} finally {

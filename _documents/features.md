@@ -51,7 +51,7 @@
 | [FEAT-061](features/feature-20261104001445-f6-stronger-worthiness-pre-filter-before-the-haiku-ca.md) | Stronger worthiness pre-filter before the Haiku capture call | implemented | — |
 | [FEAT-063](features/feature-20261104001449-c9-two-pass-capture-haiku-candidates-then-a-keepdisca.md) | Two-pass capture: Haiku candidates then a keep/discard judge with reason codes | planned | — |
 | [FEAT-064](features/feature-20261104102644-40-parallelize-consolidation-gate-calls-with-a-shared.md) | Parallelize consolidation gate calls with a shared-memory guard | implemented | — |
-| [FEAT-065](features/feature-20261116035514-9d-inject-archived-adrddrbugfeature-records-at-prompt.md) | Inject archived ADR/DDR/bug/feature records at prompt time | planned | — |
+| [FEAT-065](features/feature-20261116035514-9d-inject-archived-adrddrbugfeature-records-at-prompt.md) | Inject archived ADR/DDR/bug/feature records at prompt time | implemented | ADR-20261207214452-7b, DDR-20261207214452-23 |
 | [FEAT-066](features/feature-20261206191506-5f-immutable-memory-version-log-for-merges-distill-re.md) | Immutable memory version log for merges, distill rewrites and retires | implemented | PROP-20261013-011859, FEAT-20261104001442-d0, src/core/memory-versions.ts, ADR-20261206192942-9e |
 | [FEAT-067](features/feature-20261206191506-66-calibrate-the-recall-helpful-verdict-judge-against.md) | Calibrate the recall helpful-verdict judge against hand labels | planned | PROP-20261013-011940, PROP-20261020-214943, ADR-20261207132014-c1 |
 | [FEAT-068](features/feature-20261206191506-72-preserve-user-corrections-verbatim-and-exempt-them.md) | Preserve user corrections verbatim and exempt them from rewrite | implemented | PROP-20261013-011915, ADR-20261206195122-65 |

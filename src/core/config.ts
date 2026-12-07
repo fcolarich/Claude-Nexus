@@ -55,6 +55,9 @@ export interface NexusConfig {
     min_score: number;        // floor on the final prompt-recall score (rerank x confidence x help rate)
     prompt_max_chars: number; // total memory-body characters injected per prompt
     prompt_max_chars_per_memory: number; // longer bodies are trimmed to the query-relevant segments
+    records_limit: number;      // project records (ADR/DDR/bug/feature/note) injected per prompt; 0 disables the lane (FEAT-065)
+    records_min_score: number;  // rerank-score floor for a record; records need the reranker
+    records_max_chars: number;  // longer record bodies are trimmed to the query-relevant segments
     diversity_cosine: number; // skip an injected candidate this cosine-close to an already selected one; 0 disables
     gate: 'off' | 'on';       // deterministic pre-check: skip recall for slash-only, acknowledgement and pasted-blob prompts
     lane_weighting: 'off' | 'on'; // per-query RRF lane weights: identifier queries favour FTS/trigram, prose favours vector
@@ -168,6 +171,9 @@ const DEFAULTS: NexusConfig = {
     min_score: 0.2,
     prompt_max_chars: 3000,
     prompt_max_chars_per_memory: 1500,
+    records_limit: 1,
+    records_min_score: 0.3,
+    records_max_chars: 1200,
     diversity_cosine: 0,
     gate: 'off',
     lane_weighting: 'off',

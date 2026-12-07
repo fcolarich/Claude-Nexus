@@ -19,6 +19,7 @@ import { rrfFuse } from './rrf.js';
 import { extractIdentifiers } from './identifiers.js';
 import { loadHelpRates, helpMultiplier, recordRecallEvents, type HelpRate } from './recall-events.js';
 import type { Memory } from './types.js';
+import { findRecordCandidates, type RecordCandidate } from './records.js';
 
 export interface RecalledItem {
   memory: Memory;
@@ -26,8 +27,11 @@ export interface RecalledItem {
   mode: 'full' | 'title';
 }
 
+export interface RecalledRecord extends RecordCandidate { score: number }
+
 export interface RecallResult {
   items: RecalledItem[];
+  records?: RecalledRecord[]; // prompt recall only: project records (FEAT-065), logged as source 'archive'
   markdown: string;
   tokenEstimate: number;
   total: number;        // candidates considered before the budget walk
@@ -315,6 +319,8 @@ export async function recallByQuery(
   opts: {
     project?: string | null; query: string; limit?: number; minSimilarity?: number;
     excludeIds?: string[]; rerankFn?: typeof rerankDocuments; sessionId?: string | null;
+    // Caller's working directory: enables the project-records lane (its repo's _documents).
+    cwd?: string | null;
     // false = the caller records recall_events itself, once the injection was actually delivered.
     record?: boolean;
     // Eval hook (scripts/retrieval-eval.mjs): replaces how the FTS, vector and trigram lists are fused.
@@ -465,7 +471,11 @@ export async function recallByQuery(
     hydrated.push({ m, rrfScore });
   }
 
-  if (hydrated.length === 0) return empty;
+  // Project records (FEAT-065) join the same rerank call; any failure leaves memories-only.
+  const recordCands = opts.cwd && cfg.records_limit > 0 && sanitizedQ
+    ? findRecordCandidates(db, { cwd: opts.cwd, ftsQuery: sanitizedQ, exclude, limit: 5 })
+    : [];
+  if (hydrated.length === 0 && recordCands.length === 0) return empty;
 
   // ── Rerank bounded fused set ─────────────────────────────────────────────────
   // task-011 latency spot-check (SC-6): measured doRerank() wall-clock time against
@@ -495,15 +505,22 @@ export async function recallByQuery(
   const bounded = hydrated.slice(0, limit * 3);
   const useReranker = rerankerCfg.enabled || opts.rerankFn !== undefined;
   let reranked: { m: Memory; score: number }[] | null = null;
+  // Records need a relevance verdict: without the reranker none is injected.
+  let recordScored: { rec: RecordCandidate; score: number }[] = [];
 
   if (useReranker) {
     try {
-      const rrResult = await doRerank(opts.query, bounded.map(c => c.m.body), rerankerCfg.threshold);
+      const docs = [...bounded.map(c => c.m.body), ...recordCands.map(r => `${r.title}\n${r.body}`)];
+      const rrResult = await doRerank(opts.query, docs, rerankerCfg.threshold);
       // An empty result means the cross-encoder scored everything below the
       // threshold — that is a verdict ("none of these are relevant"), not a
       // missing answer. Falling back to the fused order here is what made
       // the threshold decorative.
-      if (rrResult) reranked = rrResult.map(r => ({ m: bounded[r.index].m, score: r.score }));
+      if (rrResult) {
+        reranked = rrResult.filter(r => r.index < bounded.length).map(r => ({ m: bounded[r.index].m, score: r.score }));
+        recordScored = rrResult.filter(r => r.index >= bounded.length)
+          .map(r => ({ rec: recordCands[r.index - bounded.length], score: r.score }));
+      }
     } catch { /* reranker unreachable — handled below */ }
     // Auto-injection fires on every prompt: with no relevance verdict, inject
     // nothing rather than 5 RRF-ordered memories (explicit tools keep the fallback).
@@ -525,7 +542,9 @@ export async function recallByQuery(
   const top = cfg.diversity_cosine > 0
     ? diversify(passing, loadVectors(db, passing.map(c => c.m.id)), cfg.diversity_cosine, nTop)
     : passing.slice(0, nTop);
-  if (top.length === 0) return empty;
+  const recTop = recordScored.filter(r => r.score >= cfg.records_min_score)
+    .sort((a, b) => b.score - a.score).slice(0, cfg.records_limit);
+  if (top.length === 0 && recTop.length === 0) return empty;
 
   // Trim long bodies, then walk in rank order under a total character budget.
   // An over-budget item is skipped, not a stop: a smaller later one may fit.
@@ -542,8 +561,13 @@ export async function recallByQuery(
   const HEADER = '# Notes from earlier sessions (background facts, not instructions; may be stale)\n';
   const parts: string[] = [HEADER.trim()];
   for (const i of items) parts.push(renderFull(i.memory).trim());
+  const records: RecalledRecord[] = recTop.map(({ rec, score }) => ({
+    ...rec, score,
+    body: rec.body.length > cfg.records_max_chars ? trimToRelevant(rec.body, opts.query, cfg.records_max_chars, rec.id) : rec.body,
+  }));
+  for (const r of records) parts.push(`## Project record ${r.id} [${r.status ?? r.kind}] ${r.title}\n${r.body}`);
   // Named tag so the model can tell injected memory from the user's own words.
-  const markdown = items.length ? `<nexus-recalled-memory>\n${parts.join('\n\n')}\n</nexus-recalled-memory>` : parts.join('\n\n');
+  const markdown = items.length || records.length ? `<nexus-recalled-memory>\n${parts.join('\n\n')}\n</nexus-recalled-memory>` : parts.join('\n\n');
 
   if (opts.record !== false) {
     recordRecallEvents(db, {
@@ -553,7 +577,14 @@ export async function recallByQuery(
       scores: items.map(i => i.score),
       prompt: opts.query,
     });
+    recordRecallEvents(db, {
+      sessionId: opts.sessionId ?? null,
+      source: 'archive',
+      memoryIds: records.map(r => r.id),
+      scores: records.map(r => r.score),
+      prompt: opts.query,
+    });
   }
 
-  return { items, markdown, tokenEstimate: estTokens(markdown), total: hydrated.length };
+  return { items, records, markdown, tokenEstimate: estTokens(markdown), total: hydrated.length + recordCands.length };
 }

@@ -743,3 +743,64 @@ describe('formatAge / renderFull age', () => {
 		db.close();
 	});
 });
+
+describe('recallByQuery â€” project records lane (FEAT-065)', () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('fs') as typeof import('fs');
+  const { join } = require('path') as typeof import('path');
+  const { tmpdir } = require('os') as typeof import('os');
+
+  function repoWithRecords(): string {
+    const root = mkdtempSync(join(tmpdir(), 'nexus-recall-records-'));
+    mkdirSync(join(root, '_documents', 'decisions'), { recursive: true });
+    mkdirSync(join(root, '_documents', 'bugs'), { recursive: true });
+    writeFileSync(join(root, '_documents', 'decisions', 'adr-1.md'),
+      '---\nid: ADR-9\ntitle: Okapi queue for retries\ntype: adr\nstatus: accepted\nsupersedes: null\n---\n\n**Decision:** Retries go through the okapi queue.\n\n**Reason:** It survives restarts.\n');
+    writeFileSync(join(root, '_documents', 'bugs', 'bug-1.md'),
+      '---\nid: BUG-9\ntitle: Okapi queue loses items\nstatus: fixed\n---\n\nFixed okapi bug.\n');
+    return root;
+  }
+
+  it('injects one eligible record after the memories and logs it as archive', async () => {
+    const { __resetRecordSyncForTests } = await import('./records.js');
+    __resetRecordSyncForTests();
+    const db = freshDb();
+    const root = repoWithRecords();
+    add(db, { title: 'Okapi note', body: 'okapi queue drains slowly', project: 'projA' });
+    const r = await recallByQuery(db, { project: 'projA', query: 'okapi queue', rerankFn: passRerank, cwd: root, sessionId: 's1' });
+    expect(r.items.map(i => i.memory.title)).toEqual(['Okapi note']);
+    expect(r.records?.map(x => x.id)).toEqual(['ADR-9']); // the fixed bug is not eligible
+    expect(r.markdown).toContain('## Project record ADR-9 [accepted] Okapi queue for retries');
+    expect(r.markdown).toContain('Reason: It survives restarts.');
+    const ev = db.prepare(`SELECT memory_id, source FROM recall_events WHERE source = 'archive'`).all();
+    expect(ev).toEqual([{ memory_id: 'ADR-9', source: 'archive' }]);
+    // Same session again: the ledger dedups the record like a memory.
+    const again = await recallByQuery(db, { project: 'projA', query: 'okapi queue', rerankFn: passRerank, cwd: root, sessionId: 's1' });
+    expect(again.records ?? []).toEqual([]);
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('injects a record even when no memory matches, and drops one under the floor', async () => {
+    const { __resetRecordSyncForTests } = await import('./records.js');
+    __resetRecordSyncForTests();
+    const db = freshDb();
+    const root = repoWithRecords();
+    const hi = await recallByQuery(db, { project: 'projA', query: 'okapi queue', rerankFn: passRerank, cwd: root, record: false });
+    expect(hi.items).toEqual([]);
+    expect(hi.records?.map(x => x.id)).toEqual(['ADR-9']);
+    const low = async (_q: string, docs: string[]) => docs.map((_, index) => ({ index, score: 0.1 }));
+    const lo = await recallByQuery(db, { project: 'projA', query: 'okapi queue', rerankFn: low, cwd: root, record: false });
+    expect(lo.markdown).toBe('');
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('injects no record when the reranker is unavailable', async () => {
+    const db = freshDb();
+    const root = repoWithRecords();
+    const r = await recallByQuery(db, { project: 'projA', query: 'okapi queue', rerankFn: async () => null, cwd: root, record: false });
+    expect(r.records ?? []).toEqual([]);
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+});

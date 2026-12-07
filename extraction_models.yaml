@@ -42,6 +42,9 @@ recall:
   min_score: 0.2                # floor on the final injected score (rerank x confidence x help rate). trial 2026-12-06: score <0.2 = 40% of prompt injections, ~12% judged helped; roll back to 0.1 if 30d helped-rate drops below 20%
   prompt_max_chars: 3000        # total memory-body characters injected per prompt
   prompt_max_chars_per_memory: 1500 # longer bodies are trimmed to the query-relevant segments
+  records_limit: 1              # project records (_documents ADR/DDR/bug/feature/note) injected per prompt; 0 = off
+  records_min_score: 0.3        # rerank-score floor for a record (no reranker, no record)
+  records_max_chars: 1200       # record body cap, trimmed to the query-relevant part
   diversity_cosine: 0           # skip an injected candidate above this cosine to an already selected one (0 = off; try 0.88). eval-gated
   gate: off                     # off|on: skip recall for slash-only, acknowledgement and pasted-blob prompts (src/core/recall-gate.ts). measured 2026-12-06 on 7155 judged events: suppresses 1.1% of not-helped vs 1.1% of helped (55 vs 22 events), no discrimination, so off
   lane_weighting: off           # off|on: per-query RRF lane weights (identifier query -> FTS/trigram x1.5, prose -> vector x1.5). eval-gated

@@ -15,7 +15,8 @@
 import { getNexusConfig } from './config.js';
 import Database from 'better-sqlite3';
 
-export type RecallSource = 'prompt' | 'mcp';
+// 'archive' = a project record (FEAT-065); memory_id then holds the record id.
+export type RecallSource = 'prompt' | 'mcp' | 'archive';
 
 export interface RecallEventInput {
   sessionId: string | null;
@@ -61,7 +62,7 @@ export function recordRecallEvents(db: Database.Database, input: RecallEventInpu
     const stmt = db.prepare(
       `INSERT INTO recall_events (session_id, memory_id, source, rank, score, prompt) VALUES (?, ?, ?, ?, ?, ?)`
     );
-    const prompt = input.source === 'prompt' && input.prompt?.trim() ? redactPrompt(input.prompt) : null;
+    const prompt = input.source !== 'mcp' && input.prompt?.trim() ? redactPrompt(input.prompt) : null;
     db.transaction(() => {
       input.memoryIds.forEach((id, i) => {
         stmt.run(input.sessionId, id, input.source, i, input.scores?.[i] ?? null, prompt);
@@ -165,7 +166,7 @@ export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {
         SUM(CASE WHEN helped IS NOT NULL AND ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS judged,
         SUM(CASE WHEN helped = 1 AND ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS helped,
         COUNT(DISTINCT CASE WHEN ts >= datetime('now','-30 days') THEN memory_id END) AS d30
-      FROM recall_events
+      FROM recall_events WHERE source != 'archive'
     `).get() as { i7: number | null; i30: number | null; judged: number | null; helped: number | null; d30: number | null };
     const byRank = db.prepare(`
       SELECT rank, COUNT(helped) AS judged, SUM(helped = 1) AS helped FROM recall_events

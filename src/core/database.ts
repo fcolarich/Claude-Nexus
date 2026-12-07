@@ -84,7 +84,82 @@ const MIGRATIONS: Migration[] = [
   { version: 29, name: 'memory-stale-after-verbatim', up: migrateStaleAfterVerbatim },
   { version: 30, name: 'session-digest', up: migrateSessionDigest },
   { version: 31, name: 'recall-events-prompt', up: migrateRecallEventsPrompt },
+  { version: 32, name: 'records-lane', up: migrateRecordsLane },
 ];
+
+// ── Migration 32: project records lane (FEAT-065) ─────────────────────
+// Mirror of each repo's _documents/{decisions,bugs,features,notes}/*.md, synced
+// by core/records.ts, so prompt recall can inject one relevant record. The md
+// files stay the source of truth; this is a rebuildable index. recall_events is
+// rebuilt only to widen its source CHECK to 'archive' (record injections).
+
+function migrateRecordsLane(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS records (
+      id         TEXT NOT NULL,
+      project    TEXT NOT NULL,
+      kind       TEXT NOT NULL,
+      title      TEXT NOT NULL,
+      status     TEXT,
+      supersedes TEXT,
+      body       TEXT NOT NULL,
+      file_path  TEXT NOT NULL UNIQUE,
+      mtime      REAL NOT NULL,
+      eligible   INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_records_project ON records(project);
+    CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
+      title, body, content='records', content_rowid='rowid', tokenize='porter unicode61'
+    );
+    CREATE TRIGGER IF NOT EXISTS records_ai AFTER INSERT ON records BEGIN
+      INSERT INTO records_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
+    END;
+    CREATE TRIGGER IF NOT EXISTS records_ad AFTER DELETE ON records BEGIN
+      INSERT INTO records_fts(records_fts, rowid, title, body) VALUES ('delete', old.rowid, old.title, old.body);
+    END;
+    CREATE TRIGGER IF NOT EXISTS records_au AFTER UPDATE OF title, body ON records BEGIN
+      INSERT INTO records_fts(records_fts, rowid, title, body) VALUES ('delete', old.rowid, old.title, old.body);
+      INSERT INTO records_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
+    END;
+  `);
+
+  const ev = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='recall_events'`).get() as { sql: string } | undefined;
+  if (!ev || ev.sql.includes(`'archive'`)) return;
+  // The supersede trigger names recall_events in its body; drop it first so the
+  // rename below is not rejected for referencing a missing table.
+  db.exec(`
+    DROP TRIGGER IF EXISTS recall_events_follow_supersede;
+    CREATE TABLE recall_events_new (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT,
+      memory_id  TEXT NOT NULL,
+      ts         TEXT NOT NULL DEFAULT (datetime('now')),
+      source     TEXT NOT NULL CHECK(source IN ('prompt', 'mcp', 'archive')),
+      rank       INTEGER,
+      score      REAL,
+      helped     INTEGER,
+      judged_at  TEXT,
+      prompt     TEXT
+    );
+    INSERT INTO recall_events_new (id, session_id, memory_id, ts, source, rank, score, helped, judged_at, prompt)
+      SELECT id, session_id, memory_id, ts, source, rank, score, helped, judged_at, prompt FROM recall_events;
+    DROP TABLE recall_events;
+    ALTER TABLE recall_events_new RENAME TO recall_events;
+    CREATE INDEX IF NOT EXISTS idx_recall_events_memory ON recall_events(memory_id);
+    CREATE INDEX IF NOT EXISTS idx_recall_events_pending ON recall_events(session_id, memory_id) WHERE helped IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_recall_events_ts ON recall_events(ts);
+  `);
+  if (db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='memories'`).get()) {
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS recall_events_follow_supersede
+      AFTER UPDATE OF superseded_by ON memories
+      WHEN NEW.superseded_by IS NOT NULL AND OLD.superseded_by IS NULL
+      BEGIN
+        UPDATE recall_events SET memory_id = NEW.superseded_by WHERE memory_id = OLD.id;
+      END;
+    `);
+  }
+}
 
 // ── Migration 31: prompt text on recall_events ─────────────────────────
 // Redacted + truncated prompt (see redactPrompt in recall-events.ts) that triggered the

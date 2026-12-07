@@ -100,11 +100,14 @@ export interface RecallByQueryRequest {
   excludeIds?: string[];
   sessionId?: string | null; // for the recall ledger — additive, no version bump
   record?: boolean; // false = caller records via /record_recall once delivered
+  cwd?: string | null; // enables the project-records lane (FEAT-065) â€” additive
 }
 export interface RecallByQueryResponse {
   markdown: string;
   itemIds: string[]; // memory ids recalled, for the caller's injected-state dedup
   scores: number[];  // parallel to itemIds, for /record_recall
+  recordIds?: string[];    // project records injected (FEAT-065), recorded as source 'archive'
+  recordScores?: number[]; // parallel to recordIds
 }
 
 // ── /record_recall ───────────────────────────────────────────────────
@@ -113,6 +116,8 @@ export interface RecordRecallRequest {
   memoryIds: string[];
   scores?: number[];
   prompt?: string; // stored redacted + truncated on the ledger row
+  recordIds?: string[];    // project records, recorded as source 'archive'
+  recordScores?: number[];
 }
 
 // ── /shared, /project ────────────────────────────────────────────────

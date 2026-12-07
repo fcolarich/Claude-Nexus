@@ -403,11 +403,14 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
       excludeIds: body.excludeIds,
       sessionId: body.sessionId ?? null,
       record: body.record,
+      cwd: typeof body.cwd === 'string' ? body.cwd : null,
     });
     const responseBody: RecallByQueryResponse = {
       markdown: result.markdown,
       itemIds: result.items.map(i => i.memory.id),
       scores: result.items.map(i => i.score),
+      recordIds: (result.records ?? []).map(r => r.id),
+      recordScores: (result.records ?? []).map(r => r.score),
     };
     writeJson(res, 200, responseBody);
   }
@@ -418,7 +421,11 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
       writeError(res, 400, 'bad_request', 'missing or invalid required field: memoryIds');
       return;
     }
-    recordRecallEvents(db, { sessionId: body.sessionId ?? null, source: 'prompt', memoryIds: body.memoryIds, scores: body.scores, prompt: typeof body.prompt === 'string' ? body.prompt : undefined });
+    const prompt = typeof body.prompt === 'string' ? body.prompt : undefined;
+    recordRecallEvents(db, { sessionId: body.sessionId ?? null, source: 'prompt', memoryIds: body.memoryIds, scores: body.scores, prompt });
+    if (Array.isArray(body.recordIds)) {
+      recordRecallEvents(db, { sessionId: body.sessionId ?? null, source: 'archive', memoryIds: body.recordIds, scores: body.recordScores, prompt });
+    }
     writeJson(res, 200, { text: 'ok' } satisfies TextResponse);
   }
 

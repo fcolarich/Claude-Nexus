@@ -792,3 +792,15 @@ describe('schema migrations', () => {
     db.close();
   });
 });
+
+describe('migration 32: records lane', () => {
+  it('creates records + records_fts and widens recall_events.source to archive, keeping the supersede trigger', () => {
+    const db = openDatabase(':memory:');
+    initializeSchema(db);
+    db.prepare(`INSERT INTO records (id, project, kind, title, status, body, file_path, mtime, eligible) VALUES ('ADR-1', 'p', 'adr', 'Use sqlite', 'accepted', 'Decision text', '/x/adr-1.md', 1, 1)`).run();
+    expect((db.prepare(`SELECT COUNT(*) n FROM records_fts WHERE records_fts MATCH 'sqlite'`).get() as { n: number }).n).toBe(1);
+    db.prepare(`INSERT INTO recall_events (session_id, memory_id, source) VALUES ('s', 'ADR-1', 'archive')`).run();
+    expect(db.prepare(`SELECT name FROM sqlite_master WHERE type='trigger' AND name='recall_events_follow_supersede'`).get()).toBeTruthy();
+    db.close();
+  });
+});
