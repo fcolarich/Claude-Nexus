@@ -10,6 +10,9 @@ import Database from 'better-sqlite3';
 import { callModel, parseJsonLoose } from './llm.js';
 import { retireMemory } from './retire.js';
 import { recordSupersedeVersion } from './memory-versions.js';
+import { getNexusConfig } from './config.js';
+
+const judgeOn = () => getNexusConfig().feedback.judge === 'on';
 
 export const MIN_EVALUATIONS = 5;
 export const LOW_THRESHOLD = 0.3;
@@ -34,6 +37,7 @@ export interface ContradictionResult {
 export type HaikuFn = (systemPrompt: string, userPrompt: string) => Promise<string>;
 
 export function governByHelpRate(db: Database.Database): GovernResult {
+	if (!judgeOn()) return { demoted: 0, reinforced: 0 };
 	const rows = db.prepare(`
 		SELECT id, title, confidence, use_count, help_count FROM memories
 		WHERE review_status = 'approved' AND superseded_by IS NULL AND use_count >= ?
@@ -106,6 +110,7 @@ export const NEVER_HELPED_MIN_JUDGED = 3;
  * so a restored memory is only re-floored after new not-helped verdicts arrive.
  */
 export function retireNeverHelped(db: Database.Database): number {
+	if (!judgeOn()) return 0;
 	const rows = db.prepare(`
 		SELECT m.id, m.title, m.confidence, COUNT(e.helped) AS judged
 		FROM memories m JOIN recall_events e ON e.memory_id = m.id AND julianday(e.ts) >= julianday(m.created_at)
@@ -150,7 +155,7 @@ export function findDeadWeight(db: Database.Database): { id: string; title: stri
 			out.push({ id: r.id, title: r.title, reason });
 		}
 	};
-	collect(db.prepare(`
+	if (judgeOn()) collect(db.prepare(`
 		SELECT m.id, m.title
 		FROM memories m JOIN recall_events e ON e.memory_id = m.id AND julianday(e.ts) >= julianday(m.created_at)
 		WHERE m.superseded_by IS NULL AND m.confidence <= ?

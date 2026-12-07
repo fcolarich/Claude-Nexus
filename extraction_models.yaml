@@ -106,6 +106,13 @@ distill:
 consolidate:
   cross_project_promotion: propose
 
+# Usefulness judge. Off since 2026-12-07: against 31 human labels it scored kappa 0.08
+# (old prompt) and caught 0 of 5 helped (evidence-quote prompt), yet its verdicts had
+# retired 58 memories and floored 210. off = no judge call, and recorded verdicts no longer
+# scale recall ranking, demote (governByHelpRate) or retire (never_helped).
+feedback:
+  judge: off
+
 # Capture exclusion — sessions whose ORIGIN disqualifies them from writing
 # memories at all. Book/article processing belongs in the Knowledge bases, not
 # Nexus; distill-audit runs otherwise capture commentary about their own

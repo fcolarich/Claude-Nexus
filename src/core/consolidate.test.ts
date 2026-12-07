@@ -9,11 +9,16 @@
 // decay.ts:flagStaleMemories's raw `DELETE FROM diagnostics WHERE type='stale'`
 // wipe directly, without importing decay.ts at all (task-015 requirement).
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { getNexusConfig } from './config.js';
 import Database from 'better-sqlite3';
 import { openDatabase, initializeSchema } from './database.js';
 import { consolidateMemories } from './consolidate.js';
 import type { HaikuFn } from './governance.js';
+
+// These suites cover judge-on behaviour; the shipped default is off.
+beforeAll(() => { getNexusConfig().feedback.judge = 'on'; });
+afterAll(() => { getNexusConfig().feedback.judge = 'off'; });
 
 // ── Test setup ────────────────────────────────────────────────────────
 

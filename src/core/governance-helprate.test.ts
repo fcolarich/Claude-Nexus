@@ -1,8 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { getNexusConfig } from './config.js';
 import Database from 'better-sqlite3';
 import { openDatabase, initializeSchema } from './database.js';
 import { governByHelpRate, retireNeverHelped, findDeadWeight, retireDeadWeight, CONFIDENCE_FLOOR } from './governance.js';
 import { recordRecallEvents, recordRecallVerdict } from './recall-events.js';
+
+// These suites cover judge-on behaviour; the shipped default is off.
+beforeAll(() => { getNexusConfig().feedback.judge = 'on'; });
+afterAll(() => { getNexusConfig().feedback.judge = 'off'; });
 
 // ── Test setup ────────────────────────────────────────────────────────
 // Fresh in-memory DB per test, schema built via the project's real migration
@@ -399,6 +404,30 @@ describe('findDeadWeight / retireDeadWeight', () => {
 		expect(db.prepare(`SELECT COUNT(*) n FROM memories`).get()).toEqual({ n: 0 });
 		expect(db.prepare(`SELECT COUNT(*) n FROM memories_retired`).get()).toEqual({ n: 2 });
 		expect(db.prepare(`SELECT COUNT(*) n FROM diagnostics WHERE type = 'stale'`).get()).toEqual({ n: 2 });
+		db.close();
+	});
+});
+
+describe('feedback.judge off', () => {
+	it('leaves confidence alone and retires nothing on judged verdicts', () => {
+		const db = freshDb();
+		seedMemory(db, { id: 'low', confidence: 0.8, use_count: 10, help_count: 0 });
+		seedMemory(db, { id: 'floored', confidence: CONFIDENCE_FLOOR });
+		for (const id of ['low', 'floored']) {
+			for (let i = 0; i < 6; i++) {
+				recordRecallEvents(db, { sessionId: `${id}-s${i}`, source: 'prompt', memoryIds: [id] });
+				recordRecallVerdict(db, `${id}-s${i}`, id, false);
+			}
+		}
+		getNexusConfig().feedback.judge = 'off';
+		try {
+			expect(governByHelpRate(db)).toEqual({ demoted: 0, reinforced: 0 });
+			expect(retireNeverHelped(db)).toBe(0);
+			expect(findDeadWeight(db)).toEqual([]);
+			expect((db.prepare(`SELECT confidence c FROM memories WHERE id = 'low'`).get() as { c: number }).c).toBe(0.8);
+		} finally {
+			getNexusConfig().feedback.judge = 'on';
+		}
 		db.close();
 	});
 });

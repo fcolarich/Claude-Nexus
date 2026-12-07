@@ -93,6 +93,10 @@ export interface NexusConfig {
     /** Cross-project promotion: off skips it, propose reports candidate clusters only, apply rescopes and merges them. */
     cross_project_promotion: 'off' | 'propose' | 'apply';
   };
+  feedback: {
+    /** off: no usefulness judge runs, and past verdicts neither rank recall nor demote or retire memories. */
+    judge: 'off' | 'on';
+  };
   // Origin-based capture exclusion. A session matching any entry never writes
   // memories. Top-level (not nested under capture) so the shallow per-section
   // merge below picks up new default entries even when the YAML overrides a
@@ -189,6 +193,9 @@ const DEFAULTS: NexusConfig = {
   consolidate: {
     cross_project_promotion: 'propose',
   },
+  feedback: {
+    judge: 'off',
+  },
   exclude: {
     commands: [
       'harvest-knowledge',
@@ -260,6 +267,7 @@ export function getNexusConfig(): NexusConfig {
     remember: { ...DEFAULTS.remember, ...loaded.remember },
     distill: { ...DEFAULTS.distill, ...loaded.distill },
     consolidate: { ...DEFAULTS.consolidate, ...loaded.consolidate },
+    feedback: { ...DEFAULTS.feedback, ...loaded.feedback },
     exclude: { ...DEFAULTS.exclude, ...loaded.exclude },
     reranker: {
       ...DEFAULTS.reranker,

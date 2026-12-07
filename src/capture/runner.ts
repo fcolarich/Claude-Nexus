@@ -20,6 +20,7 @@ import { getMemory, recordFeedback } from '../core/memories.js';
 import { recordRecallVerdict, supersedeChain } from '../core/recall-events.js';
 import { governByHelpRate, retireNeverHelped } from '../core/governance.js';
 import { judgeMemoryUsefulness } from './feedback-judge.js';
+import { getNexusConfig } from '../core/config.js';
 import type { HaikuFn } from './feedback-judge.js';
 
 const defaultStateDir = join(homedir(), '.claude', 'memories', '.recall-state');
@@ -157,7 +158,7 @@ async function main(): Promise<void> {
     // Retrospective usefulness pass — full transcript (index 0) for hindsight,
     // not reflect()'s new-lines-only window. Best-effort: any failure here must
     // never surface past this try block.
-    try {
+    if (getNexusConfig().feedback.judge === 'on') try {
       const window = readTranscriptWindow(transcriptPath, 0);
       // window.text is now the whole session, so bound the judge explicitly:
       // it needs the most recent stretch (where an injected memory would have

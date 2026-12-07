@@ -1,10 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { getNexusConfig } from './config.js';
 import { openDatabase, initializeSchema } from './database.js';
 import { insertMemory, type MemoryInput } from './memories.js';
 import {
   recordRecallEvents, recordRecallVerdict, loadHelpRates, helpMultiplier,
   repointRecallEvents, getRecallLedgerStats, supersedeChain, redactPrompt,
 } from './recall-events.js';
+
+// These suites cover judge-on behaviour; the shipped default is off.
+beforeAll(() => { getNexusConfig().feedback.judge = 'on'; });
+afterAll(() => { getNexusConfig().feedback.judge = 'off'; });
 
 function freshDb() {
   const db = openDatabase(':memory:');

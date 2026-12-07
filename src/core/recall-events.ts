@@ -12,6 +12,7 @@
  * so a governance reset can't erase the ranking signal.
  */
 
+import { getNexusConfig } from './config.js';
 import Database from 'better-sqlite3';
 
 export type RecallSource = 'prompt' | 'mcp';
@@ -110,6 +111,7 @@ export interface HelpRate { uses: number; helps: number }
  */
 export function loadHelpRates(db: Database.Database): Map<string, HelpRate> {
   const out = new Map<string, HelpRate>();
+  if (getNexusConfig().feedback.judge !== 'on') return out;
   try {
     const rows = db.prepare(
       `SELECT memory_id, COUNT(*) AS uses, SUM(helped) AS helps
