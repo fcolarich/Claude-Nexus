@@ -156,6 +156,33 @@ export function selectDigestSessions(db: Database.Database, opts: DigestSweepOpt
 	return out;
 }
 
+/**
+ * Embed digests that were stored while the embedder was down. The sweep never
+ * revisits them (their transcript is unchanged), so without this they stay FTS-only.
+ */
+export async function reembedMissingDigests(
+	db: Database.Database, deps: Pick<DigestDeps, 'embed'> = {},
+): Promise<{ embedded: number; missing: number; stopped: boolean }> {
+	const embed = deps.embed ?? generateEmbedding;
+	let rows: { rowid: number; digest: string }[];
+	try {
+		rows = db.prepare(`
+			SELECT rowid, digest FROM sessions
+			WHERE digest IS NOT NULL AND rowid NOT IN (SELECT rowid FROM session_digest_vec)
+		`).all() as { rowid: number; digest: string }[];
+	} catch { return { embedded: 0, missing: 0, stopped: true }; } // vec0 unavailable
+
+	let embedded = 0;
+	for (const r of rows) {
+		const vec = await embed(r.digest).catch(() => null);
+		// One failure means the embedder is down; the rest would each wait out the same timeout.
+		if (!vec) return { embedded, missing: rows.length, stopped: true };
+		db.prepare(`INSERT INTO session_digest_vec(rowid, embedding) VALUES (${r.rowid}, ?)`).run(vecToBlob(normalize(vec)));
+		embedded++;
+	}
+	return { embedded, missing: rows.length, stopped: false };
+}
+
 export async function digestSweep(
 	db: Database.Database, opts: DigestSweepOptions = {}, deps: DigestDeps = {},
 	onResult?: (r: DigestResult) => void,

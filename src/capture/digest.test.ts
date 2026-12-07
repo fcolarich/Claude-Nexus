@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import type Database from 'better-sqlite3';
 import { openDatabase, initializeSchema } from '../core/database.js';
-import { updateSessionDigest, selectDigestSessions } from './digest.js';
+import { updateSessionDigest, selectDigestSessions, reembedMissingDigests } from './digest.js';
 
 const line = (role: 'user' | 'assistant', text: string, ts: string) =>
 	JSON.stringify({ type: role, timestamp: ts, message: { role, content: text } }) + '\n';
@@ -108,5 +108,32 @@ describe('updateSessionDigest', () => {
 		expect(selectDigestSessions(db, { idleMinutes: 60 })).toEqual(['s1']);
 		await updateSessionDigest(db, 's1', { model: async () => 'D', embed: async () => null, env: {} });
 		expect(selectDigestSessions(db, { idleMinutes: 60 })).toEqual([]); // unchanged since digest
+	});
+});
+
+describe('reembedMissingDigests', () => {
+	let db: Database.Database;
+	const unit = async () => { const v = new Float32Array(1024); v[0] = 1; return v; };
+	const vecCount = () => (db.prepare(`SELECT COUNT(*) n FROM session_digest_vec`).get() as { n: number }).n;
+
+	beforeEach(() => {
+		db = openDatabase(':memory:') as unknown as Database.Database;
+		initializeSchema(db);
+		db.prepare(`INSERT INTO sessions (session_id, project, jsonl_path, digest) VALUES ('a', 'p', '', 'Digest A'), ('b', 'p', '', 'Digest B'), ('c', 'p', '', NULL)`).run();
+	});
+	afterEach(() => db.close());
+
+	it('embeds only digests that lack a vector', async () => {
+		expect(await reembedMissingDigests(db, { embed: unit })).toEqual({ embedded: 2, missing: 2, stopped: false });
+		expect(vecCount()).toBe(2);
+		expect(await reembedMissingDigests(db, { embed: unit })).toEqual({ embedded: 0, missing: 0, stopped: false });
+	});
+
+	it('stops at the first embed failure', async () => {
+		let calls = 0;
+		const r = await reembedMissingDigests(db, { embed: async () => { calls++; return null; } });
+		expect(r).toEqual({ embedded: 0, missing: 2, stopped: true });
+		expect(calls).toBe(1);
+		expect(vecCount()).toBe(0);
 	});
 });

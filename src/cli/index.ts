@@ -5,7 +5,7 @@ import { runFullIndex } from '../indexer/indexer.js';
 import { search, hybridSearch, hybridSearchMemories, listAtoms, getDiagnostics, getStats, fetchContext, fetchMemoryContext, getSharedKnowledge, listSessions } from '../core/search.js';
 import { startWatcher } from '../indexer/watcher.js';
 import { backfillSessions, selectBackfillSessions } from '../capture/backfill.js';
-import { digestSweep, selectDigestSessions } from '../capture/digest.js';
+import { digestSweep, reembedMissingDigests, selectDigestSessions } from '../capture/digest.js';
 import { deleteMemory } from '../core/memories.js';
 import { selectNarrationMemories } from '../capture/prune.js';
 import { exportAll } from '../capture/export.js';
@@ -384,6 +384,12 @@ program
       for (const id of ids) console.log(`  ${id}`);
       db.close();
       return;
+    }
+
+    const re = await reembedMissingDigests(db);
+    if (re.missing) {
+      const color = re.stopped ? chalk.yellow : chalk.blue;
+      console.log(color(`Re-embedded ${re.embedded}/${re.missing} digest(s) missing a vector${re.stopped ? ' (embedder unavailable, stopped)' : ''}.`));
     }
 
     const counts = await digestSweep(db, sweepOpts, {}, (r) => {
