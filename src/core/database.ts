@@ -276,10 +276,24 @@ export function initializeSchema(db: Database.Database): void {
     ON CONFLICT(version) DO UPDATE SET name = excluded.name, applied_at = datetime('now')
   `);
 
+  // BEGIN IMMEDIATE takes SQLite's cross-process write lock, so every caller
+  // (web, MCP degraded mode, CLI, scripts) is serialized, not just the daemon's
+  // withSchemaLock; the applied check is repeated under the lock because another
+  // process may have run the migration while this one waited.
+  const isApplied = db.prepare(`SELECT 1 FROM schema_version WHERE name = ?`);
   for (const m of MIGRATIONS) {
     if (appliedNames.has(m.name)) continue;
-    m.up(db);
-    record.run(m.version, m.name);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!isApplied.get(m.name)) {
+        m.up(db);
+        record.run(m.version, m.name);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      if (db.inTransaction) db.exec('ROLLBACK');
+      throw err;
+    }
   }
 }
 

@@ -268,7 +268,7 @@ for (let chunk = 1; chunk <= maxChunks; chunk++) {
 
 	console.log(
 		`[${stamp()}] chunk ${chunk} (${secs}s) scope=${r.scope} processed=${r.processed} ` +
-		`clusters=${r.clusters} created=${r.created} rejected=${r.rejected} merged=${r.merged} sanitized=${r.sanitized} ` +
+		`clusters=${r.clusters} created=${r.created} rejected=${r.rejected} merged=${r.merged} sanitized=${r.sanitized} empty=${r.emptyResponses} unparseable=${r.unparseable} ` +
 		`remaining=${r.eligibleRemaining}`
 	);
 
@@ -291,12 +291,14 @@ for (let chunk = 1; chunk <= maxChunks; chunk++) {
 	}
 	backendFailures = 0;
 
-	// The silent-failure mode from callModel(): clusters found but nothing written
-	// means the extraction backend is unavailable. Rejections don't count as
-	// written, so exclude them — an all-rejected chunk is a quality problem, not
-	// an auth one, and is reported separately below.
-	if (r.clusters > 0 && r.created === 0 && r.rejected === 0) {
-		stopReason = `ABORTED: chunk ${chunk} found ${r.clusters} clusters but created 0 — probable auth/extraction-backend failure`;
+	// Nothing written is only a failure when model calls failed: rejected, vetoed
+	// and skipped clusters create nothing by design. Empty responses point at the
+	// backend (auth, down, timeout); answers without usable JSON are a model-output
+	// problem, and the two were once lumped together as "auth".
+	if (r.clusters > 0 && r.created === 0 && r.emptyResponses + r.unparseable > 0) {
+		stopReason = r.unparseable === 0
+			? `ABORTED: chunk ${chunk} found ${r.clusters} clusters, created 0, ${r.emptyResponses} empty model responses — probable auth/extraction-backend failure`
+			: `ABORTED: chunk ${chunk} found ${r.clusters} clusters, created 0 — ${r.unparseable} responses had no usable JSON, ${r.emptyResponses} were empty (set NEXUS_DUMP_UNPARSEABLE to inspect)`;
 		break;
 	}
 	// The real stall signal. processed === 0 with work outstanding means the

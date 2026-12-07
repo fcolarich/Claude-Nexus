@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import type Database from 'better-sqlite3';
 import { openDatabase, initializeSchema } from '../core/database.js';
-import { updateSessionDigest, selectDigestSessions, reembedMissingDigests } from './digest.js';
+import { updateSessionDigest, selectDigestSessions, reembedMissingDigests, scrubUserName } from './digest.js';
 
 const line = (role: 'user' | 'assistant', text: string, ts: string) =>
 	JSON.stringify({ type: role, timestamp: ts, message: { role, content: text } }) + '\n';
@@ -135,5 +135,19 @@ describe('reembedMissingDigests', () => {
 		expect(r).toEqual({ embedded: 0, missing: 2, stopped: true });
 		expect(calls).toBe(1);
 		expect(vecCount()).toBe(0);
+	});
+});
+
+describe('scrubUserName', () => {
+	it('replaces the account name in prose, keeps paths and slugs', () => {
+		expect(scrubUserName("Fran's session edited C:\\Fran\\x and C:/Fran/y in C--Fran-z. Fran chose C.", 'fran'))
+			.toBe("The user's session edited C:\\Fran\\x and C:/Fran/y in C--Fran-z. The user chose C.");
+		expect(scrubUserName('At Fran\'s request the dump was kept.', 'Fran')).toBe("At the user's request the dump was kept.");
+		expect(scrubUserName('Francesca and FranX stay.', 'Fran')).toBe('Francesca and FranX stay.');
+	});
+
+	it('leaves text alone for short or non-alphabetic account names', () => {
+		expect(scrubUserName('Al met Bo.', 'Al')).toBe('Al met Bo.');
+		expect(scrubUserName('user1 ran it.', 'user1')).toBe('user1 ran it.');
 	});
 });

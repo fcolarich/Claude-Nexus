@@ -6,17 +6,17 @@
 
 | ID | Title | Status | Links |
 |----|-------|--------|-------|
-| [BUG-003](bugs/bug-20261104034651-dd-initializeschema-callers-bypass-withschemalock.md) | initializeSchema callers bypass withSchemaLock | open | - |
-| [BUG-004](bugs/bug-20261104102639-67-distill-abort-heuristic-conflates-json-and-auth-fa.md) | Distill abort heuristic conflates JSON and auth failures | open | - |
 | [BUG-007](bugs/bug-20261207035119-52-flaky-daemon-contract-parity-test-nexus-stats-is-b.md) | Flaky daemon-contract-parity test: nexus_stats is byte-identical | open | - |
-| [BUG-011](bugs/bug-20261207040001-4c-digests-stored-while-llama-swap-was-down-never-get.md) | Digests stored while llama-swap was down never get an embedding | open | - |
-| [BUG-012](bugs/bug-20261207040002-ac-digest-prompt-still-names-the-user-picked-up-from.md) | Digest prompt still names the user, picked up from folder paths | open | - |
 | [BUG-001](bugs/bug-20261104001441-ae-global-scope-memories-bypass-the-reflector-scope-c.md) | Global-scope memories bypass the reflector scope clamp | fixed | - |
 | [BUG-002](bugs/bug-20261104002759-96-nexus-archivist-command-sets-wrong-unity-knowledge.md) | nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT | fixed | - |
+| [BUG-003](bugs/bug-20261104034651-dd-initializeschema-callers-bypass-withschemalock.md) | initializeSchema callers bypass withSchemaLock | fixed | - |
+| [BUG-004](bugs/bug-20261104102639-67-distill-abort-heuristic-conflates-json-and-auth-fa.md) | Distill abort heuristic conflates JSON and auth failures | fixed | - |
 | [BUG-005](bugs/bug-20261116035514-e8-recall-ledger-rows-can-be-written-for-injections-t.md) | Recall ledger rows can be written for injections the hook never delivered (suspected) | fixed | - |
 | [BUG-006](bugs/bug-20261207034856-33-inbox-entries-from-some-sessions-get-repo-local-uu.md) | Inbox entries from some sessions get repo local_<uuid> instead of a project or _unassigned | fixed | - |
 | [BUG-008](bugs/bug-20261207035121-e9-memories-from-desktop-side-sessions-land-in-side-s.md) | Memories from desktop side sessions land in side-session-notes junk project slugs | fixed | BUG-20261207034856-33 |
 | [BUG-009](bugs/bug-20261207035122-ff-isenvironmentdump-retires-real-memories-that-conta.md) | isEnvironmentDump retires real memories that contain a stray email address | fixed | - |
 | [BUG-010](bugs/bug-20261207035530-95-session-rows-lack-last-active-message-count-and-ti.md) | Session rows lack last_active, message_count and title since September; summary overwritten | fixed | - |
+| [BUG-011](bugs/bug-20261207040001-4c-digests-stored-while-llama-swap-was-down-never-get.md) | Digests stored while llama-swap was down never get an embedding | fixed | cf21adea |
+| [BUG-012](bugs/bug-20261207040002-ac-digest-prompt-still-names-the-user-picked-up-from.md) | Digest prompt still names the user, picked up from folder paths | fixed | - |
 | ~~[BUG-013](bugs/bug-20261207040004-54-feedback-judge-helped-verdicts-are-mostly-wrong-ag.md)~~ | ~~Feedback judge 'helped' verdicts are mostly wrong against human labels~~ | ~~wontfix~~ | FEAT-20261206191506-66, DDR-20261206214835-1c, ADR-20261207132014-c1 |
 | ~~[BUG-014](bugs/bug-20261207040005-6b-feedback-judge-never-sees-the-injected-memory-text.md)~~ | ~~Feedback judge never sees the injected memory text~~ | ~~wontfix~~ | FEAT-20261206191506-66, ADR-20261207132014-c1 |

@@ -99,6 +99,8 @@ export interface DistillResult {
   coherenceVetoed: number;  // clusters left unmerged because their sources spanned unrelated topics (distill.min_coherence); no model call made
   skippedOversize: number;  // merges skipped for exceeding MAX_MERGED_BODY_CHARS (or a model {"skip":true}); sources left intact and stamped
   sanitized: number;  // verbose singletons tightened in place
+  emptyResponses: number;  // merge calls that returned nothing (backend down, auth, timeout); candidates un-stamped
+  unparseable: number;     // merge calls that answered but with no usable JSON title/body; candidates un-stamped
   backendFailed: boolean;  // run aborted on consecutive model-call failures; unprocessed candidates were un-stamped
   interrupted: boolean;    // opts.signal fired mid-run; the unprocessed tail was never stamped and stays eligible
   processed: number;         // candidate memories examined this run (<= limit)
@@ -410,7 +412,7 @@ export async function distillMemories(
     const countEligibleSnapshot = countEligible(db, scope, since);
     const processed = Math.min(countEligibleSnapshot, clampedLimit);
     return {
-      embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, coherenceVetoed: 0, sizeVetoed: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
+      embedded: 0, clusters: 0, merged: 0, created: 0, rejected: 0, coherenceVetoed: 0, sizeVetoed: 0, skippedOversize: 0, sanitized: 0, emptyResponses: 0, unparseable: 0, backendFailed: false, interrupted: false,
       processed,
       // Projection, not a measurement: a dry run marks nothing, so this is what
       // the real run would leave behind.
@@ -429,7 +431,7 @@ export async function distillMemories(
 
   const assigned = new Set<string>();
   const result: DistillResult = {
-    embedded, clusters: 0, merged: 0, created: 0, rejected: 0, coherenceVetoed: 0, sizeVetoed: 0, skippedOversize: 0, sanitized: 0, backendFailed: false, interrupted: false,
+    embedded, clusters: 0, merged: 0, created: 0, rejected: 0, coherenceVetoed: 0, sizeVetoed: 0, skippedOversize: 0, sanitized: 0, emptyResponses: 0, unparseable: 0, backendFailed: false, interrupted: false,
     processed: all.length,
     eligibleRemaining: 0,  // measured after the sweep advances the cursor, below
     scope: scopeLabel(scope),
@@ -570,6 +572,7 @@ export async function distillMemories(
       }
       // Give the candidates back: an unusable response means they were never
       // really examined, so they must stay eligible for a later run.
+      if (!raw) result.emptyResponses++; else result.unparseable++;
       for (const c of cluster) unmarkDistilled.run(c.id);
       if (++consecutiveFailures >= LLM_FAILURE_ABORT) {
         // The backend is down, not merely unlucky. Un-stamp everything this run

@@ -550,6 +550,9 @@ describe('distillMemories — backend failure does not burn the cursor', () => {
     expect(r.merged).toBe(0);
     // Gave up after the abort threshold instead of grinding through all 8 clusters.
     expect(calls).toBeLessThanOrEqual(5);
+    // Empty replies count as backend failures, not as unparseable output.
+    expect(r.emptyResponses).toBe(calls);
+    expect(r.unparseable).toBe(0);
 
     // The cursor did NOT advance: nothing was genuinely examined.
     const stamped = db.prepare(
@@ -584,6 +587,8 @@ describe('distillMemories — backend failure does not burn the cursor', () => {
     expect(r.backendFailed).toBe(false);
     expect(calls).toBe(4);                      // all 4 clusters still attempted
     expect(r.created + r.rejected).toBe(3);     // the 3 after the bad one were processed
+    expect(r.unparseable).toBe(1);
+    expect(r.emptyResponses).toBe(0);
 
     // The failed cluster's members were handed back — still live, still eligible.
     const failedPair = db.prepare(

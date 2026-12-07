@@ -9,6 +9,7 @@
 
 import Database from 'better-sqlite3';
 import { existsSync, statSync } from 'fs';
+import { userInfo } from 'os';
 import { getNexusConfig } from '../core/config.js';
 import { generateEmbedding } from '../core/embeddings.js';
 import { callModelStrict } from '../core/llm.js';
@@ -27,6 +28,21 @@ Write ONE paragraph, at most 120 words, plain past tense. Lead with what the ses
 You may receive the previous digest and the next part of the transcript. Fold the new part into the digest: rewrite it as one paragraph, do not append, and compress older detail when space runs out.
 
 Refer to the person as "the user", never by name. Never mention the OS, shell, model, or working directory. Output only the paragraph, no heading or preamble.`;
+
+/**
+ * The prompt rule alone leaves ~1.5% of digests naming the user, read off folder
+ * paths like C:\Fran\... . Paths and slugs stay: a name glued to \ / : - or a word
+ * character is an identifier, not a mention.
+ */
+export function scrubUserName(text: string, username = userInfo().username): string {
+	if (username.length < 3 || !/^[\p{L}]+$/u.test(username)) return text;
+	const name = username[0].toUpperCase() + username.slice(1);
+	const rx = new RegExp(`(?<![\\\\/:\\w-])${name}('s)?(?![\\\\/\\w-])`, 'g');
+	return text.replace(rx, (_m, poss: string | undefined, offset: number) => {
+		const sentenceStart = offset === 0 || /[.!?]\s+$/.test(text.slice(Math.max(0, offset - 3), offset));
+		return (sentenceStart ? 'The user' : 'the user') + (poss ?? '');
+	});
+}
 
 export interface DigestDeps {
 	model?: (system: string, user: string) => Promise<string>;
@@ -96,7 +112,7 @@ export async function updateSessionDigest(db: Database.Database, sessionId: stri
 			calls++;
 			const out = (await model(SYSTEM, user)).trim();
 			if (!out) throw new Error('empty digest from model');
-			digest = out;
+			digest = scrubUserName(out);
 		}
 	} catch (err) {
 		// Cursor held: the next forced pass or sweep retries these lines.

@@ -1,7 +1,7 @@
 ---
 id: BUG-20261104034651-dd
 title: initializeSchema callers bypass withSchemaLock
-status: open
+status: fixed
 date: 2026-11-04
 links: []
 tags: ["schema", "migrations", "concurrency", "inbox:b76e242b4540"]

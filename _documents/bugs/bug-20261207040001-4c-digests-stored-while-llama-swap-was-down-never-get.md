@@ -1,9 +1,9 @@
 ---
 id: BUG-20261207040001-4c
 title: Digests stored while llama-swap was down never get an embedding
-status: open
+status: fixed
 date: 2026-12-07
-links: []
+links: ["cf21adea"]
 tags: ["digest", "embeddings", "inbox:6ecd12936a0a"]
 ---
 

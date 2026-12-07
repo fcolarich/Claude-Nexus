@@ -1,7 +1,7 @@
 ---
 id: BUG-20261104102639-67
 title: Distill abort heuristic conflates JSON and auth failures
-status: open
+status: fixed
 date: 2026-11-04
 links: []
 tags: ["distill", "sweep", "inbox:353f36e35e7e"]

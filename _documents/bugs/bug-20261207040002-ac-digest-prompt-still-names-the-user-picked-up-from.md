@@ -1,7 +1,7 @@
 ---
 id: BUG-20261207040002-ac
 title: Digest prompt still names the user, picked up from folder paths
-status: open
+status: fixed
 date: 2026-12-07
 links: []
 tags: ["digest", "privacy", "inbox:f2a087734f1c"]

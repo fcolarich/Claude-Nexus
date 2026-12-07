@@ -102,7 +102,10 @@ beforeAll(async () => {
   const dbPath = join(homeDir, '.claude', 'memories', 'nexus.db');
   seedDb(dbPath);
 
-  testPort = 45000 + (process.pid % 5000);
+  // 30000-39999 (testPort and testPort + 1): disjoint from the 40000-49999 range
+  // daemon-autostart and daemon-client tests use, so concurrent workers never
+  // reach each other's daemons.
+  testPort = 30000 + (process.pid % 5000) * 2;
   const daemonEnv = { ...process.env, USERPROFILE: homeDir, HOME: homeDir, NEXUS_DAEMON_PORT: String(testPort) };
   daemonChild = spawn(process.execPath, [distDaemonServer], { stdio: 'ignore', env: daemonEnv });
 
