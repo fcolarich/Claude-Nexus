@@ -1,7 +1,7 @@
 ---
 id: BUG-20261104001441-ae
 title: Global-scope memories bypass the reflector scope clamp
-status: open
+status: fixed
 date: 2026-11-04
 links: []
 tags: ["memory", "scope", "capture", "inbox:b0c92d02cb80"]

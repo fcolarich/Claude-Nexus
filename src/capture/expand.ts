@@ -8,7 +8,7 @@
 import Database from 'better-sqlite3';
 import { getNexusConfig } from '../core/config.js';
 import { decayFor } from '../core/decay.js';
-import { insertMemory, embedMemory, mergeVerbatims, earliestStale } from '../core/memories.js';
+import { insertMemory, embedMemory, mergeVerbatims, earliestStale, clampGlobalScope } from '../core/memories.js';
 import { recordSupersedeVersion } from '../core/memory-versions.js';
 import { extractIdentifiers, unionIdentifiers } from '../core/identifiers.js';
 import { mergePrompt, firstJsonObject, hasEscapeDamage, loadStoredVector, isIncoherent, MERGE_COVERAGE_FLOOR } from '../core/distill.js';
@@ -89,7 +89,7 @@ export async function expandMemory(
 		title: (obj.title as string).slice(0, 120),
 		body: obj.body as string,
 		memory_type,
-		scope: modelScope === 'project' && !match.project ? match.scope : modelScope,
+		scope: clampGlobalScope(modelScope === 'project' && !match.project ? match.scope : modelScope, memory_type, match.scope),
 		project: match.project,
 		// The candidate's model score is not evidence; keep what the match earned.
 		confidence: match.confidence,

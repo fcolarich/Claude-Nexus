@@ -73,6 +73,13 @@ describe('expandMemory', () => {
 		} finally { cfg.max_body_chars = prev; }
 	});
 
+	it('keeps project scope when the model widens a non-eligible kind to global', async () => {
+		const { db, match } = await setup();
+		const widen = async () => JSON.stringify({ title: 'Build step', body: 'Run `npm run build`, then restart via scripts/restart-daemon.mjs.', memory_type: 'convention', scope: 'global' });
+		const r = await expandMemory(db, match, cand('Restart with scripts/restart-daemon.mjs after building.'), normalize(SAME), embed, widen, 's1');
+		expect(getMemory(db, r!)).toMatchObject({ scope: 'project', project: 'proj' });
+	});
+
 	it('keeps the match live when the model call fails', async () => {
 		const { db, match } = await setup();
 		const r = await expandMemory(db, match, cand('Restart with scripts/restart-daemon.mjs.'), normalize(SAME), embed,

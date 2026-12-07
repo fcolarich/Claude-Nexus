@@ -21,6 +21,7 @@ import { recordRecallVerdict, supersedeChain } from '../core/recall-events.js';
 import { governByHelpRate, retireNeverHelped } from '../core/governance.js';
 import { judgeMemoryUsefulness } from './feedback-judge.js';
 import { getNexusConfig } from '../core/config.js';
+import { refreshSessionMeta } from '../core/session-meta.js';
 import type { HaikuFn } from './feedback-judge.js';
 
 const defaultStateDir = join(homedir(), '.claude', 'memories', '.recall-state');
@@ -144,6 +145,10 @@ async function main(): Promise<void> {
       console.error(`[nexus-reflect] ${JSON.stringify({ ...result, exported: exp.files })}`);
     } else {
       console.error(`[nexus-reflect] ${JSON.stringify(result)}`);
+    }
+
+    if (!result.excluded_reason) {
+      try { refreshSessionMeta(db, sessionId, transcriptPath); } catch { /* metadata is best-effort */ }
     }
 
     // Only on forced events: one digest call per Stop would cost more than capture itself.

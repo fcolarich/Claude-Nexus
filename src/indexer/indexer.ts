@@ -4,12 +4,13 @@ import { discoverSources, discoverSessions, discoverCoworkSessions, discoverProj
 import type { CoworkSession } from './scanner.js';
 import { linkAtom, buildBm25Corpus } from '../core/links.js';
 import { importSessionTitles, backfillTitlesFromSummary, generateTitle } from './session-titles.js';
-import { readFileSync, statSync, existsSync, readdirSync } from 'fs';
+import { readFileSync, existsSync, readdirSync } from 'fs';
 import { join, dirname } from 'path';
 import type { Atom, ParsedFile, SourceType } from '../core/types.js';
 import { generateEmbedding, ensureEmbeddingModelReady } from '../core/embeddings.js';
 import { vecToBlob } from '../core/memories.js';
 import { resolveProjectSlug } from '../core/project-root.js';
+import { readSessionMeta } from '../core/session-meta.js';
 
 export interface IndexStats {
   atomsCreated: number;
@@ -198,83 +199,26 @@ export function indexSession(
   jsonlPath: string,
   projectSlug: string
 ): void {
+  const m = readSessionMeta(jsonlPath);
+  if (!m) return;
   try {
-    const stat = statSync(jsonlPath);
-    const content = readFileSync(jsonlPath, 'utf-8');
-    const lines = content.split('\n').filter(l => l.trim());
-
-    if (lines.length === 0) return;
-
-    let sessionId: string | null = null;
-    let gitBranch: string | null = null;
-    let slug: string | null = null;
-    let startedAt: string | null = null;
-    let lastActive: string | null = null;
-    let summary: string | null = null;
-    let messageCount = 0;
-
-    // Parse first few lines for metadata
-    for (let i = 0; i < Math.min(lines.length, 20); i++) {
-      try {
-        const entry = JSON.parse(lines[i]);
-        if (entry.sessionId && !sessionId) sessionId = entry.sessionId;
-        if (entry.timestamp && !startedAt) startedAt = entry.timestamp;
-        if (entry.gitBranch && !gitBranch) gitBranch = entry.gitBranch;
-        if (entry.slug && !slug) slug = entry.slug;
-
-        // First user message as summary
-        if (entry.type === 'user' && !summary && entry.message?.content) {
-          const content = typeof entry.message.content === 'string'
-            ? entry.message.content
-            : Array.isArray(entry.message.content)
-              ? entry.message.content.find((c: any) => c.type === 'text')?.text || ''
-              : '';
-          if (content) {
-            summary = content.slice(0, 200);
-          }
-        }
-      } catch {}
-    }
-
-    // Parse last line for timestamp
-    try {
-      const lastEntry = JSON.parse(lines[lines.length - 1]);
-      lastActive = lastEntry.timestamp || null;
-    } catch {}
-
-    messageCount = lines.length;
-
-    if (!sessionId) {
-      // Extract from directory name
-      const dirName = dirname(jsonlPath).split(/[/\\]/).pop();
-      sessionId = dirName || jsonlPath;
-    }
-
-    // Count subagents
-    const subagentDir = join(dirname(jsonlPath), 'subagents');
-    let subagentCount = 0;
-    if (existsSync(subagentDir)) {
-      subagentCount = readdirSync(subagentDir).filter(f => f.endsWith('.meta.json')).length;
-    }
-
-    const title = summary ? generateTitle(summary) : null;
-
     stmts.upsertSession.run({
-      session_id: sessionId,
+      // No sessionId in the first lines: the directory name is the id.
+      session_id: m.sessionId ?? (dirname(jsonlPath).split(/[/\\]/).pop() || jsonlPath),
       project: projectSlug,
-      git_branch: gitBranch,
-      slug,
+      git_branch: m.gitBranch,
+      slug: m.slug,
       jsonl_path: jsonlPath,
-      started_at: startedAt,
-      last_active: lastActive,
+      started_at: m.startedAt,
+      last_active: m.lastActive,
       status: 'dead', // Will be updated by session monitor
-      message_count: messageCount,
-      subagent_count: subagentCount,
-      summary,
-      title,
+      message_count: m.messageCount,
+      subagent_count: m.subagentCount,
+      summary: m.summary,
+      title: m.title,
     });
   } catch {
-    // Skip malformed JSONL files
+    // Skip a row the upsert rejects
   }
 }
 

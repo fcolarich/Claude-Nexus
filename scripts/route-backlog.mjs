@@ -74,12 +74,13 @@ try {
 		const rows = JSON.parse(readFileSync(`${base}.rows.json`, 'utf8'));
 		const verdicts = rb.parseVerdicts(readFileSync(`${base}.verdicts.json`, 'utf8'), rows);
 
-		const { resolveGitProjectRoot } = await dist('core/project-root.js');
+		const { findGitRoot } = await dist('core/project-root.js');
 		const sessionCwd = db.prepare('SELECT cwd FROM sessions WHERE session_id = ?');
 		const repoOf = (row) => {
 			const cwd = row.source_session_id ? sessionCwd.get(row.source_session_id)?.cwd : null;
 			if (!cwd) return { repo: '_unassigned', repo_path: '', project_slug: row.project ?? '' };
-			const repo_path = resolveGitProjectRoot(cwd);
+			const repo_path = findGitRoot(cwd);
+			if (!repo_path) return { repo: '_unassigned', repo_path: '', project_slug: row.project ?? '' };
 			return { repo: basename(repo_path), repo_path, project_slug: row.project ?? '' };
 		};
 		const plan = rb.buildPlan(rows, verdicts, repoOf);
@@ -107,7 +108,7 @@ try {
 	} else {
 		const { callModelStrict } = await dist('core/llm.js');
 		const { getNexusConfig } = await dist('core/config.js');
-		const { resolveGitProjectRoot } = await dist('core/project-root.js');
+		const { findGitRoot } = await dist('core/project-root.js');
 		const model = getNexusConfig().extraction.capture_model;
 		const cache = readCache();
 		const sigOk = (r) => cache.get(r.id)?.sig === r.sig;
@@ -139,7 +140,8 @@ try {
 		const repoOf = (row) => {
 			const cwd = row.source_session_id ? sessionCwd.get(row.source_session_id)?.cwd : null;
 			if (!cwd) return { repo: '_unassigned', repo_path: '', project_slug: row.project ?? '' };
-			const repo_path = resolveGitProjectRoot(cwd);
+			const repo_path = findGitRoot(cwd);
+			if (!repo_path) return { repo: '_unassigned', repo_path: '', project_slug: row.project ?? '' };
 			return { repo: basename(repo_path), repo_path, project_slug: row.project ?? '' };
 		};
 		const plan = rb.buildPlan(rows, rows.map((r) => { const { sig, ...v } = fresh.get(r.id); return v; }), repoOf);

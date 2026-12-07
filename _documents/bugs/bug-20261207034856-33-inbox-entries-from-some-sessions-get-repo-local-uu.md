@@ -1,7 +1,7 @@
 ---
 id: BUG-20261207034856-33
 title: Inbox entries from some sessions get repo local_<uuid> instead of a project or _unassigned
-status: open
+status: fixed
 date: 2026-12-07
 links: []
 tags: ["inbox", "routing", "inbox:7e8ba6faf027"]

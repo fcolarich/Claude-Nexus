@@ -1,5 +1,6 @@
 import { execFileSync } from 'child_process';
-import { dirname, resolve } from 'path';
+import { existsSync, readdirSync, readFileSync } from 'fs';
+import { dirname, join, resolve } from 'path';
 import type Database from 'better-sqlite3';
 
 /**
@@ -32,8 +33,45 @@ export function resolveGitProjectRoot(cwd: string): string {
 	return findGitRoot(cwd) ?? cwd;
 }
 
-/** Like resolveGitProjectRoot but null (not the raw cwd) when cwd is not in a git repo. */
+const SIDE_NOTES = /^(.*[\\/])side-session-notes[\\/](local_[0-9a-f-]{36})(?:[\\/]|$)/i;
+
+/**
+ * Desktop-app side sessions run in <profile>/side-session-notes/local_<id>, a scratch folder
+ * outside any repo. The app's own record of session local_<id>, at
+ * <profile>/claude-code-sessions/<account>/<org>/local_<id>.json, holds the project folder it
+ * belongs to. Null when cwd is not such a folder or the record is unreadable.
+ */
+export function sideSessionParentCwd(cwd: string): string | null {
+	const m = SIDE_NOTES.exec(cwd);
+	if (!m) return null;
+	const sessions = join(m[1], 'claude-code-sessions');
+	try {
+		for (const account of readdirSync(sessions)) {
+			for (const org of readdirSync(join(sessions, account))) {
+				const file = join(sessions, account, org, `${m[2]}.json`);
+				if (!existsSync(file)) continue;
+				const rec = JSON.parse(readFileSync(file, 'utf-8')) as { cwd?: unknown };
+				return typeof rec.cwd === 'string' && rec.cwd ? rec.cwd : null;
+			}
+		}
+	} catch { /* unreadable app data: no project */ }
+	return null;
+}
+
+const isSideNotes = (cwd: string) => SIDE_NOTES.test(cwd);
+
+/**
+ * Like resolveGitProjectRoot but null (not the raw cwd) when cwd is not in a git repo.
+ * A side-session notes folder outside any repo resolves through its parent session's folder.
+ */
 export function findGitRoot(cwd: string): string | null {
+	const own = gitRoot(cwd);
+	if (own || !isSideNotes(cwd)) return own;
+	const parent = sideSessionParentCwd(cwd);
+	return parent ? findGitRoot(parent) : null;
+}
+
+function gitRoot(cwd: string): string | null {
 	try {
 		const commonDir = execFileSync('git', ['-C', cwd, 'rev-parse', '--git-common-dir'], {
 			encoding: 'utf-8',
@@ -48,9 +86,18 @@ export function findGitRoot(cwd: string): string | null {
 	}
 }
 
-/** Compose git-root resolution with slugging — the one function every live-cwd call site should use. */
+/**
+ * Compose git-root resolution with slugging â€” the one function every live-cwd call site should use.
+ * A side-session notes folder outside any repo takes its parent session's project, or none.
+ */
 export function resolveProjectSlug(cwd: string): string | null {
-	return cwdToProjectSlug(resolveGitProjectRoot(cwd));
+	const own = gitRoot(cwd);
+	if (own) return cwdToProjectSlug(own);
+	if (isSideNotes(cwd)) {
+		const parent = sideSessionParentCwd(cwd);
+		return parent ? resolveProjectSlug(parent) : null;
+	}
+	return cwdToProjectSlug(cwd);
 }
 
 /**

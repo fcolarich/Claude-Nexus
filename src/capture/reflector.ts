@@ -14,7 +14,7 @@ import Database from 'better-sqlite3';
 import { getNexusConfig } from '../core/config.js';
 import { generateEmbedding } from '../core/embeddings.js';
 import {
-  insertMemory, getMemory, touchMemory, embedMemory, findSimilarMemory, normalize,
+  insertMemory, getMemory, touchMemory, embedMemory, findSimilarMemory, normalize, GLOBAL_ELIGIBLE_TYPES,
 } from '../core/memories.js';
 import { linkMemory } from '../core/links.js';
 import { callModel } from '../core/llm.js';
@@ -29,10 +29,26 @@ import { findGitRoot } from '../core/project-root.js';
 import { basename } from 'path';
 import { findMemoryInjection } from './injection-guard.js';
 
-/** Environment/identity dumps are not findings. Drops whole candidates; this is not secret redaction. */
+// `git@host` and `https://user@host` are remotes, not a person's address.
+const EMAIL = String.raw`(?<![A-Z0-9._%+\-/])(?!git@)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}`;
+const LABELLED_EMAIL = new RegExp(String.raw`\b(?:e-?mail|user|contact)\s*[:=]\s*${EMAIL}[.,;]?\s*`, 'gi');
+const BARE_EMAIL = new RegExp(`${EMAIL}\\s?`, 'gi');
+/** An email in a body shorter than this (after stripping it) is the body's point: an identity note. */
+const IDENTITY_BODY_CHARS = 200;
+
+/** Removes email addresses (and an `Email:`/`USER:` label in front of one) that leaked in from session context. */
+export function stripEnvironmentNoise(text: string): string {
+  return text.replace(LABELLED_EMAIL, '').replace(BARE_EMAIL, '');
+}
+
+/**
+ * Environment/identity dumps are not findings. Drops whole candidates; this is not secret redaction.
+ * A long multi-topic memory that merely contains an email is kept (callers strip the email first).
+ */
 export function isEnvironmentDump(c: { title: string; body: string }): boolean {
-  // `git@host` and `https://user@host` are remotes, not a person's address.
-  return /(?<![A-Z0-9._%+\-/])(?!git@)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(`${c.title}\n${c.body}`) || /session context|session summary/i.test(c.title);
+  if (/session context|session summary/i.test(c.title)) return true;
+  if (!new RegExp(EMAIL, 'i').test(`${c.title}\n${c.body}`)) return false;
+  return stripEnvironmentNoise(c.body).trim().length < IDENTITY_BODY_CHARS;
 }
 
 export interface ReflectOptions {
@@ -63,7 +79,7 @@ const LOCK_MINUTES = 10;
  * of them — book notes, philosophy, business asides — now pollute recall for
  * every other project.
  */
-export const GLOBAL_ELIGIBLE_TYPES = new Set(['preference', 'correction', 'tool_quirk']);
+export { GLOBAL_ELIGIBLE_TYPES };
 
 export interface ReflectDeps {
   /** Legacy extractor, used when capture.routing is off. */
@@ -246,7 +262,7 @@ export async function reflect(
   };
   let routed = 0;
   try {
-    for (const route of rawRoutes.filter(r => !isEnvironmentDump(r)).filter(notInjected)) {
+    for (const route of rawRoutes.filter(r => !isEnvironmentDump(r)).map(r => ({ ...r, title: stripEnvironmentNoise(r.title), body: stripEnvironmentNoise(r.body) })).filter(notInjected)) {
       writeInboxEntry({
         kind: route.kind,
         repo: repoPath ? basename(repoPath) : '_unassigned',
@@ -265,7 +281,8 @@ export async function reflect(
     return holdCursor('inbox write', err);
   }
 
-  const candidates = rawCandidates.filter(c => !isEnvironmentDump(c)).filter(notInjected);
+  const candidates = rawCandidates.filter(c => !isEnvironmentDump(c))
+    .map(c => ({ ...c, title: stripEnvironmentNoise(c.title), body: stripEnvironmentNoise(c.body) })).filter(notInjected);
 
   let inserted = 0;
   let merged = 0;

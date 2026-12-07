@@ -16,7 +16,7 @@ import { appendFileSync } from 'node:fs';
 import { getNexusConfig } from './config.js';
 import { generateEmbedding } from './embeddings.js';
 import { callModel } from './llm.js';
-import { embedUnindexedMemories, insertMemory, embedMemory, normalize, mergeVerbatims, earliestStale } from './memories.js';
+import { embedUnindexedMemories, insertMemory, embedMemory, normalize, mergeVerbatims, earliestStale, clampGlobalScope } from './memories.js';
 import { resolveProjectFromCwd } from './project-root.js';
 import { extractIdentifiers, unionIdentifiers } from './identifiers.js';
 import { confirmMemoryDuplicate, type MemoryDuplicateVerdict } from './memory-dedup-confirm.js';
@@ -593,7 +593,7 @@ export async function distillMemories(
     // the model says "project" for global sources often enough that 296 such
     // orphans had piled up (migration 25 repairs them).
     const modelScope = SCOPES.has(obj.scope as string) ? obj.scope as AtomScope : m.scope;
-    const scope = modelScope === 'project' && !m.project ? m.scope : modelScope;
+    const scope = clampGlobalScope(modelScope === 'project' && !m.project ? m.scope : modelScope, memory_type, m.scope);
     const decay_class = decayFor(memory_type, DECAY_CLASSES.has(obj.decay_class as string) ? obj.decay_class as DecayClass : m.decay_class);
     const tags = Array.isArray(obj.tags)
       ? (obj.tags as unknown[]).filter(t => typeof t === 'string').map(t => (t as string).toLowerCase()).slice(0, 5)

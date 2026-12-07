@@ -4,7 +4,7 @@ import { join, basename } from 'path';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { openDatabase, initializeSchema } from '../core/database.js';
-import { reflect, isEnvironmentDump } from './reflector.js';
+import { reflect, isEnvironmentDump, stripEnvironmentNoise } from './reflector.js';
 import * as reflectorModule from './reflector.js';
 import type { MemoryCandidate, RouteFinding } from './extract.js';
 
@@ -75,10 +75,27 @@ describe('isEnvironmentDump', () => {
   it('keeps a normal finding that merely mentions a session', () => {
     expect(isEnvironmentDump({ title: 'Hook fires once per session', body: 'SessionStart hooks run once per session, not per prompt.' })).toBe(false);
   });
+  it('keeps a long multi-topic memory that merely contains an email', () => {
+    const body = 'merges drop ~30% identifiers, audit after chunk 1; all-scope runs stall at zero CPU until the 1800s MCP timeout, so verify progress in the DB. Email: someone@example.com. Date: 2026-08-21. Unity sprites: pre-shrink only if size or quality matters; extra settings are ignored by the importer.';
+    expect(isEnvironmentDump({ title: 'nexus_distill stalls, credentials, sprite import', body })).toBe(false);
+  });
   it('keeps a git SSH remote, which looks like an email', () => {
     expect(isEnvironmentDump({ title: 'Multiple GitHub accounts', body: 'Use git remote set-url origin git@github.com:acct/repo.git to pick the account.' })).toBe(false);
     expect(isEnvironmentDump({ title: 'SSH push', body: 'Push to ssh://git@gitlab.example.org/x.git instead.' })).toBe(false);
     expect(isEnvironmentDump({ title: 'HTTPS user', body: 'Set origin to https://acct@github.com/acct/repo.git.' })).toBe(false);
+  });
+});
+
+describe('stripEnvironmentNoise', () => {
+  it('removes a labelled email and leaves the facts', () => {
+    expect(stripEnvironmentNoise('Verify DB progress. Email: someone@example.com. Date: 2026-08-21. Unity sprites pre-shrink.'))
+      .toBe('Verify DB progress. Date: 2026-08-21. Unity sprites pre-shrink.');
+    expect(stripEnvironmentNoise('see recipe.md. USER: someone@example.com, TODAY: 2026-10-19.'))
+      .toBe('see recipe.md. TODAY: 2026-10-19.');
+  });
+  it('removes a bare email but keeps git remotes', () => {
+    expect(stripEnvironmentNoise('Ask someone@example.com first.')).toBe('Ask first.');
+    expect(stripEnvironmentNoise('Use git@github.com:acct/repo.git.')).toBe('Use git@github.com:acct/repo.git.');
   });
 });
 

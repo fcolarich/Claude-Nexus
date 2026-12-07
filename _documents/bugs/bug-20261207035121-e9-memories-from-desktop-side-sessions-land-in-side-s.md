@@ -1,7 +1,7 @@
 ---
 id: BUG-20261207035121-e9
 title: Memories from desktop side sessions land in side-session-notes junk project slugs
-status: open
+status: fixed
 date: 2026-12-07
 links: ["BUG-20261207034856-33"]
 tags: ["project-resolution", "inbox:84388165191f"]

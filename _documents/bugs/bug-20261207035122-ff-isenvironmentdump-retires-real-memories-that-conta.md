@@ -1,7 +1,7 @@
 ---
 id: BUG-20261207035122-ff
 title: isEnvironmentDump retires real memories that contain a stray email address
-status: open
+status: fixed
 date: 2026-12-07
 links: []
 tags: ["capture", "filter", "inbox:a98696c84380"]

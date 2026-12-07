@@ -1,7 +1,7 @@
 ---
 id: BUG-20261207035530-95
 title: Session rows lack last_active, message_count and title since September; summary overwritten
-status: open
+status: fixed
 date: 2026-12-07
 links: []
 tags: ["sessions", "dashboard", "inbox:0aa54c39d99f"]

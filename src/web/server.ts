@@ -16,7 +16,7 @@ import {
 import { runFullIndex, reindexFile } from '../indexer/indexer.js';
 import { resolveProjectSlug } from '../core/project-root.js';
 import { searchSessionDigests } from '../core/session-search.js';
-import { refreshSessionStatuses } from './session-monitor.js';
+import { refreshSessionStatuses, pendingPromptFor } from './session-monitor.js';
 import { reflect } from '../capture/reflector.js';
 import { exportAll } from '../capture/export.js';
 import { recallMemories } from '../core/recall.js';
@@ -591,7 +591,7 @@ function toSessionInfo(s: Session) {
     lastActivity: s.last_active ?? s.started_at ?? '',
     messageCount: s.message_count ?? 0,
     status: mapStatus(s.status),
-    pendingPrompt: s.status === 'waiting_input' ? s.summary : undefined,
+    pendingPrompt: s.status === 'waiting_input' ? pendingPromptFor(s.session_id) : undefined,
     summary: s.summary ?? undefined,
   };
 }

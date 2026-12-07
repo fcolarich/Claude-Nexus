@@ -140,25 +140,29 @@ function parseSessionTail(jsonlPath: string): {
 /**
  * Update all session statuses in the database based on live state.
  */
+const pendingPrompts = new Map<string, string>();
+
+/** Prompt a waiting session has queued, from the last refreshSessionStatuses. Kept out of sessions.summary. */
+export function pendingPromptFor(sessionId: string): string | undefined {
+  return pendingPrompts.get(sessionId);
+}
+
 export function refreshSessionStatuses(db: Database.Database): void {
   const sessions = db.prepare(
     `SELECT session_id, jsonl_path FROM sessions`
   ).all() as { session_id: string; jsonl_path: string }[];
 
   const update = db.prepare(`
-    UPDATE sessions SET status = ?, summary = COALESCE(?, summary), last_active = COALESCE(?, last_active)
+    UPDATE sessions SET status = ?, last_active = COALESCE(?, last_active)
     WHERE session_id = ?
   `);
 
   const runAll = db.transaction(() => {
     for (const session of sessions) {
       const state = parseSessionTail(session.jsonl_path);
-      update.run(
-        state.status,
-        state.pendingPrompt,
-        state.lastTimestamp,
-        session.session_id
-      );
+      update.run(state.status, state.lastTimestamp, session.session_id);
+      if (state.pendingPrompt) pendingPrompts.set(session.session_id, state.pendingPrompt);
+      else pendingPrompts.delete(session.session_id);
     }
   });
 

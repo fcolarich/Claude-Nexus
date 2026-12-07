@@ -7,6 +7,14 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'crypto';
 import type { Memory, MemoryType, DecayClass, ReviewStatus, AtomScope, PromotionTarget } from './types.js';
+
+/** Kinds that hold in every project; capture clamps any other kind's global claim to its project. */
+export const GLOBAL_ELIGIBLE_TYPES = new Set<string>(['preference', 'correction', 'tool_quirk']);
+
+/** Merges (distill, capture-time expand) let the model pick scope; a kind that may not be global keeps the scope it came from. */
+export function clampGlobalScope(scope: AtomScope, type: MemoryType, fallback: AtomScope): AtomScope {
+  return scope === 'global' && !GLOBAL_ELIGIBLE_TYPES.has(type) ? fallback : scope;
+}
 import { generateEmbedding, ensureEmbeddingModelReady } from './embeddings.js';
 import { extractIdentifiers } from './identifiers.js';
 import { recordDeleteVersion } from './memory-versions.js';
