@@ -15,4 +15,8 @@
 | [BUG-008](bugs/bug-20261207035121-e9-memories-from-desktop-side-sessions-land-in-side-s.md) | Memories from desktop side sessions land in side-session-notes junk project slugs | open | BUG-20261207034856-33 |
 | [BUG-009](bugs/bug-20261207035122-ff-isenvironmentdump-retires-real-memories-that-conta.md) | isEnvironmentDump retires real memories that contain a stray email address | open | - |
 | [BUG-010](bugs/bug-20261207035530-95-session-rows-lack-last-active-message-count-and-ti.md) | Session rows lack last_active, message_count and title since September; summary overwritten | open | - |
+| [BUG-011](bugs/bug-20261207040001-4c-digests-stored-while-llama-swap-was-down-never-get.md) | Digests stored while llama-swap was down never get an embedding | open | - |
+| [BUG-012](bugs/bug-20261207040002-ac-digest-prompt-still-names-the-user-picked-up-from.md) | Digest prompt still names the user, picked up from folder paths | open | - |
+| [BUG-013](bugs/bug-20261207040004-54-feedback-judge-helped-verdicts-are-mostly-wrong-ag.md) | Feedback judge 'helped' verdicts are mostly wrong against human labels | open | FEAT-20261206191506-66, DDR-20261206214835-1c |
+| [BUG-014](bugs/bug-20261207040005-6b-feedback-judge-never-sees-the-injected-memory-text.md) | Feedback judge never sees the injected memory text | open | FEAT-20261206191506-66 |
 | [BUG-002](bugs/bug-20261104002759-96-nexus-archivist-command-sets-wrong-unity-knowledge.md) | nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT | fixed | - |
