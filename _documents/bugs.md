@@ -10,4 +10,5 @@
 | [BUG-003](bugs/bug-20261104034651-dd-initializeschema-callers-bypass-withschemalock.md) | initializeSchema callers bypass withSchemaLock | open | - |
 | [BUG-004](bugs/bug-20261104102639-67-distill-abort-heuristic-conflates-json-and-auth-fa.md) | Distill abort heuristic conflates JSON and auth failures | open | - |
 | [BUG-005](bugs/bug-20261116035514-e8-recall-ledger-rows-can-be-written-for-injections-t.md) | Recall ledger rows can be written for injections the hook never delivered (suspected) | open | - |
+| [BUG-006](bugs/bug-20261207034856-33-inbox-entries-from-some-sessions-get-repo-local-uu.md) | Inbox entries from some sessions get repo local_<uuid> instead of a project or _unassigned | open | - |
 | [BUG-002](bugs/bug-20261104002759-96-nexus-archivist-command-sets-wrong-unity-knowledge.md) | nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT | fixed | - |
