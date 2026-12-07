@@ -289,6 +289,24 @@ describe('reflect', () => {
     db.close();
   });
 
+  it('holds a short signal-free Stop window until later lines or a forced event', async () => {
+    const db = freshDb();
+    const cursor = () => (db.prepare(`SELECT last_reflected_index FROM sessions WHERE session_id='s-hold'`).get() as { last_reflected_index: number }).last_reflected_index;
+    const extract = vi.fn(async (_text: string) => []);
+    const deps = { extract, embed: async () => null };
+    const opts = { session_id: 's-hold', project: 'proj', minNewLines: 100 };
+
+    const early = await reflect(db, { ...opts, transcript_path: makeTranscript([userMsg('EARLY_LINE')]) }, deps);
+    expect(early.deferred).toBe(true);
+    expect(cursor()).toBe(0);
+
+    const grown = makeTranscript([userMsg('EARLY_LINE'), ...SIGNAL_TRANSCRIPT]);
+    await reflect(db, { ...opts, transcript_path: grown, force: true }, deps);
+    expect(extract.mock.calls[0][0]).toContain('EARLY_LINE');
+    expect(cursor()).toBe(SIGNAL_TRANSCRIPT.length + 1);
+    db.close();
+  });
+
   it('skips a trivial window via the Observer gate', async () => {
     const db = freshDb();
     const p = makeTranscript([userMsg('hi')]);

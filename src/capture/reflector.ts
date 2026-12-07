@@ -172,20 +172,22 @@ export async function reflect(
        WHERE session_id = ?`
     ).run(to, opts.session_id);
 
-  // Observer gate — nothing worth an LLM call. Advance past these lines anyway.
-  if (window.newLines === 0 || !window.hasSignal) {
-    advanceCursor(window.totalLines, false);
-    return { session_id: opts.session_id, project: opts.project, newLines: window.newLines, extracted: 0, inserted: 0, merged: 0, touchedIds: [], skipped: true };
-  }
-
   // Throttle: wait for a few turns' worth of material rather than paying for
   // a model call per assistant turn. The cursor is held, so nothing is lost.
+  // Must precede the observer gate, which discards what it rejects: a short
+  // window with no signal yet may gain it from the lines that follow.
   const minNewLines = opts.minNewLines ?? DEFAULT_MIN_NEW_LINES;
   if (!opts.force && window.newLines < minNewLines) {
     return {
       session_id: opts.session_id, project: opts.project, newLines: window.newLines,
       extracted: 0, inserted: 0, merged: 0, touchedIds: [], skipped: true, deferred: true,
     };
+  }
+
+  // Observer gate — nothing worth an LLM call. Advance past these lines anyway.
+  if (window.newLines === 0 || !window.hasSignal) {
+    advanceCursor(window.totalLines, false);
+    return { session_id: opts.session_id, project: opts.project, newLines: window.newLines, extracted: 0, inserted: 0, merged: 0, touchedIds: [], skipped: true };
   }
 
   // Per-session lock. A conditional UPDATE is the whole mechanism: whoever
