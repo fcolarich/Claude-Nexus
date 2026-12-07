@@ -9,7 +9,6 @@
 | [BUG-001](bugs/bug-20261104001441-ae-global-scope-memories-bypass-the-reflector-scope-c.md) | Global-scope memories bypass the reflector scope clamp | open | - |
 | [BUG-003](bugs/bug-20261104034651-dd-initializeschema-callers-bypass-withschemalock.md) | initializeSchema callers bypass withSchemaLock | open | - |
 | [BUG-004](bugs/bug-20261104102639-67-distill-abort-heuristic-conflates-json-and-auth-fa.md) | Distill abort heuristic conflates JSON and auth failures | open | - |
-| [BUG-005](bugs/bug-20261116035514-e8-recall-ledger-rows-can-be-written-for-injections-t.md) | Recall ledger rows can be written for injections the hook never delivered (suspected) | open | - |
 | [BUG-006](bugs/bug-20261207034856-33-inbox-entries-from-some-sessions-get-repo-local-uu.md) | Inbox entries from some sessions get repo local_<uuid> instead of a project or _unassigned | open | - |
 | [BUG-007](bugs/bug-20261207035119-52-flaky-daemon-contract-parity-test-nexus-stats-is-b.md) | Flaky daemon-contract-parity test: nexus_stats is byte-identical | open | - |
 | [BUG-008](bugs/bug-20261207035121-e9-memories-from-desktop-side-sessions-land-in-side-s.md) | Memories from desktop side sessions land in side-session-notes junk project slugs | open | BUG-20261207034856-33 |
@@ -20,3 +19,4 @@
 | [BUG-013](bugs/bug-20261207040004-54-feedback-judge-helped-verdicts-are-mostly-wrong-ag.md) | Feedback judge 'helped' verdicts are mostly wrong against human labels | open | FEAT-20261206191506-66, DDR-20261206214835-1c |
 | [BUG-014](bugs/bug-20261207040005-6b-feedback-judge-never-sees-the-injected-memory-text.md) | Feedback judge never sees the injected memory text | open | FEAT-20261206191506-66 |
 | [BUG-002](bugs/bug-20261104002759-96-nexus-archivist-command-sets-wrong-unity-knowledge.md) | nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT | fixed | - |
+| [BUG-005](bugs/bug-20261116035514-e8-recall-ledger-rows-can-be-written-for-injections-t.md) | Recall ledger rows can be written for injections the hook never delivered (suspected) | fixed | - |

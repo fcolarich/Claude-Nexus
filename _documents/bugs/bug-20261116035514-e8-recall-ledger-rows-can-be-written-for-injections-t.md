@@ -1,7 +1,7 @@
 ---
 id: BUG-20261116035514-e8
 title: Recall ledger rows can be written for injections the hook never delivered (suspected)
-status: open
+status: fixed
 date: 2026-11-16
 links: []
 tags: ["recall", "governance", "prompt-hook", "inbox:0194ead0817a"]
