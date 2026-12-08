@@ -1,0 +1,12 @@
+---
+id: FEAT-20261208034413-49
+title: Retune the session-digest similarity floor and speed up digest backfill
+status: planned
+date: 2026-12-08
+links: ["FEAT-20261206193846-e5", "ADR-20261206211609-aa"]
+tags: ["digest", "session-search", "inbox:a9ba0b4fa9d5"]
+---
+
+Needs research: the 0.55 vector floor in session-digest search was tuned on only six digests; retune once more digests exist. Backfilling ~536 sessions takes 6-8 hours (40-90 s per session, many Haiku calls per long transcript); find a cheaper path (fewer calls per transcript, batching).
+
+Filed from capture entry (session 9f418f9e-5245-49ff-b4ca-f8e3658656a2).
