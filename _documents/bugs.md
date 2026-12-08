@@ -8,6 +8,7 @@
 |----|-------|--------|-------|
 | [BUG-007](bugs/bug-20261207035119-52-flaky-daemon-contract-parity-test-nexus-stats-is-b.md) | Flaky daemon-contract-parity test: nexus_stats is byte-identical | open | - |
 | [BUG-015](bugs/bug-20261208034716-de-help-rate-demotions-made-on-unreliable-judge-verdi.md) | Help-rate demotions made on unreliable judge verdicts were never reverted | open | ADR-20261207132014-c1 |
+| [BUG-016](bugs/bug-20261208035004-24-capture-stalls-silently-when-the-claude-oauth-sess.md) | Capture stalls silently when the Claude OAuth session expires | open | - |
 | [BUG-001](bugs/bug-20261104001441-ae-global-scope-memories-bypass-the-reflector-scope-c.md) | Global-scope memories bypass the reflector scope clamp | fixed | - |
 | [BUG-002](bugs/bug-20261104002759-96-nexus-archivist-command-sets-wrong-unity-knowledge.md) | nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT | fixed | - |
 | [BUG-003](bugs/bug-20261104034651-dd-initializeschema-callers-bypass-withschemalock.md) | initializeSchema callers bypass withSchemaLock | fixed | - |
