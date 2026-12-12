@@ -8,3 +8,5 @@ tags: ["eval", "recall"]
 ---
 
 scripts/recall-eval-corpus.jsonl no longer reflects real prompts. 17 of its queries (global and context-discriminating strata) have no project, which never happens for a real prompt, so 40 of 112 gold ids were out of scope by construction. Gold labels also look loose: the bge reranker scores a quarter of gold memories under 0.05. After 2026-09-24, 10 of 50 rows were already unusable because distill superseded or deleted their gold ids (resolveCorpus now follows superseded_by). Refresh: give every query a project, re-verify each gold id against the live memory body, and add identifier-style queries so the trigram fallback path is measured. Prerequisite for judging FEAT-002 fairly.
+
+**Note (2026-12-12):** Health check: the corpus has decayed (104 rows, 74 still usable; 170 gold ids gone, 151 followed via supersession, 30 dropped). refresh-eval-corpus.mjs now also samples a follow-up stratum (25 short follow-up prompts) and stores the tail of the previous assistant message as `context` on each row, for FEAT-051; a broken regex in project-id parsing is fixed. Re-run is blocked: llama-swap.exe is missing from C:/Fran/tools/llama-swap.

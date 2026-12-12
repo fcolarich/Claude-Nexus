@@ -1,7 +1,7 @@
 ---
 id: BUG-20261207035119-52
 title: Flaky daemon-contract-parity test: nexus_stats is byte-identical
-status: open
+status: fixed
 date: 2026-12-07
 links: []
 tags: ["test", "flaky", "inbox:42d6fb959344"]

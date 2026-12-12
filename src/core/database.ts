@@ -85,7 +85,16 @@ const MIGRATIONS: Migration[] = [
   { version: 30, name: 'session-digest', up: migrateSessionDigest },
   { version: 31, name: 'recall-events-prompt', up: migrateRecallEventsPrompt },
   { version: 32, name: 'records-lane', up: migrateRecordsLane },
+  { version: 33, name: 'session-drain-failed-at', up: migrateDrainFailedAt },
 ];
+
+// ── Migration 33: drain backoff (BUG-20261208035004-24) ──────────────
+// When capture-alert.ts's drain last failed to re-capture a session held on an
+// account error. The drain backs off such a session instead of paying for its
+// whole held window again after every successful extraction.
+function migrateDrainFailedAt(db: Database.Database): void {
+  try { db.exec(`ALTER TABLE sessions ADD COLUMN drain_failed_at TEXT`); } catch {}
+}
 
 // ── Migration 32: project records lane (FEAT-065) ─────────────────────
 // Mirror of each repo's _documents/{decisions,bugs,features,notes}/*.md, synced

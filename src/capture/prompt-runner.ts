@@ -17,6 +17,7 @@ import { getNexusConfig } from '../core/config.js';
 import { resolveProjectSlug } from '../core/project-root.js';
 import { shouldSkipRecall } from '../core/recall-gate.js';
 import { ensureDaemonReady } from '../daemon-client.js';
+import { takeCaptureAlert } from './capture-alert.js';
 
 async function readStdin(): Promise<string> {
 	let input = '';
@@ -74,12 +75,23 @@ function withDeadline<T>(work: Promise<T>): Promise<T | null> {
   ]);
 }
 
+let alertText: string | null = null;
+let emitted = false;
+
+function writeContext(additionalContext: string): void {
+	emitted = true;
+	process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } }));
+}
+
 async function main(): Promise<void> {
 	let payload: { prompt?: string; session_id?: string; cwd?: string } = {};
 	try { payload = JSON.parse((await readStdin()) || '{}'); } catch { /* malformed */ }
 
 	const prompt = (payload.prompt || '').trim();
 	const sessionId = payload.session_id || '';
+	// Before the gates and the config read: a short prompt or a bad config still carries it.
+	// The entry point emits it alone if recall emits nothing.
+	alertText = takeCaptureAlert(sessionId);
 	const cfg = getNexusConfig().recall;
 
 	// Gate 1: skip trivial prompts ("yes", "ok", "do it") — nothing to match on.
@@ -94,12 +106,7 @@ async function main(): Promise<void> {
 	function emit(markdown: string, itemIds: string[]): void {
 		for (const id of itemIds) injected.set(id, false);
 		if (sessionId) saveInjected(sessionId, injected);
-		process.stdout.write(JSON.stringify({
-			hookSpecificOutput: {
-				hookEventName: 'UserPromptSubmit',
-				additionalContext: markdown,
-			},
-		}));
+		writeContext(alertText ? `${alertText}\n\n${markdown}` : markdown);
 	}
 
 	// Never spawn the daemon from this hook — mcp/server.ts owns spawning at
@@ -156,4 +163,9 @@ async function main(): Promise<void> {
 
 // Recall is best-effort — a failure must never block the prompt. Guarded so
 // tool-recall-hook.ts can import the state-file helpers without running the hook.
-if (process.argv[1]?.endsWith('prompt-runner.js')) main().catch(() => {}).finally(() => process.exit(0));
+if (process.argv[1]?.endsWith('prompt-runner.js')) {
+	main().catch(() => {}).finally(() => {
+		if (!emitted && alertText) writeContext(alertText);
+		process.exit(0);
+	});
+}

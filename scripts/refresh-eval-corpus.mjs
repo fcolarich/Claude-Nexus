@@ -36,6 +36,8 @@ const N_PROMPTS = arg('prompts', 70);
 const N_IDENT = arg('identifiers', 14);
 const IDENT_ONLY = process.argv.includes('--identifiers-only'); // regenerate just the identifier stratum, keep prompt rows
 const DAYS = arg('days', 45);
+const N_FOLLOW = arg('follow-ups', 25);
+const CONTEXT_CHARS = 600;
 
 // Deterministic shuffle so a re-run samples the same prompts.
 let seed = 20261019;
@@ -75,21 +77,44 @@ function samplePrompts() {
 	sessions.sort((a, b) => a.jsonl_path.localeCompare(b.jsonl_path));
 	const picked = [];
 	for (const { jsonl_path } of shuffle(sessions)) {
-		if (picked.length >= N_PROMPTS * 4) break;
+		if (picked.filter((p) => p.stratum === 'prompt').length >= N_PROMPTS * 4) break;
 		if (!existsSync(jsonl_path)) continue;
 		const turns = [];
+		const followUps = [];
+		let prevAssistant = ''; // the last assistant text before each prompt: FEAT-051's history-aware query reads it
 		for (const line of readFileSync(jsonl_path, 'utf8').split('\n')) {
+			if (line.includes('"type":"assistant"')) {
+				let o; try { o = JSON.parse(line); } catch { continue; }
+				if (o.type !== 'assistant' || o.isSidechain || !Array.isArray(o.message?.content)) continue;
+				const text = o.message.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+				if (text) prevAssistant = text;
+				continue;
+			}
 			if (!line.includes('"type":"user"')) continue;
 			let o; try { o = JSON.parse(line); } catch { continue; }
 			if (o.type !== 'user' || o.isMeta || o.isSidechain) continue;
 			if (o.entrypoint !== 'claude-desktop' && o.entrypoint !== 'cli') break; // SDK/automation session
 			if (typeof o.message?.content !== 'string' || !o.cwd) continue;
+			const context = prevAssistant.slice(-CONTEXT_CHARS);
 			const text = cleanPrompt(o.message.content);
-			if (text) turns.push({ query: text, cwd: o.cwd });
+			if (text) turns.push({ query: text, cwd: o.cwd, context });
+			else if (context) {
+				const f = cleanFollowUp(o.message.content);
+				if (f) followUps.push({ query: f, cwd: o.cwd, context });
+			}
 		}
 		for (const t of shuffle(turns).slice(0, 2)) picked.push({ ...t, project: resolveProjectFromCwd(db, t.cwd), stratum: 'prompt' });
+		for (const t of shuffle(followUps).slice(0, 1)) picked.push({ ...t, project: resolveProjectFromCwd(db, t.cwd), stratum: 'follow-up' });
 	}
 	return picked;
+}
+
+// Below recall.min_words (6), so today's hook never recalls for them: "ok do the second option".
+function cleanFollowUp(text) {
+	const t = text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+	if (!t || t.startsWith('/') || /<|\[SYSTEM|Caveat:/.test(t)) return null;
+	const words = t.split(/\s+/).filter(Boolean).length;
+	return words >= 2 && words <= 5 && /[a-z]/i.test(t) ? t : null;
 }
 
 function sampleIdentifierQueries() {
@@ -106,7 +131,7 @@ function sampleIdentifierQueries() {
 		const id = ids[Math.floor(rand() * ids.length)];
 		// Half the queries cite a truncated basename ("recall-ev"): a full identifier hits porter FTS
 		// and never reaches the trigram fallback, which is the path this stratum exists to measure.
-		const base = id.split(/[\/\]/).pop().replace(/\.[A-Za-z0-9]+$/, '');
+		const base = id.split(/[\/\\]/).pop().replace(/\.[A-Za-z0-9]+$/, '');
 		const partial = base.length >= 9 && out.length % 2 === 0 ? base.slice(0, Math.ceil(base.length * 0.65)) : null;
 		out.push({ query: `What do we know about ${partial ?? id}?`, project: r.project, stratum: 'identifier' });
 	}
@@ -123,19 +148,26 @@ const inScope = db.prepare(`SELECT m.id FROM memories m WHERE m.rowid = @rowid A
 const byBody = db.prepare(`SELECT id FROM memories WHERE body = ? AND superseded_by IS NULL`);
 const byId = db.prepare(`SELECT id, title, body, memory_type, scope FROM memories WHERE id = ?`);
 
-async function pool(q) {
-	const ids = new Set();
-	try { for (const r of ftsStmt.all({ q: localFtsSanitize(q.query), p: q.project })) ids.add(r.id); } catch { /* bad FTS syntax */ }
-	const vec = await generateEmbedding(q.query);
+async function poolFor(query, project, ids) {
+	try { for (const r of ftsStmt.all({ q: localFtsSanitize(query), p: project })) ids.add(r.id); } catch { /* bad FTS syntax */ }
+	const vec = await generateEmbedding(query);
 	if (!vec) throw new Error('embedding model unreachable');
 	let n = 0;
 	for (const r of vecStmt.all(JSON.stringify(Array.from(normalize(vec))))) {
-		const m = inScope.get({ rowid: r.rowid, p: q.project });
+		const m = inScope.get({ rowid: r.rowid, p: project });
 		if (m) { ids.add(m.id); if (++n >= POOL_DEPTH) break; }
 	}
 	let prod = [];
-	await recallByQuery(db, { project: q.project, query: q.query, rerankFn: async (_q, docs) => { prod = docs; return null; } });
+	await recallByQuery(db, { project, query, rerankFn: async (_q, docs) => { prod = docs; return null; } });
 	for (const b of prod) { const m = byBody.get(b); if (m) ids.add(m.id); }
+}
+
+// Pooled from the prompt alone and from prompt + previous turn, so a history-aware
+// query (FEAT-051) and today's prompt-only query both get credit for what they find.
+async function pool(q) {
+	const ids = new Set();
+	await poolFor(q.query, q.project, ids);
+	if (q.context) await poolFor(`${q.query}\n${q.context}`, q.project, ids);
 	return shuffle([...ids]); // blind to rank and source
 }
 
@@ -144,23 +176,24 @@ const LABEL_SYSTEM = `You judge a memory store used by a coding assistant. Given
 async function label(q, ids) {
 	const mems = ids.map(id => byId.get(id));
 	const listing = mems.map((m, i) => `[${i + 1}] (${m.memory_type}, ${m.scope}) ${m.title}\n${m.body.slice(0, 450)}`).join('\n\n');
-	const raw = await callModelAs(LABEL_MODEL, LABEL_SYSTEM, `User message (project ${q.project}):\n${q.query}\n\nMemories:\n${listing}`);
+	const prev = q.context ? `End of the assistant's previous message (context only; judge against what the user now asks):\n${q.context}\n\n` : '';
+	const raw = await callModelAs(LABEL_MODEL, LABEL_SYSTEM, `${prev}User message (project ${q.project}):\n${q.query}\n\nMemories:\n${listing}`);
 	const nums = parseJsonLoose(raw)?.relevant;
 	if (!Array.isArray(nums)) throw new Error(`unparseable label reply: ${String(raw).slice(0, 200)}`);
 	return nums.map(n => mems[n - 1]?.id).filter(Boolean);
 }
 
 const queries = [...(IDENT_ONLY ? [] : samplePrompts()), ...sampleIdentifierQueries()];
-const sampled = { prompt: queries.filter(q => q.stratum === 'prompt').length, identifier: queries.filter(q => q.stratum === 'identifier').length };
+const sampled = Object.fromEntries(['prompt', 'follow-up', 'identifier'].map(k => [k, queries.filter(q => q.stratum === k).length]));
 console.error(`sampled ${JSON.stringify(sampled)}; pooling + labelling with ${LABEL_MODEL}...`);
 if (process.argv.includes('--sample-only')) {
-	for (const q of queries.filter(q => q.stratum === 'prompt').slice(0, 8)) console.log(`[${q.project}] ${q.query.slice(0, 160).replace(/\s+/g, ' ')}`);
+	for (const q of [...queries.filter(q => q.stratum === 'prompt').slice(0, 5), ...queries.filter(q => q.stratum === 'follow-up').slice(0, 5)]) console.log(`[${q.project}] ${q.query.slice(0, 160).replace(/\s+/g, ' ')}`);
 	db.close(); rmSync(snap, { force: true }); process.exit(0);
 }
 const rows = IDENT_ONLY ? readFileSync(CORPUS, 'utf8').split(String.fromCharCode(10)).filter(Boolean).map(l => JSON.parse(l)).filter(r => r.stratum !== 'identifier') : [];
 let dropped = 0;
-const want = { prompt: N_PROMPTS, identifier: N_IDENT };
-const have = { prompt: IDENT_ONLY ? want.prompt : 0, identifier: 0 };
+const want = { prompt: N_PROMPTS, 'follow-up': N_FOLLOW, identifier: N_IDENT };
+const have = { prompt: IDENT_ONLY ? want.prompt : 0, 'follow-up': IDENT_ONLY ? want['follow-up'] : 0, identifier: 0 };
 for (const q of queries) {
 	if (have[q.stratum] >= want[q.stratum]) continue;
 	try {
@@ -168,7 +201,7 @@ for (const q of queries) {
 		const relevant = ids.length ? await label(q, ids) : [];
 		if (relevant.length < 2) { dropped++; console.error(`  dropped ${q.stratum}: ${relevant.length} relevant of ${ids.length}`); continue; }
 		have[q.stratum]++;
-		rows.push({ id: `q${String(rows.length + 1).padStart(3, '0')}`, query: q.query, project: q.project, relevant, stratum: q.stratum,
+		rows.push({ id: `q${String(rows.length + 1).padStart(3, '0')}`, query: q.query, project: q.project, relevant, stratum: q.stratum, ...(q.context ? { context: q.context } : {}),
 			notes: `pool ${ids.length} (fts+vec top ${POOL_DEPTH} + production pool), labelled by ${LABEL_MODEL} ${new Date().toISOString().slice(0, 10)}` });
 		console.error(`  ${q.stratum} ${have[q.stratum]}/${want[q.stratum]}: ${relevant.length}/${ids.length} relevant`);
 	} catch (e) {
@@ -177,9 +210,13 @@ for (const q of queries) {
 }
 
 if (!IDENT_ONLY && rows.length < 10) { console.error(`only ${rows.length} rows: corpus left unchanged`); process.exit(1); }
-if (!IDENT_ONLY && existsSync(CORPUS) && !existsSync('scripts/recall-eval-corpus.v1.jsonl')) copyFileSync(CORPUS, 'scripts/recall-eval-corpus.v1.jsonl');
+if (!IDENT_ONLY && existsSync(CORPUS)) {
+	let v = 1;
+	while (existsSync(`scripts/recall-eval-corpus.v${v}.jsonl`)) v++;
+	copyFileSync(CORPUS, `scripts/recall-eval-corpus.v${v}.jsonl`);
+}
 writeFileSync(CORPUS, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
-console.error(`wrote ${rows.length} rows (${have.prompt} prompt, ${have.identifier} identifier); dropped ${dropped} with < 2 relevant`);
+console.error(`wrote ${rows.length} rows (${JSON.stringify(have)}); dropped ${dropped} with < 2 relevant`);
 
 console.log('\nSpot-check sample:');
 for (const r of shuffle([...rows]).slice(0, 10)) {

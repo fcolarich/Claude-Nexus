@@ -1,7 +1,7 @@
 ---
 id: BUG-20261208034716-de
 title: Help-rate demotions made on unreliable judge verdicts were never reverted
-status: open
+status: fixed
 date: 2026-12-08
 links: ["ADR-20261207132014-c1"]
 tags: ["governance", "judge", "confidence", "inbox:b54eb7ec5d41"]

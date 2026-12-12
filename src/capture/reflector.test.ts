@@ -199,6 +199,23 @@ describe('reflect', () => {
     db.close();
   });
 
+  // A held error read as "cursor held" forever once a gate advanced past the lines,
+  // so the drain (capture-alert.ts) kept picking the session (BUG-20261208035004-24).
+  it('clears a held error when a gate advances the cursor, without stamping a success', async () => {
+    const db = freshDb();
+    const p = makeTranscript([userMsg('hello'), asstMsg([{ type: 'text', text: 'Hi.' }])]);
+    db.prepare(`INSERT INTO sessions (session_id, project, jsonl_path, status, last_reflect_error) VALUES ('s-held', 'proj', ?, 'dead', 'Failed to authenticate')`).run(p);
+    const extract = vi.fn(async () => [candA]);
+    const r = await reflect(db, { session_id: 's-held', transcript_path: p, project: 'proj', force: true }, { extract });
+    expect(r.skipped).toBe(true);
+    expect(extract).not.toHaveBeenCalled();
+    const row = db.prepare(`SELECT last_reflected_index i, last_reflect_error e, last_reflect_ok_at ok FROM sessions WHERE session_id = 's-held'`).get() as { i: number; e: string | null; ok: string | null };
+    expect(row.i).toBeGreaterThan(0);
+    expect(row.e).toBeNull();
+    expect(row.ok).toBeNull();
+    db.close();
+  });
+
   // Stop fires after every assistant turn, so capture ran up to 2 Haiku calls
   // per turn on near-identical windows. Small windows wait for more material
   // unless the caller forces (SessionEnd/PreCompact), and the cursor is held

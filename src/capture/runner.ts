@@ -22,6 +22,7 @@ import { governByHelpRate, retireNeverHelped } from '../core/governance.js';
 import { judgeMemoryUsefulness } from './feedback-judge.js';
 import { getNexusConfig } from '../core/config.js';
 import { refreshSessionMeta } from '../core/session-meta.js';
+import { afterReflect } from './capture-alert.js';
 import type { HaikuFn } from './feedback-judge.js';
 
 const defaultStateDir = join(homedir(), '.claude', 'memories', '.recall-state');
@@ -145,6 +146,18 @@ async function main(): Promise<void> {
       console.error(`[nexus-reflect] ${JSON.stringify({ ...result, exported: exp.files })}`);
     } else {
       console.error(`[nexus-reflect] ${JSON.stringify(result)}`);
+    }
+
+    if (!result.excluded_reason) {
+      try {
+        const drained = await afterReflect(db, sessionId, result);
+        if (drained && drained.attempted > 0) {
+          const exp = drained.touchedIds.length > 0 ? exportAll(db, undefined, { touchedIds: drained.touchedIds }).files : 0;
+          console.error(`[nexus-drain] ${JSON.stringify({ ...drained, touchedIds: drained.touchedIds.length, exported: exp })}`);
+        }
+      } catch (err) {
+        console.error('[nexus-drain] error:', err);
+      }
     }
 
     if (!result.excluded_reason) {

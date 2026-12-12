@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
+import { spawnSync } from 'child_process';
 import { loadInjected, saveInjected } from './prompt-runner.js';
 
 describe('recall-state file (injected-memory tracking)', () => {
@@ -48,4 +49,21 @@ describe('recall-state file (injected-memory tracking)', () => {
     const result = loadInjected('sess-bad', dir);
     expect(result.size).toBe(0);
   });
+});
+
+// Spawns the built hook, so it runs only after `npm run build`.
+const builtRunner = join(process.cwd(), 'dist', 'capture', 'prompt-runner.js');
+describe.skipIf(!existsSync(builtRunner))('prompt hook capture alert', () => {
+  it('emits the auth alert once, even for a prompt too short to recall on', () => {
+    const home = mkdtempSync(join(tmpdir(), 'nexus-alert-home-'));
+    const mem = join(home, '.claude', 'memories');
+    mkdirSync(mem, { recursive: true });
+    writeFileSync(join(mem, 'capture-alert.json'), JSON.stringify({ kind: 'auth', since: '2026-12-08T00:00:00.000Z', message: 'Failed to authenticate' }));
+    const env = { ...process.env, HOME: home, USERPROFILE: home, NEXUS_NO_CAPTURE: '' };
+    const run = () => spawnSync(process.execPath, [builtRunner], { input: JSON.stringify({ prompt: 'ok', session_id: 's1', cwd: home }), env, encoding: 'utf-8', timeout: 15_000 });
+    const first = run();
+    expect(JSON.parse(first.stdout).hookSpecificOutput.additionalContext).toContain('claude /login');
+    expect(run().stdout).toBe('');
+    rmSync(home, { recursive: true, force: true });
+  }, 30_000);
 });

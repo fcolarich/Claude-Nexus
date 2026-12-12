@@ -167,10 +167,12 @@ export async function reflect(
   // let the slower one rewind the cursor and re-process lines.
   // last_reflect_ok_at means "an extraction succeeded": the observer-gate skip makes
   // no model call, so stamping it there hid a failing extraction path from health.
+  // last_reflect_error means "cursor held after a failed extraction", so any advance
+  // clears it: a held window later skipped by a gate is no longer held.
   const advanceCursor = (to: number, extracted = true) =>
     db.prepare(
-      `UPDATE sessions SET last_reflected_index = MAX(last_reflected_index, ?)${extracted ? `,
-         last_reflect_ok_at = datetime('now'), last_reflect_error = NULL` : ''}
+      `UPDATE sessions SET last_reflected_index = MAX(last_reflected_index, ?), last_reflect_error = NULL${extracted ? `,
+         last_reflect_ok_at = datetime('now')` : ''}
        WHERE session_id = ?`
     ).run(to, opts.session_id);
 

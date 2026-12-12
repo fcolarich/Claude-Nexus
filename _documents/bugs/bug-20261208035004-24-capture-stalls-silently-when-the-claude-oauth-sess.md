@@ -1,7 +1,7 @@
 ---
 id: BUG-20261208035004-24
 title: Capture stalls silently when the Claude OAuth session expires
-status: open
+status: fixed
 date: 2026-12-08
 links: []
 tags: ["capture", "auth", "inbox:838bbc5628ee"]

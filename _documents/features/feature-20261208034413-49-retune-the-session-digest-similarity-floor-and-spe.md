@@ -10,3 +10,5 @@ tags: ["digest", "session-search", "inbox:a9ba0b4fa9d5"]
 Needs research: the 0.55 vector floor in session-digest search was tuned on only six digests; retune once more digests exist. Backfilling ~536 sessions takes 6-8 hours (40-90 s per session, many Haiku calls per long transcript); find a cheaper path (fewer calls per transcript, batching).
 
 Filed from capture entry (session 9f418f9e-5245-49ff-b4ca-f8e3658656a2).
+
+**Note (2026-12-12):** Digest backfill has finished (590 of 613 eligible sessions have digests), so the backfill-speed half no longer matters. The floor retune is still open, now with 590 digests to tune on; it needs the embedder (llama-swap is down).

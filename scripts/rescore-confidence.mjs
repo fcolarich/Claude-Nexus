@@ -12,11 +12,18 @@
  * (nexus_remember / daemon /remember / remember_batch write no session; distill
  * merges also write none but always have predecessors, so they are not roots).
  *
- * Governance is evidence too: a memory with judged verdicts and zero helped keeps
- * min(current, computed), so demotions and never-helped floors survive.
+ * With feedback.judge on, governance is evidence too: a memory with judged verdicts
+ * and zero helped keeps min(current, computed), so demotions and never-helped floors
+ * survive. With it off (ADR-20261207132014-c1) verdicts demote nothing, so neither.
+ *
+ * --only-demoted touches only memories governByHelpRate demoted (low_help_rate
+ * diagnostics) and only raises them: those demotions ran on near-chance judge
+ * verdicts and survived the first rescore through the clause above
+ * (BUG-20261208034716-de). Memories with a dead_refs demotion are skipped and
+ * listed; that demotion is real. Reverted diagnostics become low_help_rate_reverted.
  *
  * DRY RUN BY DEFAULT. --apply writes (a VACUUM INTO snapshot is printed first).
- * Usage: node scripts/rescore-confidence.mjs [--apply] [--db PATH]
+ * Usage: node scripts/rescore-confidence.mjs [--apply] [--only-demoted] [--db PATH]
  *        [--captured 0.6] [--deliberate 0.9] [--bump 0.05]
  */
 import { openDatabase } from '../dist/core/database.js';
@@ -54,12 +61,23 @@ const base = (id, seen = new Set()) => {
 
 const ev = new Map(db.prepare(`SELECT memory_id, COUNT(helped) judged, COALESCE(SUM(helped = 1), 0) helps FROM recall_events GROUP BY memory_id`).all().map((r) => [r.memory_id, r]));
 
-const live = all.filter((m) => m.review_status === 'approved' && m.superseded_by === null);
+const judgeOn = cfg.feedback.judge === 'on';
+const onlyDemoted = args.includes('--only-demoted');
+const reasonIds = (reason) => new Set(db.prepare(
+	`SELECT DISTINCT json_extract(details, '$.memory_id') id FROM diagnostics WHERE json_valid(details) AND json_extract(details, '$.reason') = ?`,
+).all(reason).map((r) => r.id));
+const demoted = onlyDemoted ? reasonIds('low_help_rate') : null;
+const deadRefs = onlyDemoted ? reasonIds('dead_refs') : null;
+const skippedDeadRefs = [];
+
+const live = all.filter((m) => m.review_status === 'approved' && m.superseded_by === null && (!demoted || demoted.has(m.id)));
 const changes = [];
 for (const m of live) {
+	if (deadRefs?.has(m.id)) { skippedDeadRefs.push(m.id); continue; }
 	const e = ev.get(m.id) ?? { judged: 0, helps: 0 };
 	const computed = Math.min(1, base(m.id) + bump * e.helps);
-	const next = e.judged > 0 && e.helps === 0 ? Math.min(m.confidence, computed) : computed;
+	const next = onlyDemoted ? Math.max(m.confidence, computed)
+		: judgeOn && e.judged > 0 && e.helps === 0 ? Math.min(m.confidence, computed) : computed;
 	const deliberate = base(m.id) === deliberateStart && deliberateStart !== capturedStart;
 	changes.push({ id: m.id, old: m.confidence, next, deliberate });
 }
@@ -80,10 +98,25 @@ for (const [label, sel] of [['deliberate', true], ['captured', false]]) {
 	console.log(`${label}: avg ${avg(sub.map((c) => c.old))} -> ${avg(sub.map((c) => c.next))}`);
 }
 
+const changed = changes.filter((c) => Math.abs(c.next - c.old) > 1e-9);
+console.log(`would change: ${changed.length}`);
+if (onlyDemoted) {
+	console.log(`demoted ids: ${demoted.size}, live approved: ${live.length}, skipped (dead_refs): ${skippedDeadRefs.length}${skippedDeadRefs.length ? ` ${skippedDeadRefs.join(', ')}` : ''}`);
+}
+
 if (!apply) { console.log('dry run — pass --apply to write'); process.exit(0); }
 const snap = join(homedir(), '.claude', 'tmp', `rescore-confidence-${Date.now()}.db`).replace(/\\/g, '/');
 db.prepare('VACUUM INTO ?').run(snap);
 console.log('snapshot:', snap);
 const upd = db.prepare(`UPDATE memories SET confidence = ? WHERE id = ?`);
-db.transaction(() => { for (const c of changes) if (Math.abs(c.next - c.old) > 1e-9) upd.run(c.next, c.id); })();
+const markReverted = db.prepare(
+	`UPDATE diagnostics SET details = json_set(details, '$.reason', 'low_help_rate_reverted')
+	 WHERE json_valid(details) AND json_extract(details, '$.reason') = 'low_help_rate' AND json_extract(details, '$.memory_id') = ?`,
+);
+db.transaction(() => {
+	for (const c of changed) {
+		upd.run(c.next, c.id);
+		if (onlyDemoted) markReverted.run(c.id);
+	}
+})();
 console.log('applied');

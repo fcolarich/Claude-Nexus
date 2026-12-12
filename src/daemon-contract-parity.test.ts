@@ -142,7 +142,11 @@ afterAll(async () => {
   }
 });
 
-describeMaybe('daemon-contract-parity', () => {
+// Each test spawns two node children; the first also pays their cold start.
+// Measured 1.6-2.3s idle and up to 4.99s under concurrent suites, against
+// vitest's 5s default (BUG-20261207035119-52). Above callTool's own 15s so its
+// named timeout error surfaces instead of a generic one.
+describeMaybe('daemon-contract-parity', { timeout: 30_000 }, () => {
   const proxyEnv = () => ({ ...process.env, USERPROFILE: homeDir, HOME: homeDir });
   // NEXUS_DAEMON_AUTOSPAWN=0 keeps this genuinely degraded — without it the
   // client would transparently spawn its own daemon on first use and the
