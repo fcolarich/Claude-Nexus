@@ -6,6 +6,8 @@
 
 | ID | Title | Status | Links |
 |----|-------|--------|-------|
+| [BUG-017](bugs/bug-20261213035445-ca-capture-alert-treats-any-http-401-as-a-claude-logi.md) | Capture alert treats any HTTP 401 as a Claude login error and reaches excluded sessions | open | BUG-20261208035004-24 |
+| [BUG-018](bugs/bug-20261213035446-a3-drained-sessions-get-no-digest-or-meta-refresh.md) | Drained sessions get no digest or meta refresh | open | BUG-20261208035004-24 |
 | [BUG-001](bugs/bug-20261104001441-ae-global-scope-memories-bypass-the-reflector-scope-c.md) | Global-scope memories bypass the reflector scope clamp | fixed | - |
 | [BUG-002](bugs/bug-20261104002759-96-nexus-archivist-command-sets-wrong-unity-knowledge.md) | nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT | fixed | - |
 | [BUG-003](bugs/bug-20261104034651-dd-initializeschema-callers-bypass-withschemalock.md) | initializeSchema callers bypass withSchemaLock | fixed | - |
