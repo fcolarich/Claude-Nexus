@@ -56,6 +56,14 @@ describe('routing-policy', () => {
 		expect(unityIdx).toBeLessThan(quirkIdx);
 	});
 
+	it('routes UnityDriver gaps to a feature or bug, ahead of the memory fallback', () => {
+		const driverIdx = DECISION_ORDER.findIndex((d) => d.includes('UnityDriver gaps'));
+		const quirkIdx = DECISION_ORDER.findIndex((d) => d.includes('Behavior of a CLI'));
+		expect(driverIdx).toBeGreaterThan(-1);
+		expect(driverIdx).toBeLessThan(quirkIdx);
+		expect(renderPromptSection()).toContain('"UnityDriver:"');
+	});
+
 	it('drops findings already covered by a global rule in the digest', () => {
 		expect(DECISION_ORDER[0]).toMatch(/global rules/);
 	});
