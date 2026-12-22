@@ -57,3 +57,4 @@
 | [ADR-050](decisions/adr-20261207132014-c1-usefulness-judge-off-by-default-recorded-verdicts.md) | Usefulness judge off by default; recorded verdicts no longer rank, demote or retire memories | 2026-12-07 | accepted |  |
 | [ADR-051](decisions/adr-20261207214452-7b-prompt-recall-injects-project-records-from-the-rep.md) | Prompt recall injects project records from the repo's _documents via a Nexus-owned records index | 2026-12-07 | accepted |  |
 | [ADR-052](decisions/adr-20261222042426-6d-default-models-are-haikusonnetopus-aliases-not-pin.md) | Default models are haiku/sonnet/opus aliases, not pinned version IDs | 2026-12-22 | accepted |  |
+| [ADR-053](decisions/adr-20261222050117-ca-nexus-archivist-commits-pending-documents-in-every.md) | nexus-archivist commits pending documents in every repo and stops deferring on repo state | 2026-12-22 | accepted | partially supersedes ADR-038 |
