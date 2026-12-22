@@ -66,6 +66,7 @@
 | [FEAT-077](features/feature-20261206193846-e5-cross-session-search-over-per-session-digests.md) | Cross-session search over per-session digests | implemented | ADR-20261206211609-aa |
 | [FEAT-078](features/feature-20261208034412-da-haiku-relevance-gate-on-borderline-recall-injectio.md) | Haiku relevance gate on borderline recall injections | planned | — |
 | [FEAT-079](features/feature-20261208034413-49-retune-the-session-digest-similarity-floor-and-spe.md) | Retune the session-digest similarity floor and speed up digest backfill | planned | FEAT-20261206193846-e5, ADR-20261206211609-aa |
+| [FEAT-080](features/feature-20261222042426-c2-re-run-the-capture-model-eval-on-sonnet-56.md) | Re-run the capture model eval on Sonnet 5.6 | planned | — |
 | ~~[FEAT-003](features/feature-003-non-git-repo-fallback-for-project-slug-resolution.md)~~ | ~~Non-git-repo fallback for project-slug resolution reintroduces subdirectory fragmentation~~ | ~~cancelled~~ | ADR-013 |
 | ~~[FEAT-023](features/feature-20260730150718-3e-window-only-extraction-prompt-variant-contingent-o.md)~~ | ~~Window-only extraction prompt variant (contingent on shared-addendum regression)~~ | ~~cancelled~~ | NOTE-20260730134513-3b |
 | ~~[FEAT-026](features/feature-20260805151847-4c-reorder-then-compress-place-highest-relevance-memo.md)~~ | ~~Reorder-then-compress: place highest-relevance memories at context boundaries~~ | ~~cancelled~~ | ../../LLM_Workflow_Optimization/_documents/proposals/retrieval-rag/PROP-20260803-210121-reorder-then-compress.md, FEAT-008 |
