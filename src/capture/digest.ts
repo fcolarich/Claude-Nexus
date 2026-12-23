@@ -44,11 +44,32 @@ export function scrubUserName(text: string, username = userInfo().username): str
 	});
 }
 
+/** Drops a wrapper the model sometimes adds around a sound digest: <digest> tags, a stray <br>, a "Session digest:" label. */
+export function stripDigestWrapper(text: string): string {
+	return text
+		.replace(/^(?:\s|<\/?(?:digest|br)\s*\/?>)+|(?:\s|<\/?(?:digest|br)\s*\/?>)+$/gi, '')
+		.replace(/^(?:session |updated )?digest:\s*/i, '');
+}
+
+/**
+ * The model talking about its task instead of the session. Tags count only at the
+ * start: `<slug>` or `List<T>` further in is normal digest content.
+ */
+const TASK_TALK = /^<\w+>|^(?:I(?:'m|'ll|'ve)?\s|Hmm\b|Let me\b|Here(?:'s| is)\b|Task:)|\b(?:previous|prior) digest\b|\bpart of the transcript\b|\bI'll (?:write|describe)\b/i;
+
+export function isTaskTalk(digest: string): boolean {
+	return TASK_TALK.test(digest);
+}
+
+const RETRY_NOTE = '\n\nYour last answer talked about this task. Output only the paragraph about the session: no reasoning, no tags, and no mention of the digest, the transcript or these instructions.';
+
 export interface DigestDeps {
 	model?: (system: string, user: string) => Promise<string>;
 	embed?: (text: string) => Promise<Float32Array | null>;
 	/** Environment for the origin gate. A sweep passes {}: its own NEXUS_NO_CAPTURE says nothing about the target session. */
 	env?: NodeJS.ProcessEnv;
+	/** Ignore the stored digest and cursor and digest the whole transcript again. */
+	rebuild?: boolean;
 }
 
 export type DigestStatus = 'updated' | 'up-to-date' | 'no-signal' | 'no-transcript' | 'excluded' | 'rejected' | 'failed';
@@ -71,6 +92,18 @@ function timestampRange(rawLines: string[]): { first: string | null; last: strin
 	return { first, last };
 }
 
+function storeDigest(db: Database.Database, row: Pick<Row, 'rowid' | 'session_id' | 'project'>, digest: string, vec: Float32Array | null): void {
+	db.prepare(`UPDATE sessions SET digest = ? WHERE session_id = ?`).run(digest, row.session_id);
+	db.prepare(`DELETE FROM session_digest_fts WHERE session_id = ?`).run(row.session_id);
+	db.prepare(`INSERT INTO session_digest_fts (session_id, project, digest) VALUES (?, ?, ?)`).run(row.session_id, row.project, digest);
+	try {
+		// Deleted even without a new vector: a stale one would hide the row from reembedMissingDigests.
+		db.prepare(`DELETE FROM session_digest_vec WHERE rowid = ?`).run(row.rowid);
+		// sqlite-vec rejects a bound rowid; row.rowid is a SQLite integer, so the literal is safe.
+		if (vec) db.prepare(`INSERT INTO session_digest_vec(rowid, embedding) VALUES (${row.rowid}, ?)`).run(vecToBlob(normalize(vec)));
+	} catch { /* vec0 unavailable — FTS still finds it */ }
+}
+
 export async function updateSessionDigest(db: Database.Database, sessionId: string, deps: DigestDeps = {}): Promise<DigestResult> {
 	const model = deps.model ?? callModelStrict;
 	const embed = deps.embed ?? generateEmbedding;
@@ -80,6 +113,7 @@ export async function updateSessionDigest(db: Database.Database, sessionId: stri
 		`SELECT rowid, session_id, project, jsonl_path, cwd, digest, digest_index, started_at, last_active FROM sessions WHERE session_id = ?`
 	).get(sessionId) as Row | undefined;
 	if (!row || !row.jsonl_path || !existsSync(row.jsonl_path)) return res('no-transcript');
+	if (deps.rebuild) { row.digest = null; row.digest_index = 0; }
 
 	const origin = classifyOrigin(row.jsonl_path, row.cwd ?? 'unknown-cwd', getNexusConfig().exclude, deps.env ?? process.env);
 	if (origin.excluded) return res('excluded', 0, origin.reason ?? undefined);
@@ -110,7 +144,12 @@ export async function updateSessionDigest(db: Database.Database, sessionId: stri
 				? `Previous digest:\n${digest}\n\nNext part of the transcript:\n${chunk}`
 				: `Transcript:\n${chunk}`;
 			calls++;
-			const out = (await model(SYSTEM, user)).trim();
+			let out = stripDigestWrapper(await model(SYSTEM, user));
+			if (isTaskTalk(out)) {
+				calls++;
+				out = stripDigestWrapper(await model(SYSTEM, user + RETRY_NOTE));
+				if (isTaskTalk(out)) throw new Error('model wrote about its task twice');
+			}
 			if (!out) throw new Error('empty digest from model');
 			digest = scrubUserName(out);
 		}
@@ -128,16 +167,7 @@ export async function updateSessionDigest(db: Database.Database, sessionId: stri
 	const vec = await embed(digest);
 	db.transaction(() => {
 		advance.run({ to: window.totalLines, first, last, id: sessionId });
-		db.prepare(`UPDATE sessions SET digest = ? WHERE session_id = ?`).run(digest, sessionId);
-		db.prepare(`DELETE FROM session_digest_fts WHERE session_id = ?`).run(sessionId);
-		db.prepare(`INSERT INTO session_digest_fts (session_id, project, digest) VALUES (?, ?, ?)`).run(sessionId, row.project, digest);
-		if (vec) {
-			try {
-				// sqlite-vec rejects a bound rowid; row.rowid is a SQLite integer, so the literal is safe.
-				db.prepare(`DELETE FROM session_digest_vec WHERE rowid = ?`).run(row.rowid);
-				db.prepare(`INSERT INTO session_digest_vec(rowid, embedding) VALUES (${row.rowid}, ?)`).run(vecToBlob(normalize(vec)));
-			} catch { /* vec0 unavailable — FTS still finds it */ }
-		}
+		storeDigest(db, row, digest, vec);
 	})();
 	return res('updated', calls);
 }
@@ -210,4 +240,33 @@ export async function digestSweep(
 		onResult?.(r);
 	}
 	return counts;
+}
+
+export interface DigestRepairPlan { rebuild: string[]; strip: string[] }
+
+/** Stored digests written before the task-talk check: talk is rebuilt from the transcript, a mere wrapper is stripped. */
+export function planDigestRepair(db: Database.Database): DigestRepairPlan {
+	const plan: DigestRepairPlan = { rebuild: [], strip: [] };
+	const rows = db.prepare(`SELECT session_id, digest FROM sessions WHERE digest IS NOT NULL`).all() as { session_id: string; digest: string }[];
+	for (const r of rows) {
+		const stripped = stripDigestWrapper(r.digest);
+		if (isTaskTalk(stripped)) plan.rebuild.push(r.session_id);
+		else if (stripped !== r.digest) plan.strip.push(r.session_id);
+	}
+	return plan;
+}
+
+export async function repairDigests(
+	db: Database.Database, deps: DigestDeps = {}, onResult?: (r: DigestResult) => void,
+): Promise<void> {
+	const plan = planDigestRepair(db);
+	const embed = deps.embed ?? generateEmbedding;
+	for (const id of plan.strip) {
+		const row = db.prepare(`SELECT rowid, session_id, project, digest FROM sessions WHERE session_id = ?`).get(id) as Row;
+		const digest = stripDigestWrapper(row.digest!);
+		const vec = await embed(digest);
+		db.transaction(() => storeDigest(db, row, digest, vec))();
+		onResult?.({ session_id: id, status: 'updated', calls: 0, detail: 'wrapper stripped' });
+	}
+	for (const id of plan.rebuild) onResult?.(await updateSessionDigest(db, id, { env: {}, ...deps, rebuild: true }));
 }

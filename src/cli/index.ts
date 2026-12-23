@@ -5,7 +5,7 @@ import { runFullIndex } from '../indexer/indexer.js';
 import { search, hybridSearch, hybridSearchMemories, listAtoms, getDiagnostics, getStats, fetchContext, fetchMemoryContext, getSharedKnowledge, listSessions } from '../core/search.js';
 import { startWatcher } from '../indexer/watcher.js';
 import { backfillSessions, selectBackfillSessions } from '../capture/backfill.js';
-import { digestSweep, reembedMissingDigests, selectDigestSessions } from '../capture/digest.js';
+import { digestSweep, planDigestRepair, reembedMissingDigests, repairDigests, selectDigestSessions, type DigestResult } from '../capture/digest.js';
 import { deleteMemory } from '../core/memories.js';
 import { selectNarrationMemories } from '../capture/prune.js';
 import { exportAll } from '../capture/export.js';
@@ -372,11 +372,30 @@ program
   .option('--since <date>', 'Only sessions captured on/after this date', '2026-09-01')
   .option('-l, --limit <n>', 'Max sessions to process', '100')
   .option('-s, --session <id>', 'Digest one session only')
+  .option('--repair', 'Only fix stored digests where the model wrote about its task (rebuilt from the transcript) or added a wrapper')
   .option('--dry-run', 'List the sessions that would be digested, then exit')
   .action(async (opts) => {
     const db = openDatabase();
     initializeSchema(db);
     const sweepOpts = { since: opts.since, limit: parseInt(opts.limit, 10), sessionId: opts.session };
+
+    const report = (r: DigestResult) => {
+      const color = r.status === 'updated' ? chalk.green : r.status === 'failed' ? chalk.red : chalk.dim;
+      console.log(color(`  ${r.session_id} ${r.status}${r.calls ? ` (${r.calls} call${r.calls > 1 ? 's' : ''})` : ''}${r.detail ? ` — ${r.detail}` : ''}`));
+    };
+
+    if (opts.repair) {
+      const plan = planDigestRepair(db);
+      console.log(chalk.blue(`${plan.rebuild.length} digest(s) to rebuild, ${plan.strip.length} to strip.`));
+      if (opts.dryRun) {
+        for (const id of plan.rebuild) console.log(`  ${id} rebuild`);
+        for (const id of plan.strip) console.log(`  ${id} strip`);
+      } else {
+        await repairDigests(db, {}, report);
+      }
+      db.close();
+      return;
+    }
 
     if (opts.dryRun) {
       const ids = selectDigestSessions(db, sweepOpts);
@@ -392,10 +411,7 @@ program
       console.log(color(`Re-embedded ${re.embedded}/${re.missing} digest(s) missing a vector${re.stopped ? ' (embedder unavailable, stopped)' : ''}.`));
     }
 
-    const counts = await digestSweep(db, sweepOpts, {}, (r) => {
-      const color = r.status === 'updated' ? chalk.green : r.status === 'failed' ? chalk.red : chalk.dim;
-      console.log(color(`  ${r.session_id} ${r.status}${r.calls ? ` (${r.calls} call${r.calls > 1 ? 's' : ''})` : ''}${r.detail ? ` — ${r.detail}` : ''}`));
-    });
+    const counts = await digestSweep(db, sweepOpts, {}, report);
     console.log(chalk.blue(`Digest sweep: ${JSON.stringify(counts)}`));
     db.close();
   });

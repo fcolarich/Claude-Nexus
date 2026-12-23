@@ -201,7 +201,7 @@ npm run nexus -- <command> [options]
 | `sessions` | List indexed sessions (paginated) |
 | `watch` | Watch directories for changes and re-index automatically |
 | `backfill` | Extract memories from past sessions; flags: `--project`, `--min-messages`, `--limit`, `--since`, `--force`, `--dry-run` |
-| `digest` | Write or update per-session digests for idle sessions whose transcript changed since the last pass (also the backfill); flags: `--since` (default 2026-09-01), `--limit` (default 100), `--session <id>`, `--dry-run`. About 1 min and 1-9 Haiku calls per session |
+| `digest` | Write or update per-session digests for idle sessions whose transcript changed since the last pass (also the backfill); flags: `--since` (default 2026-09-01), `--limit` (default 100), `--session <id>`, `--repair` (only fix stored digests where the model wrote about its task), `--dry-run`. About 1 min and 1-9 Haiku calls per session |
 | `prune-narration` | Remove handoff memories across all projects; flags: `--apply` (default dry-run) |
 | `migrate-projects` | Merge project buckets fragmented by pre-fix slug bugs or subdirectory-per-project sessions, via git-root resolution; flags: `--apply` (default dry-run) |
 | `reindex-memories` | Bulk re-embed existing memories against the current contextual header+body composition (`buildEmbedInput`); hash-skips rows whose composed embed input is unchanged, so a re-run only touches drifted rows. CLI-only — no MCP tool. Flags: `--force` (re-embed every row regardless of hash/vector state), `--limit <n>` (cap rows processed this run, resumable), `--no-snapshot` (skip the pre-embed VACUUM INTO snapshot — removes the only rollback path), `--dry-run` (no snapshot, no model calls — report counts only) |
