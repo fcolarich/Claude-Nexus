@@ -6,6 +6,7 @@
 
 | ID | Title | Status | Links |
 |----|-------|--------|-------|
+| [BUG-020](bugs/bug-20261223035128-e2-archive-applytestts-sync-git-calls-trip-vitest-rpc.md) | archive-apply.test.ts sync git calls trip vitest RPC timeout | open | - |
 | [BUG-001](bugs/bug-20261104001441-ae-global-scope-memories-bypass-the-reflector-scope-c.md) | Global-scope memories bypass the reflector scope clamp | fixed | - |
 | [BUG-002](bugs/bug-20261104002759-96-nexus-archivist-command-sets-wrong-unity-knowledge.md) | nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT | fixed | - |
 | [BUG-003](bugs/bug-20261104034651-dd-initializeschema-callers-bypass-withschemalock.md) | initializeSchema callers bypass withSchemaLock | fixed | - |
