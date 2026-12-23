@@ -1,7 +1,7 @@
 ---
 id: BUG-20261213035445-ca
 title: Capture alert treats any HTTP 401 as a Claude login error and reaches excluded sessions
-status: open
+status: fixed
 date: 2026-12-13
 links: ["BUG-20261208035004-24"]
 tags: ["capture-alert", "inbox:80f1663be6b3"]

@@ -1,7 +1,7 @@
 ---
 id: BUG-20261213035446-a3
 title: Drained sessions get no digest or meta refresh
-status: open
+status: fixed
 date: 2026-12-13
 links: ["BUG-20261208035004-24"]
 tags: ["capture-alert", "digest", "inbox:83a75262d35a"]

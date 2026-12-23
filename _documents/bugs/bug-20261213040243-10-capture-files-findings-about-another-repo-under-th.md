@@ -1,7 +1,7 @@
 ---
 id: BUG-20261213040243-10
 title: Capture files findings about another repo under the session cwd repo
-status: open
+status: fixed
 date: 2026-12-13
 links: []
 tags: ["capture", "routing", "inbox", "inbox:capture-routes-by-cwd-k7q2xm"]
