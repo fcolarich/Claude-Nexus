@@ -71,6 +71,23 @@ function isNonProjectCwd(cwd: string, homedir: string): boolean {
   return a === b;
 }
 
+/** Reason when text carries a denylisted scheduled-task or command marker, else null. */
+export function excludedMarker(text: string, cfg: ExcludeConfig): string | null {
+  const tasks = (cfg.scheduled_tasks ?? []).map(normalize);
+  for (const m of text.matchAll(SCHEDULED_TASK_RE)) {
+    if (tasks.includes(normalize(m[1]))) return `scheduled-task:${m[1]}`;
+  }
+
+  // Match on the bare name, but report the full marker as observed, so the
+  // reason still says which namespaced command actually triggered it.
+  const commands = (cfg.commands ?? []).map(bareName);
+  for (const m of text.matchAll(COMMAND_NAME_RE)) {
+    const observed = normalize(m[1]);
+    if (commands.includes(bareName(observed))) return `command:/${observed}`;
+  }
+  return null;
+}
+
 export function classifyOrigin(
   transcriptPath: string,
   cwd: string,
@@ -108,22 +125,8 @@ export function classifyOrigin(
     return NOT_EXCLUDED;
   }
 
-  const tasks = (cfg.scheduled_tasks ?? []).map(normalize);
-  for (const m of head.matchAll(SCHEDULED_TASK_RE)) {
-    if (tasks.includes(normalize(m[1]))) {
-      return { excluded: true, reason: `scheduled-task:${m[1]}` };
-    }
-  }
-
-  // Match on the bare name, but report the full marker as observed, so the
-  // reason still says which namespaced command actually triggered it.
-  const commands = (cfg.commands ?? []).map(bareName);
-  for (const m of head.matchAll(COMMAND_NAME_RE)) {
-    const observed = normalize(m[1]);
-    if (commands.includes(bareName(observed))) {
-      return { excluded: true, reason: `command:/${observed}` };
-    }
-  }
+  const marker = excludedMarker(head, cfg);
+  if (marker) return { excluded: true, reason: marker };
 
   let homedir: string;
   try {

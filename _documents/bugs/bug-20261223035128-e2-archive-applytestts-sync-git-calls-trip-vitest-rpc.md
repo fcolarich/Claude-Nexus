@@ -1,9 +1,9 @@
 ---
 id: BUG-20261223035128-e2
 title: archive-apply.test.ts sync git calls trip vitest RPC timeout
-status: open
+status: fixed
 date: 2026-12-23
-links: []
+links: ["f84024b"]
 tags: ["tests", "inbox:5861d8295502"]
 ---
 

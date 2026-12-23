@@ -24,8 +24,8 @@ import { classifyOrigin } from './origin.js';
 import { extractMemories, extractFindings, type Extractor, type FindingsExtractor, type MemoryCandidate, type RouteFinding } from './extract.js';
 import { readDecisionIndex } from './docspine.js';
 import { buildDestinationDigest } from './destination-digest.js';
-import { writeInboxEntry, type WriteOpts } from './inbox.js';
-import { findGitRoot } from '../core/project-root.js';
+import { findingRepo, writeInboxEntry, type WriteOpts } from './inbox.js';
+import { cwdToProjectSlug, findGitRoot } from '../core/project-root.js';
 import { basename } from 'path';
 import { findMemoryInjection } from './injection-guard.js';
 
@@ -90,6 +90,8 @@ export interface ReflectDeps {
   worthinessGate?: 'on' | 'off';
   /** Inbox location overrides (tests). */
   inbox?: WriteOpts;
+  /** Repos a finding may be routed to besides the session's own; defaults to capture.archivist_repos. */
+  knownRepos?: string[];
   embed?: (text: string) => Promise<Float32Array | null>;
   merge?: (system: string, user: string) => Promise<string>;
 }
@@ -229,6 +231,7 @@ export async function reflect(
 
   const routingOn = (deps.routing ?? cfg.routing) === 'on';
   const repoPath = opts.cwd ? findGitRoot(opts.cwd) ?? undefined : undefined;
+  const knownRepos = deps.knownRepos ?? cfg.archivist_repos;
   const digest = routingOn ? buildDestinationDigest(repoPath) : '';
   const decisions = routingOn ? [] : readDecisionIndex(opts.cwd);
 
@@ -256,7 +259,7 @@ export async function reflect(
   try {
     for (const chunk of extractionChunks) {
       if (routingOn) {
-        const found = await (deps.extractFindings ?? extractFindings)(chunk, { project: opts.project, digest });
+        const found = await (deps.extractFindings ?? extractFindings)(chunk, { project: opts.project, digest, repos: knownRepos.map(r => basename(r)) });
         rawCandidates.push(...found.memories);
         rawRoutes.push(...found.routes);
       } else {
@@ -282,11 +285,12 @@ export async function reflect(
   let routed = 0;
   try {
     for (const route of rawRoutes.filter(r => !isEnvironmentDump(r)).map(r => ({ ...r, title: stripEnvironmentNoise(r.title), body: stripEnvironmentNoise(r.body) })).filter(notInjected)) {
+      const target = findingRepo(route.about_repo, repoPath, knownRepos);
       writeInboxEntry({
         kind: route.kind,
-        repo: repoPath ? basename(repoPath) : '_unassigned',
-        repo_path: repoPath ?? '',
-        project_slug: opts.project ?? '',
+        repo: target ? basename(target) : '_unassigned',
+        repo_path: target ?? '',
+        project_slug: (target && target !== repoPath ? cwdToProjectSlug(target) : opts.project) ?? '',
         session_id: opts.session_id,
         source: 'capture',
         created: new Date().toISOString(),

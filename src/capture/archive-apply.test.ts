@@ -70,7 +70,9 @@ const fileBug = (rel: string, summary = 'NRE in Loader when the save is empty.')
 const apply = (decisions: Decision[], over: Record<string, unknown> = {}) =>
 	applyDecisions({ inboxRoot: root, decisions, allowedRepos: [repo], proposeOnly: false, writers: writers(), now: new Date('2026-11-03T03:30:00Z'), ...over } as never);
 
-beforeEach(() => {
+beforeEach(async () => {
+	// The git calls are synchronous, so the file never leaves the microtask queue: past 60s vitest's reporting RPC times out and the run exits 1.
+	await new Promise<void>((r) => setImmediate(r));
 	root = join(mkdtempSync(join(tmpdir(), 'arch-inbox-')), 'inbox');
 	mkdirSync(root, { recursive: true });
 	repo = makeRepo();
@@ -139,28 +141,39 @@ describe('applyDecisions: filing', () => {
 });
 
 describe('applyDecisions: gates', () => {
-	it('defers when records.db has uncommitted changes and leaves the entry in place', async () => {
-		mkdirSync(join(repo, '_documents'), { recursive: true });
+	it('commits pending documents, and only documents, before filing', async () => {
+		mkdirSync(join(repo, '_documents', 'decisions'), { recursive: true });
 		writeFileSync(join(repo, '_documents', 'records.db'), 'v1');
 		git(repo, 'add', '.');
 		git(repo, 'commit', '-q', '-m', 'db');
 		writeFileSync(join(repo, '_documents', 'records.db'), 'v2');
+		writeFileSync(join(repo, '_documents', 'decisions', 'adr-1 [x].md'), 'adr');
+		writeFileSync(join(repo, '_documents', 'helper.py'), 'code');
+		writeFileSync(join(repo, 'README.md'), 'edited\n');
 		const { rel } = entry();
 		const report = await apply([fileBug(rel)]);
-		expect(report.deferred).toEqual([rel]);
-		expect(existsSync(join(root, rel))).toBe(true);
-		expect(readFileSync(join(root, '_logs', '2026-11-03.md'), 'utf8')).toContain('records.db has uncommitted changes');
-		expect(calls).toEqual([]);
+		expect(report.filed).toEqual([rel]);
+		expect(commits(repo)[1]).toBe('nexus-archivist: commit 2 pending document(s)');
+		expect(git(repo, 'status', '--porcelain', '-uall').stdout.trim().split('\n').map((l) => l.trim()).sort())
+			.toEqual(['?? _documents/helper.py', 'M README.md']);
 	});
 
-	it('defers off the default branch and during a merge', async () => {
-		const { rel } = entry();
+	it('commits pending documents even when there is nothing to decide', async () => {
+		mkdirSync(join(repo, '_documents'), { recursive: true });
+		writeFileSync(join(repo, '_documents', 'notes.md'), 'n');
+		await apply([]);
+		expect(lastFiles(repo)).toEqual(['_documents/notes.md']);
+	});
+
+	it('writes without committing off the default branch and during a merge', async () => {
 		git(repo, 'checkout', '-q', '-b', 'feature');
-		expect((await apply([fileBug(rel)])).deferred).toEqual([rel]);
+		const first = entry();
+		expect((await apply([fileBug(first.rel)])).filed).toEqual([first.rel]);
 		git(repo, 'checkout', '-q', 'main');
 		writeFileSync(join(repo, '.git', 'MERGE_HEAD'), 'deadbeef\n');
-		expect((await apply([fileBug(rel)])).deferred).toEqual([rel]);
-		expect(calls).toEqual([]);
+		const second = entry({ title: 'Other crash', body: 'Another crash.' });
+		expect((await apply([fileBug(second.rel)])).filed).toEqual([second.rel]);
+		expect(commits(repo)).toEqual(['init']);
 	});
 
 	it('writes but does not commit in a write-only repo, even on a feature branch with other dirty files', async () => {
@@ -285,6 +298,12 @@ describe('applyDecisions: modes and lanes', () => {
 		expect(commits(repo)[0]).toBe('nexus-archivist: mark BUG-20261101000000-aa fixed');
 	});
 
+	it('updates a bug in the KB repo without listing it as an archivist repo', async () => {
+		const kb = makeRepo();
+		const report = await apply([{ action: 'update-bug', repo_path: kb, bug_id: 'BUG-20261101000000-aa', status: 'fixed' }], { kbRepo: kb, allowedRepos: [] });
+		expect(report.bugUpdates).toEqual(['BUG-20261101000000-aa -> fixed']);
+	});
+
 	it('prunes dated lane folders past 30 days', async () => {
 		mkdirSync(join(root, '_done', '2026-09-01'), { recursive: true });
 		mkdirSync(join(root, '_done', '2026-10-25'), { recursive: true });
@@ -381,6 +400,17 @@ describe('decision parsing and payload checks', () => {
 		expect(r.decisions.map((d) => ('entry' in d ? d.entry : ''))).toEqual(['a.md', 'c.md']);
 		expect(r.errors).toHaveLength(3);
 		expect(r.errors[0]).toContain('b.md');
+	});
+
+	it('rejects a field it does not know instead of dropping it', () => {
+		const r = parseDecisions([
+			{ entry: 'a.md', verdict: 'file', also_seen_in_candidate: 'BP-editor/x', payload: { type: 'bp' } },
+			{ action: 'update-bug', repo_path: 'x', bug_id: 'BUG-1', status: 'fixed', links: ['abc'] },
+			{ entry: 'b.md', verdict: 'file', reason: 'r', payload: {}, as_kind: 'unity-knowledge', target_repo: 'x' },
+		]);
+		expect(r.decisions.map((d) => ('entry' in d ? d.entry : ''))).toEqual(['b.md']);
+		expect(r.errors[0]).toContain('also_seen_in_candidate');
+		expect(r.errors[1]).toContain('links');
 	});
 
 	it('validates supersedes, links, follow_on and titles for the record scripts', () => {

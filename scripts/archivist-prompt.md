@@ -10,7 +10,7 @@ The inbox can hold hundreds of entries, so work in batches of 50 and repeat unti
 
 1. Get the next batch:
    `node C:\Fran\claude-nexus\scripts\archivist-apply.mjs --list --limit 50`
-   Each item has `entry` (path relative to the inbox), `kind`, `repo`, `title`, `body`, `source`, `created`, `memory_ids`, `unity_version`. stderr says how many remain after the batch. An empty list means there is nothing to do: stop.
+   Each item has `entry` (path relative to the inbox), `kind`, `repo`, `title`, `body`, `source`, `created`, `memory_ids`, `unity_version`. stderr says how many remain after the batch. An empty list means there is nothing to decide: if no decision file was applied in this run, write one containing `[]` and apply it (step 3), so pending documents get committed; then stop.
 2. Decide every entry in the batch (below). Entries of one repo and kind sit together in your head; check each destination once per batch, not once per entry.
 3. Write ONE decision file `C:\Fran\_Inboxes\_decisions\<yyyy-mm-dd-hhmm>-<batch number>.json`, then run
    `node C:\Fran\claude-nexus\scripts\archivist-apply.mjs <that file>`

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
-import { followUpContext, loadInjected, saveInjected } from './prompt-runner.js';
+import { alertReachesUser, followUpContext, loadInjected, saveInjected } from './prompt-runner.js';
 
 describe('recall-state file (injected-memory tracking)', () => {
   let dir: string;
@@ -99,4 +99,21 @@ describe.skipIf(!existsSync(builtRunner))('prompt hook capture alert', () => {
     expect(run().stdout).toBe('');
     rmSync(home, { recursive: true, force: true });
   }, 30_000);
+});
+
+describe('alertReachesUser', () => {
+  const exclude = { commands: ['harvest-knowledge'], scheduled_tasks: ['nexus-archivist'], cwd_patterns: ['BookVault'] };
+  const cwd = 'C:\\Fran\\some-repo';
+
+  it('is true for an ordinary interactive session', () => {
+    expect(alertReachesUser({ prompt: 'fix the build', cwd }, exclude, { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })).toBe(true);
+    expect(alertReachesUser({ prompt: 'fix the build', cwd }, exclude, {})).toBe(true);
+  });
+
+  it('is false for headless runs and capture-excluded sessions', () => {
+    expect(alertReachesUser({ prompt: 'fix the build', cwd }, exclude, { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' })).toBe(false);
+    expect(alertReachesUser({ prompt: 'fix the build', cwd: 'C:\\BookVault\\x' }, exclude, {})).toBe(false);
+    expect(alertReachesUser({ prompt: '<scheduled-task name="nexus-archivist">go</scheduled-task>', cwd }, exclude, {})).toBe(false);
+    expect(alertReachesUser({ prompt: '/llm-workflow-knowledge:harvest-knowledge url', cwd }, exclude, {})).toBe(false);
+  });
 });

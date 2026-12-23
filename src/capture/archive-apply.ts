@@ -34,7 +34,7 @@ export interface ApplyOptions {
 	decisions: Decision[];
 	/** Repo roots the archivist may write to (capture.archivist_repos). */
 	allowedRepos: string[];
-	/** Allowed repos where files are written but never committed; no branch or dirty-file gate applies (capture.archivist_write_only_repos). */
+	/** Allowed repos where files are written but never committed (capture.archivist_write_only_repos). */
 	writeOnlyRepos?: string[];
 	/** Root of the Unity KB repo; unity-knowledge entries go here. */
 	kbRepo?: string;
@@ -120,6 +120,9 @@ export function payloadProblem(kind: string, payload: Record<string, unknown> | 
 	return null;
 }
 
+const ENTRY_KEYS = ['entry', 'verdict', 'reason', 'payload', 'as_kind', 'target_repo'];
+const UPDATE_BUG_KEYS = ['action', 'repo_path', 'bug_id', 'status', 'reason'];
+
 /** A malformed decision is reported and skipped; the rest of the file still applies. Only a file that is not a list throws. */
 export function parseDecisions(raw: unknown): { decisions: Decision[]; errors: string[] } {
 	const list = Array.isArray(raw) ? raw : (raw as { decisions?: unknown })?.decisions;
@@ -130,6 +133,10 @@ export function parseDecisions(raw: unknown): { decisions: Decision[]; errors: s
 		const o = (d ?? {}) as Record<string, unknown>;
 		const label = str(o.entry) ? String(o.entry) : str(o.bug_id) ? String(o.bug_id) : '';
 		const bad = (msg: string) => errors.push(`decision ${i}${label ? ` (${label})` : ''}: ${msg}`);
+		// Dropping an unknown field silently changes what gets written: a misplaced also_seen_in_candidate filed duplicate KB entries.
+		const known = o.action === 'update-bug' ? UPDATE_BUG_KEYS : ENTRY_KEYS;
+		const unknown = Object.keys(o).filter((k) => !known.includes(k));
+		if (unknown.length) return bad(`unknown field(s): ${unknown.join(', ')} (kind-specific fields go inside payload)`);
 		if (o.action === 'update-bug') {
 			if (!str(o.repo_path) || !str(o.bug_id) || !BUG_STATUSES.has(String(o.status)) || !/^BUG-[0-9A-Za-z-]+$/.test(String(o.bug_id))) return bad('bad update-bug');
 			decisions.push({ action: 'update-bug', repo_path: String(o.repo_path), bug_id: String(o.bug_id), status: String(o.status), reason: str(o.reason) ? String(o.reason) : undefined });
@@ -150,7 +157,7 @@ function git(repo: string, args: string[]): { ok: boolean; out: string } {
 }
 
 function porcelain(repo: string): Set<string> {
-	const r = git(repo, ['status', '--porcelain=v1', '-z', '-uall']);
+	const r = git(repo, ['status', '--porcelain=v1', '-z', '-uall', '--no-renames']);
 	const out = new Set<string>();
 	for (const rec of r.out.split('\0')) if (rec.length > 3) out.add(rec.slice(3).replace(/\\/g, '/'));
 	return out;
@@ -165,8 +172,8 @@ function defaultBranch(repo: string): string | null {
 	return null;
 }
 
-/** A reason string when the repo must not be written to right now, else null. */
-export function gateProblem(repo: string, expected: string[], touchedThisRun: ReadonlySet<string> = new Set(), skipDirty = false): string | null {
+/** A reason string when the repo must not be committed to right now, else null. */
+export function gateProblem(repo: string): string | null {
 	if (!existsSync(repo)) return 'repo path does not exist';
 	if (!git(repo, ['rev-parse', '--git-dir']).ok) return 'not a git repository';
 	const branch = git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']);
@@ -176,10 +183,19 @@ export function gateProblem(repo: string, expected: string[], touchedThisRun: Re
 		const p = git(repo, ['rev-parse', '--git-path', marker]).out.trim();
 		if (p && existsSync(isAbsolute(p) ? p : join(repo, p))) return `a ${marker.replace(/_HEAD$/, '').toLowerCase()} is in progress`;
 	}
-	if (skipDirty) return null;
-	const dirty = [...porcelain(repo)].filter((p) => under(p, expected) && !touchedThisRun.has(p));
-	if (dirty.length) return dirty.includes('_documents/records.db') ? 'records.db has uncommitted changes' : `target files have uncommitted changes: ${dirty.slice(0, 3).join(', ')}`;
 	return null;
+}
+
+const isDocument = (path: string) => path === '_documents/records.db' || (path.startsWith('_documents/') && path.endsWith('.md'));
+
+/** Commit every uncommitted document under `_documents`, whoever wrote it. Git-ignored ones never show up in status. */
+function commitDocuments(repo: string, log: string[]): void {
+	const docs = [...porcelain(repo)].filter(isDocument);
+	if (!docs.length) return;
+	// Paths go through stdin: hundreds of pending records overflow the Windows command line.
+	const run = (...args: string[]) => spawnSync('git', ['-C', repo, '--literal-pathspecs', ...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { input: docs.join('\0'), windowsHide: true }).status === 0;
+	if (!run('add', '-A') || !run('commit', '-q', '-m', `nexus-archivist: commit ${docs.length} pending document(s)`)) throw new Error('git commit of pending documents failed');
+	log.push(`committed ${docs.length} pending document(s) in ${repo}`);
 }
 
 /** Commit only what the writer changed inside the expected paths. Returns the committed paths. */
@@ -408,6 +424,8 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 	const report: ApplyReport = { filed: [], rejected: [], needsHuman: [], skipped: [], proposed: [], deferred: [], bugUpdates: [], retired: [], pruned: 0, log: [] };
 	const say = (m: string) => report.log.push(m);
 	const isWriteOnly = (repo: string) => insideAllowed(repo, opts.writeOnlyRepos ?? []);
+	/** Why this run writes to the repo without committing, else null. */
+	const noCommit = (repo: string) => (isWriteOnly(repo) ? 'write-only repo' : gateProblem(repo));
 	// One commit per repo per run: filings pile up here and are committed after the last decision.
 	const batches = new Map<string, { before: Set<string>; expected: Set<string>; what: string[] }>();
 	const batchOf = (repo: string) => {
@@ -416,10 +434,6 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		return b;
 	};
 	const adopted = new Set<string>();
-	const touchedIn = (repo: string) => {
-		const b = batches.get(repo);
-		return b ? new Set([...porcelain(repo)].filter((p) => !b.before.has(p))) : new Set<string>();
-	};
 	function commitBatches() {
 		for (const [repo, b] of batches) {
 			if (!b.what.length) continue;
@@ -436,7 +450,14 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 	try {
 		const moved = flushSpool({ root, spool: opts.spool });
 		if (moved) say(`flushed ${moved} spooled entr${moved === 1 ? 'y' : 'ies'} into the inbox`);
-		if (!opts.proposeOnly) recoverInterrupted();
+		if (!opts.proposeOnly) {
+			recoverInterrupted();
+			// Before any filing, so pending records are not mixed into this run's own commits.
+			for (const repo of new Set([...opts.allowedRepos, ...(opts.kbRepo ? [opts.kbRepo] : [])])) {
+				if (noCommit(repo)) continue;
+				try { commitDocuments(repo, report.log); } catch (err) { say(`ERROR committing in ${repo}: ${(err as Error).message}`); }
+			}
+		}
 
 		for (const d of opts.decisions) {
 			try {
@@ -509,14 +530,16 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		if (unavailable) { park(abs, '_needs-human', rel, `writer unavailable: ${unavailable}`, false); report.needsHuman.push(rel); return; }
 
 		const expected = EXPECTED_PATHS[kind];
-		const writeOnly = isWriteOnly(repo);
 		const kb = kind === 'unity-knowledge';
 		// The KB is shared with extract-knowledge and harvest, which leave entries uncommitted for days.
 		// Refusing to file until a human commits them stalled every KB entry, so the archivist commits them first.
-		let blocked = kb && orchestratorBusy(repo) ? 'the KB orchestrator is running' : writeOnly ? (existsSync(repo) ? null : 'repo path does not exist') : gateProblem(repo, expected, touchedIn(repo), kb);
-		if (!blocked && kb && !writeOnly && !adopted.has(repo)) {
+		const skipCommit = noCommit(repo);
+		let blocked = !existsSync(repo) ? 'repo path does not exist' : !kb ? null : orchestratorBusy(repo) ? 'the KB orchestrator is running' : isWriteOnly(repo) ? null : gateProblem(repo);
+		if (!blocked && kb && !skipCommit && !adopted.has(repo)) {
 			adopted.add(repo);
-			try { commitPending(repo, expected, touchedIn(repo), report.log); } catch (err) { blocked = `could not commit the pending KB changes: ${(err as Error).message}`; }
+			const b = batches.get(repo);
+			const touched = b ? new Set([...porcelain(repo)].filter((p) => !b.before.has(p))) : new Set<string>();
+			try { commitPending(repo, expected, touched, report.log); } catch (err) { blocked = `could not commit the pending KB changes: ${(err as Error).message}`; }
 		}
 		if (blocked) { say(`deferred ${rel}: ${blocked}`); report.deferred.push(rel); return; }
 
@@ -524,14 +547,14 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		move(abs, filing);
 		try {
 			const payload = d.payload as Record<string, unknown>;
-			const batch = writeOnly ? undefined : batchOf(repo);
+			const batch = skipCommit ? undefined : batchOf(repo);
 			let ref = 'already filed';
 			if (!alreadyFiled(kind, repo, hash)) ref = await opts.writers.file(kind, { repo, entry: parsed, hash, payload });
 			if (batch) {
 				expected.forEach((e) => batch.expected.add(e));
 				batch.what.push(`file ${kind} "${String(payload.title ?? payload.rule ?? payload.problem).slice(0, 80)}"`);
 			}
-			say(`filed ${rel} -> ${ref}${writeOnly ? ` (written, not committed, in ${repo})` : ` (to be committed in ${repo} at the end of the run)`}`);
+			say(`filed ${rel} -> ${ref}${skipCommit ? ` (written, not committed: ${skipCommit}, in ${repo})` : ` (to be committed in ${repo} at the end of the run)`}`);
 			retireAll(parsed, `${kind}: ${ref}`);
 			park(filing, '_done', rel, `filed: ${ref}`, true);
 			report.filed.push(rel);
@@ -555,7 +578,7 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 	}
 
 	async function applyBugUpdate(d: UpdateBugDecision) {
-		if (!insideAllowed(d.repo_path, opts.allowedRepos)) { say(`update-bug ${d.bug_id}: repo not allowed (${d.repo_path})`); return; }
+		if (!insideAllowed(d.repo_path, [...opts.allowedRepos, ...(opts.kbRepo ? [opts.kbRepo] : [])])) { say(`update-bug ${d.bug_id}: repo not allowed (${d.repo_path})`); return; }
 		const unavailable = opts.writers.unavailable('bug');
 		if (unavailable) { say(`update-bug ${d.bug_id}: writer unavailable: ${unavailable}`); return; }
 		if (opts.proposeOnly) {
@@ -565,14 +588,13 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 			return;
 		}
 		const expected = EXPECTED_PATHS.bug;
-		const writeOnly = isWriteOnly(d.repo_path);
-		const blocked = writeOnly ? (existsSync(d.repo_path) ? null : 'repo path does not exist') : gateProblem(d.repo_path, expected, touchedIn(d.repo_path));
-		if (blocked) { say(`deferred update-bug ${d.bug_id}: ${blocked}`); report.deferred.push(`update-bug ${d.bug_id}`); return; }
-		const batch = writeOnly ? undefined : batchOf(d.repo_path);
+		if (!existsSync(d.repo_path)) { say(`deferred update-bug ${d.bug_id}: repo path does not exist`); report.deferred.push(`update-bug ${d.bug_id}`); return; }
+		const skipCommit = noCommit(d.repo_path);
+		const batch = skipCommit ? undefined : batchOf(d.repo_path);
 		await opts.writers.updateBug(d.repo_path, d.bug_id, d.status);
 		if (batch) { expected.forEach((e) => batch.expected.add(e)); batch.what.push(`mark ${d.bug_id} ${d.status}`); }
 		report.bugUpdates.push(`${d.bug_id} -> ${d.status}`);
-		say(`bug ${d.bug_id} -> ${d.status}${d.reason ? ` (${d.reason})` : ''}`);
+		say(`bug ${d.bug_id} -> ${d.status}${d.reason ? ` (${d.reason})` : ''}${skipCommit ? ` (not committed: ${skipCommit})` : ''}`);
 	}
 
 	function recoverInterrupted() {

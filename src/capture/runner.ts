@@ -116,6 +116,40 @@ export async function runFeedbackPass(
 const RUNNER_MIN_NEW_LINES = 150;
 const FORCING_EVENTS = new Set(['SessionEnd', 'PreCompact']);
 
+/** What a captured session gets after reflect(): metadata, digest (forced events and drained sessions) and the feedback pass. Each step is best-effort. */
+export async function finishSession(
+  db: Database.Database,
+  sessionId: string,
+  transcriptPath: string,
+  withDigest: boolean,
+  digest: typeof updateSessionDigest = updateSessionDigest,
+): Promise<void> {
+  try { refreshSessionMeta(db, sessionId, transcriptPath); } catch { /* metadata is best-effort */ }
+
+  if (withDigest) {
+    try {
+      console.error(`[nexus-digest] ${JSON.stringify(await digest(db, sessionId))}`);
+    } catch (err) {
+      console.error('[nexus-digest] error:', err);
+    }
+  }
+
+  // Retrospective usefulness pass: full transcript (index 0) for hindsight,
+  // not reflect()'s new-lines-only window.
+  if (getNexusConfig().feedback.judge === 'on') try {
+    const window = readTranscriptWindow(transcriptPath, 0);
+    // window.text is now the whole session, so bound the judge explicitly:
+    // it needs the most recent stretch (where an injected memory would have
+    // been used), not the entire history at whatever length it happens to be.
+    const judgeText = window.chunks.at(-1) ?? window.text;
+    if (judgeText) {
+      await runFeedbackPass(db, sessionId, judgeText);
+    }
+  } catch (err) {
+    console.error('[nexus-feedback] error:', err);
+  }
+}
+
 async function main(): Promise<void> {
   const [sessionId, transcriptPath, cwd, hookEvent] = process.argv.slice(2);
   if (!sessionId || !transcriptPath) {
@@ -149,45 +183,21 @@ async function main(): Promise<void> {
     }
 
     if (!result.excluded_reason) {
+      // Only on forced events: one digest call per Stop would cost more than capture itself.
+      await finishSession(db, sessionId, transcriptPath, FORCING_EVENTS.has(hookEvent ?? ''));
+
       try {
         const drained = await afterReflect(db, sessionId, result);
         if (drained && drained.attempted > 0) {
           const exp = drained.touchedIds.length > 0 ? exportAll(db, undefined, { touchedIds: drained.touchedIds }).files : 0;
-          console.error(`[nexus-drain] ${JSON.stringify({ ...drained, touchedIds: drained.touchedIds.length, exported: exp })}`);
+          console.error(`[nexus-drain] ${JSON.stringify({ ...drained, touchedIds: drained.touchedIds.length, captured: drained.captured.length, exported: exp })}`);
         }
+        for (const s of drained?.captured ?? []) await finishSession(db, s.sessionId, s.transcriptPath, true);
       } catch (err) {
         console.error('[nexus-drain] error:', err);
       }
     }
 
-    if (!result.excluded_reason) {
-      try { refreshSessionMeta(db, sessionId, transcriptPath); } catch { /* metadata is best-effort */ }
-    }
-
-    // Only on forced events: one digest call per Stop would cost more than capture itself.
-    if (!result.excluded_reason && FORCING_EVENTS.has(hookEvent ?? '')) {
-      try {
-        console.error(`[nexus-digest] ${JSON.stringify(await updateSessionDigest(db, sessionId))}`);
-      } catch (err) {
-        console.error('[nexus-digest] error:', err);
-      }
-    }
-
-    // Retrospective usefulness pass — full transcript (index 0) for hindsight,
-    // not reflect()'s new-lines-only window. Best-effort: any failure here must
-    // never surface past this try block.
-    if (getNexusConfig().feedback.judge === 'on') try {
-      const window = readTranscriptWindow(transcriptPath, 0);
-      // window.text is now the whole session, so bound the judge explicitly:
-      // it needs the most recent stretch (where an injected memory would have
-      // been used), not the entire history at whatever length it happens to be.
-      const judgeText = window.chunks.at(-1) ?? window.text;
-      if (judgeText) {
-        await runFeedbackPass(db, sessionId, judgeText);
-      }
-    } catch (err) {
-      console.error('[nexus-feedback] error:', err);
-    }
   } finally {
     db.close();
   }

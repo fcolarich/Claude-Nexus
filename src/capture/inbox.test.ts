@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-	writeInboxEntry, flushSpool, parseInboxEntry, renderEntry, entryFileName, entryRelPath, type InboxEntry,
+	findingRepo, writeInboxEntry, flushSpool, parseInboxEntry, renderEntry, entryFileName, entryRelPath, type InboxEntry,
 } from './inbox.js';
 
 const entry = (over: Partial<InboxEntry> = {}): InboxEntry => ({
@@ -83,5 +83,24 @@ describe('inbox', () => {
 		expect(existsSync(spooled.path)).toBe(false);
 		expect(readdirSync(join(root, 'my-repo', 'bugs')).length).toBe(2);
 		expect(flushSpool({ root, spool })).toBe(0);
+	});
+});
+
+describe('findingRepo', () => {
+	const known = ['C:\\Fran\\lands-of-old', 'C:\\Fran\\_Old-Work\\Voodoo Magic', 'C:\\Fran\\uber-db'];
+	const session = 'C:\\Fran\\LLM_Workflow_Optimization';
+
+	it('resolves a known repo by name or by a path inside it', () => {
+		expect(findingRepo('lands-of-old', session, known)).toBe(known[0]);
+		expect(findingRepo('Voodoo-Magic', session, known)).toBe(known[1]);
+		if (process.platform === 'win32') expect(findingRepo('c:/fran/lands-of-old/Assets/X.cs', session, known)).toBe(known[0]);
+	});
+
+	it('falls back to the session repo when absent, unknown or ambiguous', () => {
+		expect(findingRepo(undefined, session, known)).toBe(session);
+		expect(findingRepo('flow-shared', session, known)).toBe(session);
+		expect(findingRepo('***', session, known)).toBe(session);
+		expect(findingRepo('uber-db', session, [...known, 'D:\\uber_db'])).toBe(session);
+		expect(findingRepo('C:\\no\\such\\repo-xyz', session, known)).toBe(session);
 	});
 });
