@@ -44,6 +44,15 @@ function parseJsonText(text: string): unknown {
   return null;
 }
 
+/**
+ * Subprocess environment for a model call. settingSources: [] does not stop the CLI from adding
+ * the cwd project's auto-memory MEMORY.md to the context; capture then stored that index as memories.
+ * The SDK replaces the environment with `env`, so process.env is spread in.
+ */
+export function modelCallEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
+}
+
 async function callAgentSdk(system: string, user: string, model: string, timeoutMs: number): Promise<string> {
   const ac = new AbortController();
 
@@ -52,6 +61,7 @@ async function callAgentSdk(system: string, user: string, model: string, timeout
     for await (const message of query({
       prompt: user,
       options: {
+        env: modelCallEnv(),
         model,
         systemPrompt: system,
         // tools, not allowedTools: allowedTools only pre-approves, so the

@@ -80,6 +80,15 @@ describe('callModel — agent-sdk provider', () => {
     expect(opts.mcpServers ?? {}).toEqual({});
   });
 
+  // The CLI adds the project's MEMORY.md to every call otherwise, and capture stored it as memories.
+  it('turns auto-memory off and keeps the inherited environment', async () => {
+    h.query.mockReturnValue(yieldResult('ok'));
+    await callModel('sys', 'user');
+
+    const opts = h.query.mock.calls[0][0].options as { env?: NodeJS.ProcessEnv };
+    expect(opts.env).toEqual({ ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+  });
+
   it('disables extended thinking', async () => {
     h.query.mockReturnValue(yieldResult('ok'));
     await callModel('sys', 'user');

@@ -120,6 +120,9 @@ export function payloadProblem(kind: string, payload: Record<string, unknown> | 
 	return null;
 }
 
+const ENTRY_KEYS = ['entry', 'verdict', 'reason', 'payload', 'as_kind', 'target_repo'];
+const UPDATE_BUG_KEYS = ['action', 'repo_path', 'bug_id', 'status', 'reason'];
+
 /** A malformed decision is reported and skipped; the rest of the file still applies. Only a file that is not a list throws. */
 export function parseDecisions(raw: unknown): { decisions: Decision[]; errors: string[] } {
 	const list = Array.isArray(raw) ? raw : (raw as { decisions?: unknown })?.decisions;
@@ -130,6 +133,10 @@ export function parseDecisions(raw: unknown): { decisions: Decision[]; errors: s
 		const o = (d ?? {}) as Record<string, unknown>;
 		const label = str(o.entry) ? String(o.entry) : str(o.bug_id) ? String(o.bug_id) : '';
 		const bad = (msg: string) => errors.push(`decision ${i}${label ? ` (${label})` : ''}: ${msg}`);
+		// Dropping an unknown field silently changes what gets written: a misplaced also_seen_in_candidate filed duplicate KB entries.
+		const known = o.action === 'update-bug' ? UPDATE_BUG_KEYS : ENTRY_KEYS;
+		const unknown = Object.keys(o).filter((k) => !known.includes(k));
+		if (unknown.length) return bad(`unknown field(s): ${unknown.join(', ')} (kind-specific fields go inside payload)`);
 		if (o.action === 'update-bug') {
 			if (!str(o.repo_path) || !str(o.bug_id) || !BUG_STATUSES.has(String(o.status)) || !/^BUG-[0-9A-Za-z-]+$/.test(String(o.bug_id))) return bad('bad update-bug');
 			decisions.push({ action: 'update-bug', repo_path: String(o.repo_path), bug_id: String(o.bug_id), status: String(o.status), reason: str(o.reason) ? String(o.reason) : undefined });

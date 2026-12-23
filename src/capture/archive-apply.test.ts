@@ -70,7 +70,9 @@ const fileBug = (rel: string, summary = 'NRE in Loader when the save is empty.')
 const apply = (decisions: Decision[], over: Record<string, unknown> = {}) =>
 	applyDecisions({ inboxRoot: root, decisions, allowedRepos: [repo], proposeOnly: false, writers: writers(), now: new Date('2026-11-03T03:30:00Z'), ...over } as never);
 
-beforeEach(() => {
+beforeEach(async () => {
+	// The git calls are synchronous, so the file never leaves the microtask queue: past 60s vitest's reporting RPC times out and the run exits 1.
+	await new Promise<void>((r) => setImmediate(r));
 	root = join(mkdtempSync(join(tmpdir(), 'arch-inbox-')), 'inbox');
 	mkdirSync(root, { recursive: true });
 	repo = makeRepo();
@@ -381,6 +383,17 @@ describe('decision parsing and payload checks', () => {
 		expect(r.decisions.map((d) => ('entry' in d ? d.entry : ''))).toEqual(['a.md', 'c.md']);
 		expect(r.errors).toHaveLength(3);
 		expect(r.errors[0]).toContain('b.md');
+	});
+
+	it('rejects a field it does not know instead of dropping it', () => {
+		const r = parseDecisions([
+			{ entry: 'a.md', verdict: 'file', also_seen_in_candidate: 'BP-editor/x', payload: { type: 'bp' } },
+			{ action: 'update-bug', repo_path: 'x', bug_id: 'BUG-1', status: 'fixed', links: ['abc'] },
+			{ entry: 'b.md', verdict: 'file', reason: 'r', payload: {}, as_kind: 'unity-knowledge', target_repo: 'x' },
+		]);
+		expect(r.decisions.map((d) => ('entry' in d ? d.entry : ''))).toEqual(['b.md']);
+		expect(r.errors[0]).toContain('also_seen_in_candidate');
+		expect(r.errors[1]).toContain('links');
 	});
 
 	it('validates supersedes, links, follow_on and titles for the record scripts', () => {
