@@ -141,28 +141,39 @@ describe('applyDecisions: filing', () => {
 });
 
 describe('applyDecisions: gates', () => {
-	it('defers when records.db has uncommitted changes and leaves the entry in place', async () => {
-		mkdirSync(join(repo, '_documents'), { recursive: true });
+	it('commits pending documents, and only documents, before filing', async () => {
+		mkdirSync(join(repo, '_documents', 'decisions'), { recursive: true });
 		writeFileSync(join(repo, '_documents', 'records.db'), 'v1');
 		git(repo, 'add', '.');
 		git(repo, 'commit', '-q', '-m', 'db');
 		writeFileSync(join(repo, '_documents', 'records.db'), 'v2');
+		writeFileSync(join(repo, '_documents', 'decisions', 'adr-1 [x].md'), 'adr');
+		writeFileSync(join(repo, '_documents', 'helper.py'), 'code');
+		writeFileSync(join(repo, 'README.md'), 'edited\n');
 		const { rel } = entry();
 		const report = await apply([fileBug(rel)]);
-		expect(report.deferred).toEqual([rel]);
-		expect(existsSync(join(root, rel))).toBe(true);
-		expect(readFileSync(join(root, '_logs', '2026-11-03.md'), 'utf8')).toContain('records.db has uncommitted changes');
-		expect(calls).toEqual([]);
+		expect(report.filed).toEqual([rel]);
+		expect(commits(repo)[1]).toBe('nexus-archivist: commit 2 pending document(s)');
+		expect(git(repo, 'status', '--porcelain', '-uall').stdout.trim().split('\n').map((l) => l.trim()).sort())
+			.toEqual(['?? _documents/helper.py', 'M README.md']);
 	});
 
-	it('defers off the default branch and during a merge', async () => {
-		const { rel } = entry();
+	it('commits pending documents even when there is nothing to decide', async () => {
+		mkdirSync(join(repo, '_documents'), { recursive: true });
+		writeFileSync(join(repo, '_documents', 'notes.md'), 'n');
+		await apply([]);
+		expect(lastFiles(repo)).toEqual(['_documents/notes.md']);
+	});
+
+	it('writes without committing off the default branch and during a merge', async () => {
 		git(repo, 'checkout', '-q', '-b', 'feature');
-		expect((await apply([fileBug(rel)])).deferred).toEqual([rel]);
+		const first = entry();
+		expect((await apply([fileBug(first.rel)])).filed).toEqual([first.rel]);
 		git(repo, 'checkout', '-q', 'main');
 		writeFileSync(join(repo, '.git', 'MERGE_HEAD'), 'deadbeef\n');
-		expect((await apply([fileBug(rel)])).deferred).toEqual([rel]);
-		expect(calls).toEqual([]);
+		const second = entry({ title: 'Other crash', body: 'Another crash.' });
+		expect((await apply([fileBug(second.rel)])).filed).toEqual([second.rel]);
+		expect(commits(repo)).toEqual(['init']);
 	});
 
 	it('writes but does not commit in a write-only repo, even on a feature branch with other dirty files', async () => {
@@ -285,6 +296,12 @@ describe('applyDecisions: modes and lanes', () => {
 		const report = await apply([{ action: 'update-bug', repo_path: repo, bug_id: 'BUG-20261101000000-aa', status: 'fixed', reason: 'fixed in abc123' }]);
 		expect(report.bugUpdates).toEqual(['BUG-20261101000000-aa -> fixed']);
 		expect(commits(repo)[0]).toBe('nexus-archivist: mark BUG-20261101000000-aa fixed');
+	});
+
+	it('updates a bug in the KB repo without listing it as an archivist repo', async () => {
+		const kb = makeRepo();
+		const report = await apply([{ action: 'update-bug', repo_path: kb, bug_id: 'BUG-20261101000000-aa', status: 'fixed' }], { kbRepo: kb, allowedRepos: [] });
+		expect(report.bugUpdates).toEqual(['BUG-20261101000000-aa -> fixed']);
 	});
 
 	it('prunes dated lane folders past 30 days', async () => {
