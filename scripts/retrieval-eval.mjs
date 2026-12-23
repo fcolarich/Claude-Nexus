@@ -14,9 +14,12 @@
  *   node -e "const D=require('better-sqlite3');new D(require('os').homedir()+'/.claude/memories/nexus.db',{readonly:true}).prepare(\"VACUUM INTO 'snap.db'\").run()"
  *   npm run build && node scripts/retrieval-eval.mjs --db snap.db [--out scripts/retrieval-eval-results.json]
  */
+import { readFileSync } from 'node:fs';
 import { openDatabase } from '../dist/core/database.js';
 import { recallByQuery } from '../dist/core/recall.js';
 import { rerank } from '../dist/core/reranker.js';
+import { generateEmbedding } from '../dist/core/embeddings.js';
+import { normalize } from '../dist/core/memories.js';
 import { rrfFuse } from '../dist/core/rrf.js';
 import { loadCorpus, resolveCorpus } from './recall-eval.mjs';
 import { writeFileSync } from 'node:fs';
@@ -46,23 +49,62 @@ const VARIANTS = {
 	'diversity-0.88': { cfg: { diversity_cosine: 0.88, lane_weighting: 'off' } },
 	'lane-on': { cfg: { diversity_cosine: 0, lane_weighting: 'on' } },
 	'both-on': { cfg: { diversity_cosine: 0.88, lane_weighting: 'on' } },
+	// FEAT-051: search with the prompt plus the last N chars of the previous assistant message
+	// (rows without `context` run as current). `rerank` is what the cross-encoder judges against.
+	'ctx200-rr-both': { context: 200, rerank: 'both' },
+	'ctx600-rr-both': { context: 600, rerank: 'both' },
+	'ctx200-rr-prompt': { context: 200, rerank: 'prompt' },
+	'ctx600-rr-prompt': { context: 600, rerank: 'prompt' },
+	// FEAT-070: memories ranked by their best-matching claim, as one more fused lane. Only ~31% of live
+	// memories have claims, and gold was pooled without this lane, so it understates the gain.
+	'claims-lane': { claims: true, fuse: (l, claims) => rrfFuse(withTri(l, [l.fts, l.vec, claims])) },
+	// FEAT-045: how fast age costs a memory its place. Gold is labelled for relevance, not freshness,
+	// so 'decay-none' is an upper bound, not a recommendation.
+	'decay-x2': { decay: { architecture: [60, 120], api_contract: [28, 60], implementation: [14, 28] } },
+	'decay-x4': { decay: { architecture: [120, 240], api_contract: [56, 120], implementation: [28, 56] } },
+	'decay-x8': { decay: { architecture: [240, 480], api_contract: [112, 240], implementation: [56, 112] } },
+	'decay-none': { decay: { architecture: null, api_contract: null, implementation: null } },
 };
 const ONLY = arg('variants'); // comma list to run a subset
 
 const db = openDatabase(dbPath);
 const { rows } = resolveCorpus(db, loadCorpus('scripts/recall-eval-corpus.jsonl'));
+// Written by refresh-eval-corpus.mjs, git-ignored (assistant text). Without it the ctx variants run as current.
+try {
+	const contexts = JSON.parse(readFileSync('.flow/recall-eval-context.json', 'utf8'));
+	for (const r of rows) r.context = contexts[r.id];
+} catch { console.error('no .flow/recall-eval-context.json: ctx variants run as current'); }
 const byBody = db.prepare(`SELECT id FROM memories WHERE body = ? AND superseded_by IS NULL`);
 const thresholdCfg = (await import('../dist/core/config.js')).getNexusConfig().reranker.threshold;
 
 const recallCfg = (await import('../dist/core/config.js')).getNexusConfig().recall;
 const recallCfgDefaults = { ...recallCfg };
+const { DECAY } = await import('../dist/core/decay.js');
+const decayDefaults = { ...DECAY };
 
-async function run(row, { fuse: fuseFn, threshold = thresholdCfg, cfg } = {}) {
+// Most claims belong to superseded memories, so the KNN goes deep before the scope filter.
+const claimKnn = db.prepare(`SELECT m.rowid AS id FROM (SELECT rowid, distance FROM claims_vec WHERE embedding MATCH json(?) ORDER BY distance LIMIT 3000) v
+	JOIN claims c ON c.rowid = v.rowid JOIN memories m ON m.id = c.memory_id
+	WHERE c.expired_at IS NULL AND c.valid_until IS NULL AND m.review_status = 'approved' AND m.superseded_by IS NULL
+		AND (m.scope IN ('global','shared') OR (m.scope = 'project' AND m.project = ?)) ORDER BY v.distance`);
+const claimMs = [];
+async function claimLane(row) {
+	const vec = await generateEmbedding(row.query);
+	const t = performance.now();
+	const ids = [...new Set(claimKnn.all(JSON.stringify(Array.from(normalize(vec))), row.project ?? '').map((r) => r.id))].slice(0, 30);
+	claimMs.push(performance.now() - t);
+	return ids;
+}
+
+async function run(row, { fuse: fuseFn, threshold = thresholdCfg, cfg, context = 0, rerank: against, decay, claims } = {}) {
 	Object.assign(recallCfg, recallCfgDefaults, cfg);
+	Object.assign(DECAY, decayDefaults, Object.fromEntries(Object.entries(decay ?? {}).map(([k, p]) => [k, p && { graceDays: p[0], halfLifeDays: p[1] }])));
 	let pool = [];
+	const query = context && row.context ? `${row.query}\n${row.context.slice(-context)}` : row.query;
+	const claimIds = claims ? await claimLane(row) : null;
 	const result = await recallByQuery(db, {
-		project: row.project ?? '', query: row.query, fuseFn,
-		rerankFn: async (q, docs) => { pool = docs; return rerank(q, docs, threshold); },
+		project: row.project ?? '', query, fuseFn: claims ? (l) => fuseFn(l, claimIds) : fuseFn,
+		rerankFn: async (q, docs) => { pool = docs; return rerank(against === 'prompt' ? row.query : q, docs, threshold); },
 	});
 	const poolIds = new Set(pool.map((b) => byBody.get(b)?.id).filter(Boolean));
 	return { poolIds, finalIds: result.items.map((i) => i.memory.id) };
@@ -104,17 +146,18 @@ for (const [name, variant] of Object.entries(VARIANTS)) {
 		empty_final: +(a.empty / a.n).toFixed(3),
 		rerank_keeps_gold: +(a.poolHasGoldHit / Math.max(1, a.poolHasGold)).toFixed(3),
 	}]));
-	console.error(`${name} done`);
+	console.error(`${name} done${claimMs.length ? ` (claim KNN median ${claimMs.sort((x, y) => x - y)[claimMs.length >> 1].toFixed(0)} ms)` : ''}`);
+	claimMs.length = 0;
 }
 
 writeFileSync(outPath, JSON.stringify({ ran_at: new Date().toISOString(), db: dbPath, variants: stats }, null, 2));
 const strata = [...new Set(Object.values(stats).flatMap((s) => Object.keys(s)))];
 for (const st of strata) {
 	console.log(`\n== ${st} ==`);
-	console.log('variant'.padEnd(13), 'pool_rec', 'top3_rec', 'hit_top3', 'mrr  ', 'avg_pool', 'empty', 'rr_keeps', 'inj', 'prec');
+	console.log('variant'.padEnd(17), 'pool_rec', 'top3_rec', 'hit_top3', 'mrr  ', 'avg_pool', 'empty', 'rr_keeps', 'inj', 'prec');
 	for (const [name, s] of Object.entries(stats)) {
 		const m = s[st];
-		if (m) console.log(name.padEnd(13), String(m.pool_recall).padEnd(8), String(m.top3_recall).padEnd(8), String(m.hit_top3).padEnd(8), String(m.mrr).padEnd(5), String(m.avg_pool).padEnd(8), String(m.empty_final).padEnd(5), String(m.rerank_keeps_gold).padEnd(8), String(m.avg_injected).padEnd(4), m.precision);
+		if (m) console.log(name.padEnd(17), String(m.pool_recall).padEnd(8), String(m.top3_recall).padEnd(8), String(m.hit_top3).padEnd(8), String(m.mrr).padEnd(5), String(m.avg_pool).padEnd(8), String(m.empty_final).padEnd(5), String(m.rerank_keeps_gold).padEnd(8), String(m.avg_injected).padEnd(4), m.precision);
 	}
 }
 db.close();

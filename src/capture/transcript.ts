@@ -7,7 +7,7 @@
  * so the Reflector can skip the LLM call on trivial windows.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, openSync, fstatSync, readSync, closeSync } from 'fs';
 
 /** Hard cap on condensed text handed to the extractor (~15-20k tokens). */
 const MAX_CHARS = 60_000;
@@ -255,6 +255,30 @@ export function readTranscriptWindow(jsonlPath: string, fromIndex: number): Tran
   const hasSignal = markerSignal || toolErrors > 0 || (userMessages >= 1 && exchanges >= 4);
 
   return { text, chunks, rawLines: scrubbed, totalLines, newLines: scrubbed.length, hasSignal, truncated };
+}
+
+// Enough for the last few turns; a prompt hook cannot afford to parse a 50 MB transcript.
+const TAIL_BYTES = 256 * 1024;
+
+/** Last `chars` characters of the most recent assistant text in a session JSONL, or '' if none is near the end. */
+export function lastAssistantTail(jsonlPath: string, chars: number): string {
+	let fd: number;
+	try { fd = openSync(jsonlPath, 'r'); } catch { return ''; }
+	try {
+		const size = fstatSync(fd).size;
+		const buf = Buffer.alloc(Math.min(size, TAIL_BYTES));
+		const read = readSync(fd, buf, 0, buf.length, size - buf.length);
+		// The first line may be cut: it fails JSON.parse and is skipped.
+		for (const line of buf.toString('utf-8', 0, read).split('\n').reverse()) {
+			if (!line.includes('"assistant"')) continue;
+			let e: { type?: string; isSidechain?: boolean; message?: { content?: unknown } };
+			try { e = JSON.parse(line); } catch { continue; }
+			if (e.type !== 'assistant' || e.isSidechain || !Array.isArray(e.message?.content)) continue;
+			const text = (e.message.content as Block[]).filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n').trim();
+			if (text) return text.slice(-chars);
+		}
+		return '';
+	} catch { return ''; } finally { closeSync(fd); }
 }
 
 export interface UserPrompt { ts: number; text: string }

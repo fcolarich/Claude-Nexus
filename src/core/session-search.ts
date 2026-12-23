@@ -13,9 +13,10 @@ import { sanitizeFts5Query } from './search.js';
 const POOL = 50;
 const RECENCY_WEIGHT = 0.2;
 const RECENCY_HALF_DAYS = 60;
-// KNN always returns neighbours. On real digests (mxbai), related sessions scored
-// >= 0.6 and unrelated technical queries 0.45-0.50, so below this is noise.
-const VEC_MIN_COSINE = 0.55;
+// KNN always returns neighbours. Labelled eval (scripts/digest-floor-eval.mjs, 2026-12-23): 1-2% of pairs under
+// 0.70 are relevant, none under 0.55. 0.60 keeps 92% of the relevant ones (0.55: 94%, 0.65: 84%) and returns
+// a third less for off-topic queries than 0.55.
+const VEC_MIN_COSINE = 0.6;
 
 export interface SessionDigestHit {
 	session_id: string;
@@ -31,7 +32,7 @@ interface Row { rowid: number; session_id: string; project: string; last_active:
 export async function searchSessionDigests(
 	db: Database.Database,
 	query: string,
-	opts: { project?: string; limit?: number; embed?: (text: string) => Promise<Float32Array | null>; now?: number } = {},
+	opts: { project?: string; limit?: number; embed?: (text: string) => Promise<Float32Array | null>; now?: number; minCosine?: number } = {},
 ): Promise<SessionDigestHit[]> {
 	const q = query.trim();
 	if (!q) return [];
@@ -58,7 +59,7 @@ export async function searchSessionDigests(
 				SELECT rowid, distance FROM session_digest_vec WHERE embedding MATCH json(?) ORDER BY distance LIMIT ${POOL * 4}
 			`).all(JSON.stringify(Array.from(normalize(vec)))) as { rowid: number; distance: number }[];
 			// Unit vectors: L2 distance d maps to cosine 1 - d²/2.
-			const ids = knn.filter(r => 1 - (r.distance * r.distance) / 2 >= VEC_MIN_COSINE).map(r => r.rowid);
+			const ids = knn.filter(r => 1 - (r.distance * r.distance) / 2 >= (opts.minCosine ?? VEC_MIN_COSINE)).map(r => r.rowid);
 			if (ids.length && opts.project) {
 				const keep = new Set((db.prepare(
 					`SELECT rowid FROM sessions WHERE project = ? AND rowid IN (${ids.join(',')})`

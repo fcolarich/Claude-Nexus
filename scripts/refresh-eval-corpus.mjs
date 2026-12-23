@@ -23,10 +23,12 @@ import { resolveProjectFromCwd } from '../dist/core/project-root.js';
 import { callModelAs } from '../dist/core/llm.js';
 import { parseJsonLoose } from '../dist/core/llm.js';
 import { localFtsSanitize } from './recall-eval.mjs';
-import { readFileSync, writeFileSync, copyFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, copyFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// The claude CLI adds the project's auto-memory index to every call; keep it out of the labels.
+process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
 const POOL_DEPTH = 40;
 const LABEL_MODEL = 'claude-opus-5-5';
 const CORPUS = 'scripts/recall-eval-corpus.jsonl';
@@ -187,26 +189,47 @@ const queries = [...(IDENT_ONLY ? [] : samplePrompts()), ...sampleIdentifierQuer
 const sampled = Object.fromEntries(['prompt', 'follow-up', 'identifier'].map(k => [k, queries.filter(q => q.stratum === k).length]));
 console.error(`sampled ${JSON.stringify(sampled)}; pooling + labelling with ${LABEL_MODEL}...`);
 if (process.argv.includes('--sample-only')) {
+	// --out FILE: every sampled query, before labelling drops the ones with nothing relevant (scripts/follow-up-eval.mjs).
+	const out = process.argv.indexOf('--out');
+	if (out > 0) writeFileSync(process.argv[out + 1], queries.map(q => JSON.stringify(q)).join('\n') + '\n');
 	for (const q of [...queries.filter(q => q.stratum === 'prompt').slice(0, 5), ...queries.filter(q => q.stratum === 'follow-up').slice(0, 5)]) console.log(`[${q.project}] ${q.query.slice(0, 160).replace(/\s+/g, ' ')}`);
 	db.close(); rmSync(snap, { force: true }); process.exit(0);
 }
 const rows = IDENT_ONLY ? readFileSync(CORPUS, 'utf8').split(String.fromCharCode(10)).filter(Boolean).map(l => JSON.parse(l)).filter(r => r.stratum !== 'identifier') : [];
+// Assistant text goes to git-ignored .flow/, never into the corpus: the repo is public.
+const CONTEXTS = '.flow/recall-eval-context.json';
+const contexts = {};
 let dropped = 0;
 const want = { prompt: N_PROMPTS, 'follow-up': N_FOLLOW, identifier: N_IDENT };
 const have = { prompt: IDENT_ONLY ? want.prompt : 0, 'follow-up': IDENT_ONLY ? want['follow-up'] : 0, identifier: 0 };
-for (const q of queries) {
-	if (have[q.stratum] >= want[q.stratum]) continue;
-	try {
-		const ids = await pool(q);
-		const relevant = ids.length ? await label(q, ids) : [];
-		if (relevant.length < 2) { dropped++; console.error(`  dropped ${q.stratum}: ${relevant.length} relevant of ${ids.length}`); continue; }
+const CONCURRENCY = 4;
+const queue = [...queries];
+while (queue.length) {
+	// Each batch only takes what its strata still need; results land in sample order, so a re-run is stable.
+	const batch = [];
+	const taken = {};
+	while (queue.length && batch.length < CONCURRENCY) {
+		const q = queue.shift();
+		if (have[q.stratum] + (taken[q.stratum] ?? 0) >= want[q.stratum]) { if (have[q.stratum] < want[q.stratum]) { queue.unshift(q); break; } continue; }
+		taken[q.stratum] = (taken[q.stratum] ?? 0) + 1;
+		batch.push(q);
+	}
+	const results = await Promise.all(batch.map(async (q) => {
+		try {
+			const ids = await pool(q);
+			return { ids, relevant: ids.length ? await label(q, ids) : [] };
+		} catch (e) { return { error: e.message }; }
+	}));
+	batch.forEach((q, i) => {
+		const { ids, relevant, error } = results[i];
+		if (error) { console.error(`  skipped: ${error}`); return; }
+		if (relevant.length < 2) { dropped++; console.error(`  dropped ${q.stratum}: ${relevant.length} relevant of ${ids.length}`); return; }
 		have[q.stratum]++;
-		rows.push({ id: `q${String(rows.length + 1).padStart(3, '0')}`, query: q.query, project: q.project, relevant, stratum: q.stratum, ...(q.context ? { context: q.context } : {}),
+		if (q.context) contexts[`q${String(rows.length + 1).padStart(3, '0')}`] = q.context;
+		rows.push({ id: `q${String(rows.length + 1).padStart(3, '0')}`, query: q.query, project: q.project, relevant, stratum: q.stratum,
 			notes: `pool ${ids.length} (fts+vec top ${POOL_DEPTH} + production pool), labelled by ${LABEL_MODEL} ${new Date().toISOString().slice(0, 10)}` });
 		console.error(`  ${q.stratum} ${have[q.stratum]}/${want[q.stratum]}: ${relevant.length}/${ids.length} relevant`);
-	} catch (e) {
-		console.error(`  skipped: ${e.message}`);
-	}
+	});
 }
 
 if (!IDENT_ONLY && rows.length < 10) { console.error(`only ${rows.length} rows: corpus left unchanged`); process.exit(1); }
@@ -215,6 +238,7 @@ if (!IDENT_ONLY && existsSync(CORPUS)) {
 	while (existsSync(`scripts/recall-eval-corpus.v${v}.jsonl`)) v++;
 	copyFileSync(CORPUS, `scripts/recall-eval-corpus.v${v}.jsonl`);
 }
+if (!IDENT_ONLY) { mkdirSync('.flow', { recursive: true }); writeFileSync(CONTEXTS, JSON.stringify(contexts)); }
 writeFileSync(CORPUS, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
 console.error(`wrote ${rows.length} rows (${JSON.stringify(have)}); dropped ${dropped} with < 2 relevant`);
 

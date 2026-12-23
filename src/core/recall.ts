@@ -323,6 +323,9 @@ export async function recallByQuery(
     cwd?: string | null;
     // false = the caller records recall_events itself, once the injection was actually delivered.
     record?: boolean;
+    // Tail of the previous assistant message (FEAT-051): widens the candidate search only. Reranking,
+    // trimming and the ledger stay on `query`, or the previous turn's topic decides what is relevant.
+    context?: string | null;
     // Eval hook (scripts/retrieval-eval.mjs): replaces how the FTS, vector and trigram lists are fused.
     fuseFn?: (lists: { fts: number[]; vec: number[]; tri: number[] }) => Array<{ id: number; score: number }>;
   }
@@ -352,7 +355,10 @@ export async function recallByQuery(
 
   // ── FTS5 pool (limit*3) ──────────────────────────────────────────────────────
   const ftsRowids: number[] = [];
-  const sanitizedQ = sanitizeFts5Query(opts.query);
+  // Quotes and uppercase AND/OR/NOT are FTS5 syntax to sanitizeFts5Query; in the context they are only prose.
+  const context = opts.context?.replace(/"/g, ' ').replace(/\b(AND|OR|NOT)\b/g, w => w.toLowerCase());
+  const searchText = context ? `${opts.query}\n${context}` : opts.query;
+  const sanitizedQ = sanitizeFts5Query(searchText);
   if (sanitizedQ) {
     const ftsRows = db.prepare(`
       SELECT m.rowid FROM memories_fts f
@@ -368,7 +374,7 @@ export async function recallByQuery(
   // Trigram hits for identifiers porter can't match; treated like FTS hits
   // (they bypass the cosine floor below).
   const triRowids: number[] = [];
-  const triQ = trigramFallbackQuery(db, opts.query);
+  const triQ = trigramFallbackQuery(db, searchText);
   if (triQ) {
     const triRows = db.prepare(`
       SELECT m.rowid FROM memories_tri t
@@ -388,7 +394,7 @@ export async function recallByQuery(
   const vecSimMap = new Map<number, number>(); // rowid → cosine similarity
   const vecMemMap = new Map<number, Memory>();  // rowid → hydrated Memory (pre-loaded)
 
-  const queryVec = await generateQueryEmbedding(opts.query);
+  const queryVec = await generateQueryEmbedding(searchText);
   const vecTable = db.prepare(
     `SELECT name FROM sqlite_master WHERE type='table' AND name='memories_vec'`
   ).get();
@@ -428,7 +434,7 @@ export async function recallByQuery(
     : rrfFuse(
       triRowids.length ? [ftsRowids, vecRowids, triRowids] : [ftsRowids, vecRowids],
       RRF_K,
-      cfg.lane_weighting === 'on' ? laneWeights(opts.query) : undefined,
+      cfg.lane_weighting === 'on' ? laneWeights(searchText) : undefined,
     );
 
   // ── Hydrate, drop excludeIds, apply floor ────────────────────────────────────

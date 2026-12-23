@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
-import { loadInjected, saveInjected } from './prompt-runner.js';
+import { followUpContext, loadInjected, saveInjected } from './prompt-runner.js';
 
 describe('recall-state file (injected-memory tracking)', () => {
   let dir: string;
@@ -48,6 +48,39 @@ describe('recall-state file (injected-memory tracking)', () => {
     writeFileSync(join(dir, 'sess-bad.json'), '{not json');
     const result = loadInjected('sess-bad', dir);
     expect(result.size).toBe(0);
+  });
+});
+
+describe('followUpContext', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nexus-follow-up-'));
+  const path = join(dir, 't.jsonl');
+  const assistant = (text: string, extra = {}) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, ...extra });
+  writeFileSync(path, [
+    assistant('older turn'),
+    assistant('Fixed the parser. Tests pass.'),
+    JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash', input: {} }] } }),
+    assistant('subagent text', { isSidechain: true }),
+    JSON.stringify({ type: 'user', message: { role: 'user', content: 'commit and push' } }),
+  ].join('\n'));
+
+  it('returns the end of the last main-thread assistant text', () => {
+    expect(followUpContext('commit and push', path, 200)).toBe('Fixed the parser. Tests pass.');
+    expect(followUpContext('commit and push', path, 11)).toBe('Tests pass.');
+  });
+
+  it('skips acknowledgements, single words, commands, markup, a missing transcript and 0 chars', () => {
+    for (const p of ['do it', 'yes please', 'commit', '/review the last change', '<task-notification> done now']) {
+      expect(followUpContext(p, path, 200), p).toBeNull();
+    }
+    expect(followUpContext('commit and push', join(dir, 'none.jsonl'), 200)).toBeNull();
+    expect(followUpContext('commit and push', undefined, 200)).toBeNull();
+    expect(followUpContext('commit and push', path, 0)).toBeNull();
+  });
+
+  it('finds the last turn in a transcript larger than the tail it reads', () => {
+    const big = join(dir, 'big.jsonl');
+    writeFileSync(big, [assistant('x'.repeat(600_000)), assistant('Ready to ship.')].join('\n'));
+    expect(followUpContext('commit and push', big, 200)).toBe('Ready to ship.');
   });
 });
 

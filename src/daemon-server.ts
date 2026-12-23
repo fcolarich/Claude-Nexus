@@ -399,6 +399,7 @@ export async function startDaemon(overrides?: { port?: number; host?: string }, 
     const result = await recallByQuery(db, {
       project: body.project ?? null,
       query: body.query,
+      context: typeof body.context === 'string' ? body.context : null,
       limit: body.limit,
       excludeIds: body.excludeIds,
       sessionId: body.sessionId ?? null,

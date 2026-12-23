@@ -99,6 +99,7 @@ export interface RecallByQueryRequest {
   limit?: number;
   excludeIds?: string[];
   sessionId?: string | null; // for the recall ledger — additive, no version bump
+  context?: string | null; // previous assistant message tail for a short follow-up (FEAT-051), additive
   record?: boolean; // false = caller records via /record_recall once delivered
   cwd?: string | null; // enables the project-records lane (FEAT-065) â€” additive
 }

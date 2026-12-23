@@ -19,7 +19,8 @@ import type { Memory, DecayClass, MemoryType } from './types.js';
 
 interface DecayProfile { graceDays: number; halfLifeDays: number; }
 
-const DECAY: Record<DecayClass, DecayProfile | null> = {
+// Exported for scripts/retrieval-eval.mjs, which swaps profiles in place to compare schedules.
+export const DECAY: Record<DecayClass, DecayProfile | null> = {
   stable: null,
   architecture: { graceDays: 30, halfLifeDays: 60 },
   api_contract: { graceDays: 14, halfLifeDays: 30 },

@@ -277,6 +277,30 @@ describe('recallByQuery', () => {
   });
 });
 
+describe('recallByQuery follow-up context (FEAT-051)', () => {
+  it('searches with the context but reranks and records the prompt alone', async () => {
+    const db = freshDb();
+    const m = add(db, { title: 'Release push policy', body: 'Pushes to the zeppelin branch need approval.' });
+    const seen: string[] = [];
+    const rerankFn = async (q: string, docs: string[]) => { seen.push(q); return passRerank(q, docs); };
+    const without = await recallByQuery(db, { project: 'projA', query: 'ship it', rerankFn });
+    expect(without.items).toEqual([]);
+    const r = await recallByQuery(db, { project: 'projA', query: 'ship it', context: 'The zeppelin branch is ready.', rerankFn, sessionId: 's1' });
+    expect(r.items.map(i => i.memory.id)).toEqual([m.id]);
+    expect(seen).toEqual(['ship it']);
+    expect(db.prepare(`SELECT prompt FROM recall_events`).all()).toEqual([{ prompt: 'ship it' }]);
+  });
+
+  it('treats FTS syntax in the context as prose', async () => {
+    const db = freshDb();
+    const m = add(db, { title: 'Release push policy', body: 'Pushes to the zeppelin branch need approval.' });
+    for (const context of ['The zeppelin branch is ready. Do NOT push it before review, OR ask me NOT', 'zeppelin branch is "ready"']) {
+      const r = await recallByQuery(db, { project: 'projA', query: '"ship it" now', context, rerankFn: passRerank, record: false });
+      expect(r.items.map(i => i.memory.id), context).toEqual([m.id]);
+    }
+  });
+});
+
 describe('estTokens', () => {
 	// Fixtures chosen because the chars/4 heuristic is meaningfully inaccurate for
 	// both: code tokens are dense (many chars per token), prose is close but not exact.

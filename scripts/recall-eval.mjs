@@ -454,7 +454,8 @@ async function main() {
 	let corpus;
 	try {
 		const resolved = resolveCorpus(db, loadCorpus('scripts/recall-eval-corpus.jsonl'));
-		corpus = resolved.rows;
+		// Follow-ups are searched with the previous turn in production; bare, they only add noise here.
+		corpus = resolved.rows.filter((r) => r.stratum !== 'follow-up');
 		console.error(`corpus: ${corpus.length} usable rows (${resolved.followed} ids followed to a successor, ${resolved.missing} deleted, ${resolved.dropped} rows dropped)`);
 
 		const perQuery = [];

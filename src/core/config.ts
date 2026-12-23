@@ -50,6 +50,7 @@ export interface NexusConfig {
     min_confidence: number;
     max_title_items: number;
     min_words: number;        // prompts shorter than this skip prompt-driven recall
+    follow_up_context_chars: number; // shorter prompts recall with this much of the previous assistant message; 0 = skip them
     min_similarity: number;   // cosine floor (0-1) a memory must clear to be injected
     prompt_limit: number;
     min_score: number;        // floor on the final prompt-recall score (rerank x confidence x help rate)
@@ -166,6 +167,7 @@ const DEFAULTS: NexusConfig = {
     min_confidence: 0.35,
     max_title_items: 25,
     min_words: 4,
+    follow_up_context_chars: 200,
     min_similarity: 0.55,
     prompt_limit: 3,
     min_score: 0.2,

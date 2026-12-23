@@ -37,7 +37,8 @@ extraction:
 recall:
   max_tokens: 2000              # hard cap on bulk-recall injected context
   min_confidence: 0.35          # effective (decayed) confidence below this is not bulk-injected
-  min_words: 6                  # user prompts shorter than this skip prompt-driven recall
+  min_words: 6                  # user prompts shorter than this skip prompt-driven recall, unless:
+  follow_up_context_chars: 200  # a 2+ word follow-up ("commit and push") searches with this much of the end of the previous assistant message, reranked against the prompt alone; 0 = off. 2026-12-23, 93 unfiltered follow-ups: 49 injected, 67% relevant (scripts/follow-up-eval.mjs)
   min_similarity: 0.6          # cosine floor (0-1) a memory must clear to be prompt-injected
   min_score: 0.2                # floor on the final injected score (rerank x confidence x help rate). trial 2026-12-06: score <0.2 = 40% of prompt injections, ~12% judged helped; roll back to 0.1 if 30d helped-rate drops below 20%
   prompt_max_chars: 3000        # total memory-body characters injected per prompt

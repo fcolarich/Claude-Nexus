@@ -17,6 +17,7 @@ import { getNexusConfig } from '../core/config.js';
 import { resolveProjectSlug } from '../core/project-root.js';
 import { shouldSkipRecall } from '../core/recall-gate.js';
 import { ensureDaemonReady } from '../daemon-client.js';
+import { lastAssistantTail } from './transcript.js';
 import { takeCaptureAlert } from './capture-alert.js';
 
 async function readStdin(): Promise<string> {
@@ -75,6 +76,16 @@ function withDeadline<T>(work: Promise<T>): Promise<T | null> {
   ]);
 }
 
+/**
+ * Search context for a prompt under recall.min_words, or null to skip recall. A short follow-up
+ * ("commit and push") is common mid-conversation and carries too little text to search with alone.
+ */
+export function followUpContext(prompt: string, transcriptPath: string | undefined, chars: number): string | null {
+	if (chars <= 0 || !transcriptPath || prompt.split(/\s+/).filter(Boolean).length < 2) return null;
+	if (/^\/|</.test(prompt) || shouldSkipRecall(prompt)) return null;
+	return lastAssistantTail(transcriptPath, chars) || null;
+}
+
 let alertText: string | null = null;
 let emitted = false;
 
@@ -84,7 +95,7 @@ function writeContext(additionalContext: string): void {
 }
 
 async function main(): Promise<void> {
-	let payload: { prompt?: string; session_id?: string; cwd?: string } = {};
+	let payload: { prompt?: string; session_id?: string; cwd?: string; transcript_path?: string } = {};
 	try { payload = JSON.parse((await readStdin()) || '{}'); } catch { /* malformed */ }
 
 	const prompt = (payload.prompt || '').trim();
@@ -95,11 +106,15 @@ async function main(): Promise<void> {
 	const cfg = getNexusConfig().recall;
 
 	// Gate 1: skip trivial prompts ("yes", "ok", "do it") — nothing to match on.
-	if (prompt.split(/\s+/).filter(Boolean).length < cfg.min_words) return;
+	const short = prompt.split(/\s+/).filter(Boolean).length < cfg.min_words;
+	const context = short ? followUpContext(prompt, payload.transcript_path, cfg.follow_up_context_chars) : null;
+	if (short && !context) return;
 	if (cfg.gate === 'on' && shouldSkipRecall(prompt)) return;
 
 	const cwd = payload.cwd || process.cwd();
 	const project = resolveProjectSlug(cwd) ?? null;
+	// Project records were not part of the follow-up eval: memories only for those prompts.
+	const recordsCwd = context ? null : cwd;
 	const injected = sessionId ? loadInjected(sessionId) : new Map<string, boolean>();
 	const excludeIds = [...injected.keys()];
 
@@ -116,7 +131,7 @@ async function main(): Promise<void> {
 	if (client) {
 		try {
 			const result = await withDeadline(
-				client.recallByQuery({ project, query: prompt, limit: 5, excludeIds, sessionId, record: false, cwd })
+				client.recallByQuery({ project, query: prompt, context, limit: 5, excludeIds, sessionId, record: false, cwd: recordsCwd })
 			);
 			const recordIds = result?.recordIds ?? [];
 			if (result && (result.itemIds.length > 0 || recordIds.length > 0) && result.markdown.trim()) {
@@ -137,7 +152,7 @@ async function main(): Promise<void> {
 	const db = openDatabase(process.env.NEXUS_DB);
 	try {
 		const result = await withDeadline(
-			recallByQuery(db, { project, query: prompt, limit: 5, excludeIds, sessionId, record: false, cwd })
+			recallByQuery(db, { project, query: prompt, context, limit: 5, excludeIds, sessionId, record: false, cwd: recordsCwd })
 		);
 		const records = result?.records ?? [];
 		if (!result || (result.items.length === 0 && records.length === 0) || !result.markdown.trim()) return;
