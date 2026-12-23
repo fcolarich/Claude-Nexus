@@ -17,7 +17,8 @@ import { getNexusConfig } from '../core/config.js';
 import { resolveProjectSlug } from '../core/project-root.js';
 import { shouldSkipRecall } from '../core/recall-gate.js';
 import { ensureDaemonReady } from '../daemon-client.js';
-import { takeCaptureAlert } from './capture-alert.js';
+import { pendingCaptureAlert } from './capture-alert.js';
+import { classifyOrigin, excludedMarker, type ExcludeConfig } from './origin.js';
 
 async function readStdin(): Promise<string> {
 	let input = '';
@@ -75,23 +76,49 @@ function withDeadline<T>(work: Promise<T>): Promise<T | null> {
   ]);
 }
 
-let alertText: string | null = null;
+interface PromptPayload { prompt?: string; session_id?: string; cwd?: string; transcript_path?: string }
+
+/**
+ * Whether a capture alert would reach the user: not in a headless run (nobody reads it) and
+ * not in a session capture excludes. The prompt is checked too, because on a session's first
+ * prompt the transcript does not hold its scheduled-task or command marker yet.
+ */
+export function alertReachesUser(payload: PromptPayload, exclude: ExcludeConfig, env: NodeJS.ProcessEnv = process.env): boolean {
+	if (env.CLAUDE_CODE_ENTRYPOINT?.startsWith('sdk')) return false;
+	const prompt = (payload.prompt ?? '').trim();
+	const command = /^\/([a-z0-9:_-]+)/i.exec(prompt);
+	if (excludedMarker(command ? `<command-name>${command[1]}</command-name>` : prompt, exclude)) return false;
+	return !classifyOrigin(payload.transcript_path ?? '', payload.cwd ?? 'unknown-cwd', exclude, env).excluded;
+}
+
+let alert: ReturnType<typeof pendingCaptureAlert> = null;
 let emitted = false;
 
-function writeContext(additionalContext: string): void {
+/** Resolves once stdout took the text: pipe writes are async on Windows and the hook exits right after. */
+function writeContext(additionalContext: string): Promise<void> {
 	emitted = true;
-	process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } }));
+	return new Promise((resolve) => {
+		process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } }), (err) => {
+			if (!err) alert?.markTold();
+			resolve();
+		});
+	});
 }
 
 async function main(): Promise<void> {
-	let payload: { prompt?: string; session_id?: string; cwd?: string } = {};
+	let payload: PromptPayload = {};
 	try { payload = JSON.parse((await readStdin()) || '{}'); } catch { /* malformed */ }
 
 	const prompt = (payload.prompt || '').trim();
 	const sessionId = payload.session_id || '';
 	// Before the gates and the config read: a short prompt or a bad config still carries it.
 	// The entry point emits it alone if recall emits nothing.
-	alertText = takeCaptureAlert(sessionId);
+	alert = pendingCaptureAlert(sessionId);
+	if (alert) {
+		let exclude: ExcludeConfig = { commands: [], scheduled_tasks: [] };
+		try { exclude = getNexusConfig().exclude; } catch { /* bad config: still show the alert */ }
+		if (!alertReachesUser(payload, exclude)) alert = null;
+	}
 	const cfg = getNexusConfig().recall;
 
 	// Gate 1: skip trivial prompts ("yes", "ok", "do it") — nothing to match on.
@@ -103,10 +130,10 @@ async function main(): Promise<void> {
 	const injected = sessionId ? loadInjected(sessionId) : new Map<string, boolean>();
 	const excludeIds = [...injected.keys()];
 
-	function emit(markdown: string, itemIds: string[]): void {
+	async function emit(markdown: string, itemIds: string[]): Promise<void> {
 		for (const id of itemIds) injected.set(id, false);
 		if (sessionId) saveInjected(sessionId, injected);
-		writeContext(alertText ? `${alertText}\n\n${markdown}` : markdown);
+		await writeContext(alert ? `${alert.text}\n\n${markdown}` : markdown);
 	}
 
 	// Never spawn the daemon from this hook — mcp/server.ts owns spawning at
@@ -120,7 +147,7 @@ async function main(): Promise<void> {
 			);
 			const recordIds = result?.recordIds ?? [];
 			if (result && (result.itemIds.length > 0 || recordIds.length > 0) && result.markdown.trim()) {
-				emit(result.markdown, [...result.itemIds, ...recordIds]);
+				await emit(result.markdown, [...result.itemIds, ...recordIds]);
 				// Recorded only after delivery: a result that lost the deadline race must
 				// leave no ledger row, or it reads as injected and its later delivery as a repeat.
 				try {
@@ -141,7 +168,7 @@ async function main(): Promise<void> {
 		);
 		const records = result?.records ?? [];
 		if (!result || (result.items.length === 0 && records.length === 0) || !result.markdown.trim()) return;
-		emit(result.markdown, [...result.items.map(i => i.memory.id), ...records.map(r => r.id)]);
+		await emit(result.markdown, [...result.items.map(i => i.memory.id), ...records.map(r => r.id)]);
 		recordRecallEvents(db, {
 			sessionId: sessionId || null,
 			source: 'prompt',
@@ -164,8 +191,8 @@ async function main(): Promise<void> {
 // Recall is best-effort — a failure must never block the prompt. Guarded so
 // tool-recall-hook.ts can import the state-file helpers without running the hook.
 if (process.argv[1]?.endsWith('prompt-runner.js')) {
-	main().catch(() => {}).finally(() => {
-		if (!emitted && alertText) writeContext(alertText);
+	main().catch(() => {}).finally(async () => {
+		if (!emitted && alert) await writeContext(alert.text);
 		process.exit(0);
 	});
 }

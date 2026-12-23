@@ -527,6 +527,24 @@ describe('reflect', () => {
       db.close();
     });
 
+    it('files a finding about another known repo under that repo', async () => {
+      const db = freshDb();
+      const { cwd, root, spool } = dirs();
+      const other = gitDir();
+      let repos: string[] | undefined;
+      const p = makeTranscript(SIGNAL_TRANSCRIPT);
+      await reflect(db, { session_id: 'r1b', transcript_path: p, project: 'proj', cwd }, {
+        routing: 'on', knownRepos: [other], inbox: { root, spool },
+        extractFindings: async (_t, ctx) => { repos = ctx.repos; return { memories: [], routes: [route({ about_repo: basename(other) })], dropped: [] }; },
+      });
+      expect(repos).toEqual([basename(other)]);
+      const entry = readFileSync(filesUnder(root)[0], 'utf8');
+      expect(entry).toContain(`repo: ${basename(other)}`);
+      expect(entry).toContain(`repo_path: ${other}`);
+      expect(entry).not.toContain('project_slug: proj');
+      db.close();
+    });
+
     it('drops environment-dump candidates and routes before writing', async () => {
       const db = freshDb();
       const { cwd, root, spool } = dirs();

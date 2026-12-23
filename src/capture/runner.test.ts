@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import Database from 'better-sqlite3';
 import { openDatabase, initializeSchema } from '../core/database.js';
 import { insertMemory, recordFeedback } from '../core/memories.js';
-import { runFeedbackPass } from './runner.js';
+import { finishSession, runFeedbackPass } from './runner.js';
 
 function freshDb(): Database.Database {
   const db = openDatabase(':memory:');
@@ -101,5 +101,26 @@ describe('runFeedbackPass', () => {
     const state = JSON.parse(readFileSync(join(dir, 'sess-4.json'), 'utf-8'));
     expect(state[0].evaluated).toBe(true);
     db.close();
+  });
+});
+
+describe('finishSession', () => {
+  it('refreshes metadata and digests a drained session', async () => {
+    const db = freshDb();
+    const dir = mkdtempSync(join(tmpdir(), 'nexus-finish-'));
+    const p = join(dir, 'held.jsonl');
+    writeFileSync(p, JSON.stringify({ type: 'user', sessionId: 'held', timestamp: '2026-12-01T10:00:00Z', message: { content: 'Fix the parser' } }) + '\n');
+    db.prepare(`INSERT INTO sessions (session_id, project, jsonl_path, status) VALUES ('held', 'p', ?, 'dead')`).run(p);
+    const digested: string[] = [];
+    const digest = async (_db: Database.Database, id: string) => { digested.push(id); return { session_id: id, status: 'updated' as const, calls: 1 }; };
+
+    await finishSession(db, 'held', p, false, digest);
+    expect(digested).toEqual([]);
+    await finishSession(db, 'held', p, true, digest);
+    expect(digested).toEqual(['held']);
+    const row = db.prepare(`SELECT last_active, message_count, summary FROM sessions WHERE session_id = 'held'`).get();
+    expect(row).toEqual({ last_active: '2026-12-01T10:00:00Z', message_count: 1, summary: 'Fix the parser' });
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   });
 });

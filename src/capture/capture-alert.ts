@@ -16,9 +16,10 @@ import type { reflect, ReflectResult } from './reflector.js';
 export type AccountErrorKind = 'auth' | 'quota';
 
 export function accountErrorKind(message: string | null | undefined): AccountErrorKind | null {
-	if (!message) return null;
-	if (/failed to authenticate|not logged in|invalid api key|authentication_error|\b401\b/i.test(message)) return 'auth';
-	if (/session limit|usage limit|rate limit|\b429\b/i.test(message)) return 'quota';
+	// An openai-compatible endpoint's 401/429 says nothing about the Claude account.
+	if (!message || /\(openai-compatible\/|model endpoint HTTP/i.test(message)) return null;
+	if (/failed to authenticate|not logged in|invalid api key|authentication_error|\b(?:api error|http|status(?: code)?):?\s*401\b/i.test(message)) return 'auth';
+	if (/session limit|usage limit|rate limit|\b(?:api error|http|status(?: code)?):?\s*429\b/i.test(message)) return 'quota';
 	return null;
 }
 
@@ -56,23 +57,27 @@ export function clearCaptureAlert(path = DEFAULT_ALERT_PATH): void {
 }
 
 /**
- * The alert text for this session, at most once per alert. Only auth: a plan
- * limit resets on its own, and the drain then catches the held sessions up.
+ * The alert for this session, at most once per alert; call markTold once the text
+ * was delivered, so a failed write shows it again. Only auth: a plan limit resets
+ * on its own, and the drain then catches the held sessions up.
  * The "told" mark is a per-session file holding the alert's `since`, so the
  * prompt hook never writes the shared alert file the runners write.
  */
-export function takeCaptureAlert(sessionId: string, path = DEFAULT_ALERT_PATH): string | null {
+export function pendingCaptureAlert(sessionId: string, path = DEFAULT_ALERT_PATH): { text: string; markTold: () => void } | null {
 	if (!sessionId || process.env.NEXUS_NO_CAPTURE === '1') return null;
 	const a = readAlert(path);
 	if (!a || a.kind !== 'auth') return null;
 	const mark = join(dirname(path), '.recall-state', `${sessionId}.alerted`);
 	try { if (readFileSync(mark, 'utf-8') === a.since) return null; } catch { /* not told yet */ }
-	try {
-		mkdirSync(dirname(mark), { recursive: true });
-		writeFileSync(mark, a.since);
-	} catch { /* best-effort: worst case the alert repeats */ }
-	return `<nexus-capture-alert>\nNexus memory capture has been failing since ${a.since}: the Claude CLI login expired (${a.message.slice(0, 120)}). `
+	const markTold = () => {
+		try {
+			mkdirSync(dirname(mark), { recursive: true });
+			writeFileSync(mark, a.since);
+		} catch { /* best-effort: worst case the alert repeats */ }
+	};
+	const text = `<nexus-capture-alert>\nNexus memory capture has been failing since ${a.since}: the Claude CLI login expired (${a.message.slice(0, 120)}). `
 		+ `Tell the user to run \`claude /login\` in a terminal (ignore if they already did since). Held sessions are captured automatically after the next successful extraction.\n</nexus-capture-alert>`;
+	return { text, markTold };
 }
 
 /**
@@ -102,7 +107,14 @@ export async function afterReflect(
 	return drained;
 }
 
-export interface DrainResult { attempted: number; recovered: number; touchedIds: string[]; stoppedOn?: string }
+export interface DrainResult {
+	attempted: number;
+	recovered: number;
+	touchedIds: string[];
+	stoppedOn?: string;
+	/** Recovered sessions: they may have ended, so the caller owes them the digest and metadata pass. */
+	captured: { sessionId: string; transcriptPath: string }[];
+}
 
 // A session that fails again on its own (not the account) waits this long before
 // the drain pays for its held window again.
@@ -135,7 +147,7 @@ export async function drainHeldSessions(
 		console.log(`[nexus-drain] released ${id}: ${why}`);
 	};
 
-	const out: DrainResult = { attempted: 0, recovered: 0, touchedIds: [] };
+	const out: DrainResult = { attempted: 0, recovered: 0, touchedIds: [], captured: [] };
 	const limit = opts.limit ?? 3;
 	for (const row of rows) {
 		if (out.attempted >= limit) break;
@@ -167,6 +179,7 @@ export async function drainHeldSessions(
 		}
 		if (errorOf(row.session_id) === null) {
 			out.recovered++;
+			out.captured.push({ sessionId: row.session_id, transcriptPath: row.jsonl_path });
 			db.prepare(`UPDATE sessions SET drain_failed_at = NULL WHERE session_id = ?`).run(row.session_id);
 		}
 		out.touchedIds.push(...res.touchedIds);

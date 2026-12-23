@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { getNexusConfig } from '../core/config.js';
+import { findGitRoot } from '../core/project-root.js';
 import { inboxFolder } from './routing-policy.js';
 
 export type InboxSource = 'agent' | 'capture' | 'backlog';
@@ -26,6 +27,28 @@ export interface InboxEntry {
 export interface WriteOpts {
 	root?: string;
 	spool?: string;
+}
+
+/**
+ * Root of the repo a finding is about: `about` is the repo name or absolute path the extractor
+ * gave, `sessionRepo` the repo the session ran in. Anything that does not resolve falls back to
+ * the session's repo, so a name the model made up never moves an entry.
+ */
+export function findingRepo(about: string | undefined, sessionRepo: string | undefined, knownRepos: string[]): string | undefined {
+	if (!about) return sessionRepo;
+	if (isAbsolute(about)) {
+		const path = resolve(about).toLowerCase();
+		const inside = knownRepos
+			.filter((r) => { const root = resolve(r).toLowerCase(); return path === root || path.startsWith(`${root}\\`) || path.startsWith(`${root}/`); })
+			.sort((a, b) => b.length - a.length)[0];
+		if (inside) return inside;
+		const root = existsSync(about) ? findGitRoot(about) : null;
+		// A submodule resolves into the parent's .git/modules, which is not a checkout.
+		return root && existsSync(join(root, '.git')) ? root : sessionRepo;
+	}
+	const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+	const matches = key(about) ? knownRepos.filter((r) => key(basename(r)) === key(about)) : [];
+	return matches.length === 1 ? matches[0] : sessionRepo;
 }
 
 export type WriteStatus = 'written' | 'exists' | 'spooled';

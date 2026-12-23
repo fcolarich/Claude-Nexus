@@ -7,7 +7,7 @@ vi.mock('../core/llm.js', async (importOriginal) => ({
   callModelStrict: callModelMock,
 }));
 
-import { parseCandidates, refineCandidates, extractMemories, parseFindings, extractFindings, buildFindingsSystemPrompt, type MemoryCandidate } from './extract.js';
+import { parseCandidates, refineCandidates, extractMemories, parseFindings, extractFindings, buildFindingsPrompt, buildFindingsSystemPrompt, type MemoryCandidate } from './extract.js';
 
 function cand(overrides: Partial<MemoryCandidate>): MemoryCandidate {
   return {
@@ -382,5 +382,13 @@ describe('refineCandidates', () => {
     expect(f.memories.map(m => m.scope)).toEqual(['global', 'global']);
     const c = parseCandidates(JSON.stringify([{ ...q, memory_type: 'tool_quirk' }, { ...q, memory_type: 'insight' }]));
     expect(c.map(m => m.scope)).toEqual(['global', 'project']);
+  });
+});
+
+describe('finding repo field', () => {
+  it('parses repo on route kinds and lists the known repos in the prompt', () => {
+    const raw = JSON.stringify([{ kind: 'bug', title: 'T', body: 'B', repo: ' lands-of-old ' }, { kind: 'bug', title: 'U', body: 'B' }]);
+    expect(parseFindings(raw).routes.map((r) => r.about_repo)).toEqual(['lands-of-old', undefined]);
+    expect(buildFindingsPrompt('x', { project: 'p', repos: ['a', 'b'] })).toContain('Known repos: a, b');
   });
 });

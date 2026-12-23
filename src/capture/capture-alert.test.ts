@@ -4,12 +4,19 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { openDatabase, initializeSchema } from '../core/database.js';
 import {
-	accountErrorKind, raiseCaptureAlert, takeCaptureAlert, clearCaptureAlert, drainHeldSessions, afterReflect,
+	accountErrorKind, raiseCaptureAlert, pendingCaptureAlert, clearCaptureAlert, drainHeldSessions, afterReflect,
 } from './capture-alert.js';
 import type { ReflectResult } from './reflector.js';
 
 const AUTH = '[llm] call failed (claude-agent-sdk/claude-haiku-5-5): Claude Code returned an error result: Failed to authenticate: OAuth session expired and could not be refreshed';
 const QUOTA = "[llm] call failed: Claude Code returned an error result: You've hit your session limit · resets 12:10am";
+
+/** Reads the alert and marks it told, as the prompt hook does after a successful write. */
+function takeCaptureAlert(sessionId: string, path: string): string | null {
+	const a = pendingCaptureAlert(sessionId, path);
+	a?.markTold();
+	return a?.text ?? null;
+}
 
 function tmp(): string { return mkdtempSync(join(tmpdir(), 'nexus-alert-')); }
 
@@ -44,6 +51,11 @@ describe('accountErrorKind', () => {
 		expect(accountErrorKind('[llm] call failed: model endpoint HTTP 500')).toBeNull();
 		expect(accountErrorKind('unparseable JSON from model')).toBeNull();
 		expect(accountErrorKind(null)).toBeNull();
+		// A 401/429 of an openai-compatible endpoint is not the Claude account's.
+		expect(accountErrorKind('[llm] call failed (openai-compatible/qwen): model endpoint HTTP 401')).toBeNull();
+		expect(accountErrorKind('[llm] call failed (openai-compatible/qwen): model endpoint HTTP 429')).toBeNull();
+		expect(accountErrorKind('[llm] call failed (claude-agent-sdk/haiku): API Error: 401 unauthorized')).toBe('auth');
+		expect(accountErrorKind('[llm] call failed (claude-agent-sdk/haiku): parse error at line 401')).toBeNull();
 		// Bare mentions are not account failures (e.g. a tool error naming an OAuth flow).
 		expect(accountErrorKind('[llm] call failed: tool output mentioned the oauth redirect and /login page')).toBeNull();
 	});
@@ -77,6 +89,16 @@ describe('capture alert file', () => {
 		finally { if (prev === undefined) delete process.env.NEXUS_NO_CAPTURE; else process.env.NEXUS_NO_CAPTURE = prev; }
 	});
 
+	it('keeps the alert pending until it is marked told', () => {
+		const path = join(tmp(), 'capture-alert.json');
+		raiseCaptureAlert('auth', AUTH, path);
+		expect(pendingCaptureAlert('s1', path)).not.toBeNull();
+		const again = pendingCaptureAlert('s1', path);
+		expect(again).not.toBeNull();
+		again?.markTold();
+		expect(pendingCaptureAlert('s1', path)).toBeNull();
+	});
+
 	it('never shows a quota alert (it resets on its own)', () => {
 		const path = join(tmp(), 'capture-alert.json');
 		raiseCaptureAlert('quota', QUOTA, path);
@@ -98,6 +120,10 @@ describe('drainHeldSessions', () => {
 		const r = await drainHeldSessions(db, { excludeSessionId: 'self', limit: 2 }, async (d, o) => { seen.push(o.session_id); return advanced(d, o.session_id); });
 		expect(seen).toEqual(['new', 'mid']);
 		expect(r).toMatchObject({ attempted: 2, recovered: 2, touchedIds: ['m-new', 'm-mid'] });
+		expect(r.captured).toEqual([
+			{ sessionId: 'new', transcriptPath: join(dir, 'new.jsonl') },
+			{ sessionId: 'mid', transcriptPath: join(dir, 'mid.jsonl') },
+		]);
 	});
 
 	it('does not count a run that left the cursor held (deferred, busy) as recovered', async () => {
@@ -105,7 +131,7 @@ describe('drainHeldSessions', () => {
 		const p = join(tmp(), 'a.jsonl'); writeFileSync(p, '{}\n');
 		held(db, 'a', AUTH, p, '2026-11-01');
 		const r = await drainHeldSessions(db, {}, async (_d, o) => ok(o.session_id, { skipped: true, deferred: true, touchedIds: [] }));
-		expect(r).toMatchObject({ attempted: 1, recovered: 0 });
+		expect(r).toMatchObject({ attempted: 1, recovered: 0, captured: [] });
 	});
 
 	it('stops on another account error and backs the failed session off', async () => {
