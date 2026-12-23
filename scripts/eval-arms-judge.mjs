@@ -31,7 +31,7 @@ const args = process.argv.slice(2);
 const argOf = (name, dflt) => { const i = args.indexOf(name); return i === -1 ? dflt : args[i + 1]; };
 const ONLY = argOf('--only', null);
 const CALLS = Number(argOf('--calls', 3));
-const OPUS = 'claude-opus-5-5';
+const OPUS = 'opus';
 const BATCH = 30;
 // --vcc: judge only the VCC-mode memories against the VCC text they were extracted from
 const VCC = args.includes('--vcc');

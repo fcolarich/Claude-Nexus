@@ -39,8 +39,8 @@ const CELL_CONCURRENCY = Number(argOf('--cells', 2));
 const CALL_CONCURRENCY = Number(argOf('--calls', 4));
 const ONLY = argOf('--only', null);
 
-const H = 'claude-haiku-4-5-20251001';
-const S = 'claude-sonnet-5-5';
+const H = 'haiku';
+const S = 'sonnet';
 const OUT = join(ROOT, '.flow', 'memory-extraction-eval');
 const CELLS_DIR = join(OUT, 'cells');
 mkdirSync(CELLS_DIR, { recursive: true });

@@ -21,10 +21,11 @@ embedding:
 #   provider: openai-compatible -> POSTs to a local llama.cpp / Ollama /v1 chat endpoint
 extraction:
   provider: claude-agent-sdk
-  model: claude-haiku-5-5
+  # aliases (haiku, sonnet, opus) follow the newest model the installed claude CLI knows
+  model: haiku
   # Memory extraction (reflector) only. Sonnet judged useful 72% vs Haiku 44% on the
   # 2026-11 extraction-arms eval, at ~2.5x the cost. Remove to fall back to `model`.
-  capture_model: claude-sonnet-5-5
+  capture_model: sonnet
   timeout_ms: 120000
   # endpoint + temperature are used only when provider is openai-compatible:
   endpoint: http://127.0.0.1:11434/v1/chat/completions
@@ -72,7 +73,7 @@ capture:
   inbox_dir: C:\Fran\_Inboxes
   archivist_propose_only: false  # the apply script only records proposals until this is false
   archivist_repos: ["C:\\Fran\\claude-nexus", "C:\\Fran\\IntoTheEndlessSea", "C:\\Fran\\lands-of-old", "C:\\Voodoo\\Paper2", "C:\\Huey\\Everything is Crab", "C:\\Fran\\LLM_Workflow_Optimization", "C:\\Voodoo\\Paper2-clean-diagnostics", "C:\\Fran\\Automatic Encyclopedias", "C:\\Fran\\uber-db", "C:\\Voodoo\\Paper-Worktree-2", "C:\\Fran\\_Unity\\unity-workflow-optimization", "C:\\Fran\\_Unity\\unity-game-knowledge-miner", "C:\\Fran\\_Old-Work\\Voodoo Magic", "C:\\Fran\\_Utils\\Atlas-Markdown-Reader"]  # repo roots the apply script may write to (the Unity KB repo is always allowed)
-  archivist_write_only_repos: ["C:\\Fran\\IntoTheEndlessSea", "C:\\Fran\\lands-of-old", "C:\\Voodoo\\Paper2", "C:\\Huey\\Everything is Crab", "C:\\Fran\\LLM_Workflow_Optimization", "C:\\Voodoo\\Paper2-clean-diagnostics", "C:\\Fran\\Automatic Encyclopedias", "C:\\Fran\\uber-db", "C:\\Voodoo\\Paper-Worktree-2", "C:\\Fran\\_Unity\\unity-workflow-optimization", "C:\\Fran\\_Unity\\unity-game-knowledge-miner", "C:\\Fran\\_Old-Work\\Voodoo Magic"]  # written, never committed; no branch or dirty-file gate
+  archivist_write_only_repos: []  # written, never committed. Elsewhere documents are committed when the repo is on its default branch
 
 # Reranker — cross-encoder pass (bge-reranker-v2-m3, shared with uber-db) applied to
 # prompt-driven recall candidates before the relevance floor. Auto-spawned on

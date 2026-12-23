@@ -28,7 +28,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const POOL_DEPTH = 40;
-const LABEL_MODEL = 'claude-opus-5-5';
+const LABEL_MODEL = 'opus';
 const CORPUS = 'scripts/recall-eval-corpus.jsonl';
 
 const arg = (name, dflt) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? Number(process.argv[i + 1]) : dflt; };

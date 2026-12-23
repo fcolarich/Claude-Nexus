@@ -157,7 +157,7 @@ const DEFAULTS: NexusConfig = {
   extraction: {
     provider: 'claude-agent-sdk',
     endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
-    model: 'claude-haiku-5-5',
+    model: 'haiku',
     timeout_ms: 120000,
     temperature: 0.2,
   },

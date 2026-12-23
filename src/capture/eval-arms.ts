@@ -3,7 +3,7 @@ import { rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { modelCallEnv, parseJsonLoose } from '../core/llm.js';
+import { installedCli, modelCallEnv, parseJsonLoose } from '../core/llm.js';
 import { SYSTEM_PROMPT, EXTRACT_INSTRUCTION, type MemoryCandidate } from './extract.js';
 
 /**
@@ -138,6 +138,7 @@ export async function forkCall(prompt: string, o: ForkCallOpts): Promise<ForkCal
 		for await (const m of query({
 			prompt,
 			options: {
+				...installedCli(),
 				env: modelCallEnv(),
 				model: o.model,
 				systemPrompt: o.system,

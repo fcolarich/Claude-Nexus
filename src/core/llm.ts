@@ -8,6 +8,9 @@
  * Returns '' on any failure (logged, non-throwing) so callers degrade gracefully.
  */
 
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { getNexusConfig } from './config.js';
 
@@ -45,6 +48,16 @@ function parseJsonText(text: string): unknown {
 }
 
 /**
+ * Options that run the auto-updated installed CLI instead of the SDK's bundled one.
+ * Model aliases (sonnet, opus, haiku) resolve inside the CLI, so an old bundled CLI
+ * silently maps them to an older model. Falls back to the bundled CLI when not installed.
+ */
+export function installedCli(): { pathToClaudeCodeExecutable?: string } {
+  const exe = join(homedir(), '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude');
+  return existsSync(exe) ? { pathToClaudeCodeExecutable: exe } : {};
+}
+
+/**
  * Subprocess environment for a model call. settingSources: [] does not stop the CLI from adding
  * the cwd project's auto-memory MEMORY.md to the context; capture then stored that index as memories.
  * The SDK replaces the environment with `env`, so process.env is spread in.
@@ -61,6 +74,7 @@ async function callAgentSdk(system: string, user: string, model: string, timeout
     for await (const message of query({
       prompt: user,
       options: {
+        ...installedCli(),
         env: modelCallEnv(),
         model,
         systemPrompt: system,
