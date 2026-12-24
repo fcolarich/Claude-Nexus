@@ -6,6 +6,12 @@
 
 | ID | Title | Status | Links |
 |----|-------|--------|-------|
+| [BUG-021](bugs/bug-20261224035610-ed-the-embedding-server-rejects-one-memory-which-stay.md) | The embedding server rejects one memory, which stays without a vector | open | - |
+| [BUG-022](bugs/bug-20261224035612-37-uppercase-and-or-or-not-in-a-prompt-breaks-full-te.md) | Uppercase AND, OR or NOT in a prompt breaks full-text recall | open | - |
+| [BUG-023](bugs/bug-20261224035615-4f-the-full-vitest-run-dies-with-kill-eperm-on-a-load.md) | The full Vitest run dies with kill EPERM on a loaded computer | open | - |
+| [BUG-024](bugs/bug-20261224035616-4f-min-score-trial-statistics-include-follow-up-injec.md) | min_score trial statistics include follow-up injections | open | - |
+| [BUG-025](bugs/bug-20261224035617-eb-daemonlog-repeats-llama-swap-http-500-without-time.md) | daemon.log repeats llama-swap HTTP 500 without timestamps | open | - |
+| [BUG-026](bugs/bug-20261224035618-7b-flaky-test-in-digesttestts-rejected-digests.md) | Flaky test in digest.test.ts: rejected digests | open | - |
 | [BUG-001](bugs/bug-20261104001441-ae-global-scope-memories-bypass-the-reflector-scope-c.md) | Global-scope memories bypass the reflector scope clamp | fixed | - |
 | [BUG-002](bugs/bug-20261104002759-96-nexus-archivist-command-sets-wrong-unity-knowledge.md) | nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT | fixed | - |
 | [BUG-003](bugs/bug-20261104034651-dd-initializeschema-callers-bypass-withschemalock.md) | initializeSchema callers bypass withSchemaLock | fixed | - |
