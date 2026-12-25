@@ -152,12 +152,14 @@ export function parseDecisions(raw: unknown): { decisions: Decision[]; errors: s
 // ───────────────────────────── git ─────────────────────────────
 
 function git(repo: string, args: string[]): { ok: boolean; out: string } {
-	const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true });
+	const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
 	return { ok: r.status === 0, out: (r.stdout ?? '').toString() };
 }
 
 function porcelain(repo: string): Set<string> {
 	const r = git(repo, ['status', '--porcelain=v1', '-z', '-uall', '--no-renames']);
+	// A partial list would hide the archivist's own files and leave them uncommitted without an error.
+	if (!r.ok) throw new Error(`git status failed in ${repo}`);
 	const out = new Set<string>();
 	for (const rec of r.out.split('\0')) if (rec.length > 3) out.add(rec.slice(3).replace(/\\/g, '/'));
 	return out;

@@ -108,6 +108,18 @@ describe('applyDecisions: filing', () => {
 		expect(git(repo, 'status', '--porcelain').stdout.trim()).toBe('');
 	});
 
+	it('commits its record when git status prints more than 1 MB', async () => {
+		// Staged but never on disk: 6000 long paths that sort before _documents.
+		const blob = git(repo, 'rev-parse', 'HEAD:README.md').stdout.trim();
+		const index = Array.from({ length: 6000 }, (_, i) => `100644 ${blob}\tA/${String(i).padStart(200, '0')}\n`).join('');
+		expect(spawnSync('git', ['-C', repo, 'update-index', '--index-info'], { input: index }).status).toBe(0);
+		const { rel, hash } = entry();
+		const report = await apply([fileBug(rel)]);
+		expect(report.filed).toEqual([rel]);
+		expect(lastFiles(repo)).toContain(`_documents/bugs/bug-${hash}.md`);
+		expect(lastFiles(repo)).toHaveLength(3);
+	});
+
 	it('does not file the same entry twice: the hash found at the destination skips the writer and the commit', async () => {
 		const { rel, hash } = entry();
 		await apply([fileBug(rel)]);
