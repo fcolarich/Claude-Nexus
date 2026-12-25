@@ -547,6 +547,22 @@ describe('recallByQuery reranker isolation (D-006)', () => {
   });
 });
 
+describe('recallByQuery FTS syntax in the prompt', () => {
+  it.each([
+    'please check why the zeppelin branch does NOT build AND deploy',
+    'the zeppelin branch should build but it does NOT',
+    '"zeppelin" is broken and so is the "branch"',
+    '"zeppelin" is broken and it blocks the release "',
+  ])('treats it as prose: %s', async query => {
+    const db = freshDb();
+    const m = add(db, { title: 'Zeppelin branch', body: 'the zeppelin branch needs a rebase' });
+    const r = await recallByQuery(db, { project: 'projA', query, rerankFn: passRerank, record: false });
+    expect(r.items.map(i => i.memory.id)).toEqual([m.id]);
+    expect(embeddings.generateQueryEmbedding).toHaveBeenLastCalledWith(query);
+    db.close();
+  });
+});
+
 describe('recallByQuery raw query passthrough (D-014)', () => {
   // Contextual retrieval contextualizes DOCUMENTS, not queries: the header exists
   // to restore context a document lost when chunked; a user query never had

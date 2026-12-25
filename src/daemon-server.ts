@@ -890,7 +890,16 @@ ${formatRecallLedger(getRecallLedgerStats(db))}`;
 // Run-as-main entrypoint guard
 // ---------------------------------------------------------------------------
 
+/** The daemon's stdout and stderr are appended to daemon.log, which adds no time of its own. */
+export function timestampConsole(): void {
+  for (const level of ['log', 'warn', 'error'] as const) {
+    const write = console[level].bind(console);
+    console[level] = (...args: unknown[]) => write(new Date().toISOString(), ...args);
+  }
+}
+
 async function main(): Promise<void> {
+  timestampConsole();
   try {
     await startDaemon();
   } catch (err) {

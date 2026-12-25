@@ -24,6 +24,9 @@ import { getNexusConfig } from './config.js';
 // in uber-db; same risk applies here).
 const PING_TIMEOUT_MS = 5_000;
 const POLL_INTERVAL_MS = 1_000;
+// rerank() asks on every prompt, so a failure is remembered for a while: without that,
+// each prompt would wait out the whole start budget while llama-swap is down.
+const FAILURE_TTL_MS = 5 * 60_000;
 
 // Promise-valued memo: concurrent first calls share one promise instead of both
 // spawning llama-swap.
@@ -74,6 +77,12 @@ export async function ensureLlamaSwapReady(
 	const promise = _doEnsure(model, warmup, budgetMs);
 	// Store before await so any concurrent non-force call shares this promise.
 	memo.set(model, promise);
+	void promise.then(ready => {
+		if (ready) return;
+		setTimeout(() => {
+			if (memo.get(model) === promise) memo.delete(model);
+		}, FAILURE_TTL_MS).unref();
+	});
 	return promise;
 }
 
@@ -100,6 +109,7 @@ async function _doEnsure(
 	if (!proxyUp) {
 		const cfg = getNexusConfig();
 		const { executablePath, configPath } = cfg.llamaSwap;
+		let spawnError = '';
 
 		if (executablePath && configPath) {
 			try {
@@ -109,11 +119,11 @@ async function _doEnsure(
 					{ detached: true, stdio: 'ignore', shell: false },
 				);
 				// spawn() with a missing binary emits an async 'error' event rather than
-				// throwing; a no-op listener makes the failure non-fatal (see uber-db ref).
-				proc.on('error', () => {});
+				// throwing; the listener makes the failure non-fatal and ends the poll early.
+				proc.on('error', err => { spawnError = err.message; });
 				proc.unref();
-			} catch {
-				// Spawn failure is non-fatal; poll will time out and return false.
+			} catch (err) {
+				spawnError = (err as Error).message;
 			}
 		} else {
 			console.warn('[llama-swap] executablePath/configPath not configured; cannot auto-start');
@@ -129,10 +139,13 @@ async function _doEnsure(
 			} catch {
 				// Still starting
 			}
+			if (spawnError) break;
 		}
 
 		if (!proxyUp) {
-			console.warn(`[llama-swap] proxy did not come up within budget (model: ${model}, base: ${base})`);
+			console.warn(spawnError
+				? `[llama-swap] could not start the proxy: ${spawnError} (model: ${model})`
+				: `[llama-swap] proxy did not come up within budget (model: ${model}, base: ${base})`);
 			return false;
 		}
 	}

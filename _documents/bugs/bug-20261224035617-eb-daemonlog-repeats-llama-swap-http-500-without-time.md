@@ -1,7 +1,7 @@
 ---
 id: BUG-20261224035617-eb
 title: daemon.log repeats llama-swap HTTP 500 without timestamps
-status: open
+status: in-progress
 date: 2026-12-24
 links: []
 tags: ["daemon", "embeddings", "inbox:8c2a7eaea369"]

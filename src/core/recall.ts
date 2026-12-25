@@ -355,10 +355,9 @@ export async function recallByQuery(
 
   // ── FTS5 pool (limit*3) ──────────────────────────────────────────────────────
   const ftsRowids: number[] = [];
-  // Quotes and uppercase AND/OR/NOT are FTS5 syntax to sanitizeFts5Query; in the context they are only prose.
-  const context = opts.context?.replace(/"/g, ' ').replace(/\b(AND|OR|NOT)\b/g, w => w.toLowerCase());
-  const searchText = context ? `${opts.query}\n${context}` : opts.query;
-  const sanitizedQ = sanitizeFts5Query(searchText);
+  const searchText = opts.context ? `${opts.query}\n${opts.context}` : opts.query;
+  // Quotes and uppercase AND/OR/NOT are FTS5 syntax to sanitizeFts5Query; in a prompt they are only prose.
+  const sanitizedQ = sanitizeFts5Query(searchText.replace(/"/g, ' ').replace(/\b(AND|OR|NOT)\b/g, w => w.toLowerCase()));
   if (sanitizedQ) {
     const ftsRows = db.prepare(`
       SELECT m.rowid FROM memories_fts f

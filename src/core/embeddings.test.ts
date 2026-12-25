@@ -52,6 +52,21 @@ describe('generateEmbedding truncation', () => {
 	});
 });
 
+describe('generateEmbedding errors', () => {
+	it('logs the status, input length and start of the server answer', async () => {
+		const originalFetch = global.fetch;
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		global.fetch = vi.fn().mockResolvedValue(new Response('{"error":\n "input is too large"}', { status: 400 })) as unknown as typeof fetch;
+		try {
+			expect(await generateEmbedding('hello')).toBeNull();
+			expect(warn.mock.calls[0][0]).toContain('returned HTTP 400 for 5 chars: {"error": "input is too large"}');
+		} finally {
+			global.fetch = originalFetch;
+			warn.mockRestore();
+		}
+	});
+});
+
 describe('generateQueryEmbedding', () => {
 	const originalFetch = global.fetch;
 	const originalPrefix = getNexusConfig().embedding.query_prefix;

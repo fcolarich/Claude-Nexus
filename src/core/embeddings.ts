@@ -24,6 +24,15 @@ import { ensureLlamaSwapReady } from './llama-swap.js';
 // window with margin.
 export const EMBED_INPUT_MAX_CHARS = 1402;
 
+/** Start of a failed response's body on one line, for the log. */
+export async function errorBody(response: Response): Promise<string> {
+	try {
+		return (await response.text()).replace(/\s+/g, ' ').trim().slice(0, 200) || '(empty body)';
+	} catch {
+		return '(unreadable body)';
+	}
+}
+
 /**
  * One embedding call to confirm the model is loaded and responsive.
  * Passed as the warmup callback to ensureLlamaSwapReady.
@@ -78,7 +87,7 @@ export async function generateEmbedding(text: string): Promise<Float32Array | nu
 					await ensureLlamaSwapReady(cfg.model, warmupEmbed, { force: true });
 					continue;
 				}
-				console.warn(`[embeddings] ${cfg.provider} returned HTTP ${response.status}`);
+				console.warn(`[embeddings] ${cfg.provider} returned HTTP ${response.status} for ${text.length} chars: ${await errorBody(response)}`);
 				return null;
 			}
 

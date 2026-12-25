@@ -366,7 +366,10 @@ export async function embedUnindexedMemories(
   let skipped = 0;
   for (const { id } of rows) {
     if (await embedMemory(db, id, embedFn)) embedded++;
-    else skipped++;
+    else {
+      skipped++;
+      console.warn(`[embedUnindexedMemories] no vector for memory ${id}`);
+    }
   }
   return { embedded, skipped };
 }

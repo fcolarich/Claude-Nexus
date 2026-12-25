@@ -10,6 +10,7 @@
  */
 
 import { getNexusConfig } from './config.js';
+import { errorBody } from './embeddings.js';
 import { ensureLlamaSwapReady } from './llama-swap.js';
 
 export interface RerankResult {
@@ -67,7 +68,7 @@ export async function rerank(
 		});
 
 		if (!response.ok) {
-			console.warn(`[reranker] endpoint returned HTTP ${response.status}`);
+			console.warn(`[reranker] endpoint returned HTTP ${response.status}: ${await errorBody(response)}`);
 			return null;
 		}
 

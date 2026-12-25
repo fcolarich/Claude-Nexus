@@ -1,7 +1,7 @@
 ---
 id: BUG-20261224035612-37
 title: Uppercase AND, OR or NOT in a prompt breaks full-text recall
-status: open
+status: fixed
 date: 2026-12-24
 links: []
 tags: ["recall", "fts", "inbox:2fb83d220156"]
