@@ -1,7 +1,7 @@
 ---
 id: BUG-20261224035616-4f
 title: min_score trial statistics include follow-up injections
-status: open
+status: fixed
 date: 2026-12-24
 links: []
 tags: ["recall", "metrics", "inbox:4c48a6493d78"]
