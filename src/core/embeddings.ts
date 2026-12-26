@@ -62,24 +62,48 @@ export async function ensureEmbeddingModelReady(): Promise<boolean> {
 	return ensureLlamaSwapReady(cfg.model, warmupEmbed);
 }
 
+/** First `max` characters, without ending on half a surrogate pair. */
+const cut = (text: string, max: number): string => text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '');
+
 /**
- * Generate an embedding for the given text.
+ * Length to retry with when llama-server says the input has too many tokens, else null.
+ * EMBED_INPUT_MAX_CHARS assumes prose; text full of numbers and identifiers can pass 512 tokens
+ * below it (measured 2026-12-26: 1269 chars = 564 tokens).
+ */
+function shorterLength(answer: string, chars: number): number | null {
+	const m = /\((\d+) tokens\) is too large to process.*batch size: (\d+)/.exec(answer);
+	return m && Number(m[1]) > Number(m[2]) ? Math.floor(chars * Number(m[2]) / Number(m[1]) * 0.95) : null;
+}
+
+/**
+ * Generate an embedding for the given text. Input over the model's token limit is
+ * shortened from the end and sent again.
  * On HTTP 500 (mid-run cold-swap): waits 3s, forces a fresh readiness check,
  * then retries once. Returns null on any persistent error — non-fatal.
  * Embedding coverage is surfaced by getStats() so the silent path is observable.
  */
 export async function generateEmbedding(text: string): Promise<Float32Array | null> {
 	const cfg = getNexusConfig().embedding;
+	let input = cut(text, EMBED_INPUT_MAX_CHARS);
+	let shortened = 0;
 	for (let attempt = 0; attempt < 2; attempt++) {
 		try {
 			const response = await fetch(cfg.endpoint, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ model: cfg.model, input: text.slice(0, EMBED_INPUT_MAX_CHARS) }),
+				body: JSON.stringify({ model: cfg.model, input }),
 				signal: AbortSignal.timeout(cfg.timeout_ms),
 			});
 
 			if (!response.ok) {
+				const answer = await errorBody(response);
+				const shorter = shortened < 3 ? shorterLength(answer, input.length) : null;
+				if (shorter) {
+					input = cut(input, shorter);
+					shortened++;
+					attempt--; // not a cold swap: keep that retry
+					continue;
+				}
 				if (response.status === 500 && attempt === 0) {
 					// Mid-run cold-swap recovery — wait for model reload, then retry once.
 					// force:true bypasses the memo so the new readiness state is picked up.
@@ -87,7 +111,7 @@ export async function generateEmbedding(text: string): Promise<Float32Array | nu
 					await ensureLlamaSwapReady(cfg.model, warmupEmbed, { force: true });
 					continue;
 				}
-				console.warn(`[embeddings] ${cfg.provider} returned HTTP ${response.status} for ${text.length} chars: ${await errorBody(response)}`);
+				console.warn(`[embeddings] ${cfg.provider} returned HTTP ${response.status} for ${input.length} chars: ${answer}`);
 				return null;
 			}
 

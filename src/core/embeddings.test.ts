@@ -53,6 +53,25 @@ describe('generateEmbedding truncation', () => {
 });
 
 describe('generateEmbedding errors', () => {
+	it('shortens an input over the token limit and sends it again at once', async () => {
+		const originalFetch = global.fetch;
+		const sent: string[] = [];
+		// llama-server's own answer; here every character is one token.
+		global.fetch = (async (_url: unknown, init: RequestInit) => {
+			const { input } = JSON.parse(init.body as string) as { input: string };
+			sent.push(input);
+			return input.length > 512
+				? new Response(JSON.stringify({ error: { code: 500, message: `input (${input.length} tokens) is too large to process. increase the physical batch size (current batch size: 512)`, type: 'server_error' } }), { status: 500 })
+				: new Response(JSON.stringify({ data: [{ embedding: [0.1] }] }));
+		}) as unknown as typeof fetch;
+		try {
+			expect(await generateEmbedding('7'.repeat(1269))).not.toBeNull();
+			expect(sent.map(s => s.length)).toEqual([1269, 486]);
+		} finally {
+			global.fetch = originalFetch;
+		}
+	});
+
 	it('logs the status, input length and start of the server answer', async () => {
 		const originalFetch = global.fetch;
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

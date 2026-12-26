@@ -151,11 +151,12 @@ describe('daemon-server', () => {
       calls.push({ start, end });
       return {
         embedded: 0, merged: 0, pruned: 0, demoted: 0, reinforced: 0,
-        contradictionPairsChecked: 0, contradictionsFlagged: 0,
+        retired: 0, deadRefs: 0, deadWeight: { neverHelped: 0, unreviewed: 0 }, promotions: [], promotionsApplied: false,
+        contradictionPairsChecked: 0, contradictionsFlagged: 0, contradictionsSuperseded: 0,
       };
     };
 
-    handle = await startDaemon({ port: 0 }, { db, consolidateMemoriesFn: fakeConsolidate as never });
+    handle = await startDaemon({ port: 0 }, { db, consolidateMemoriesFn: fakeConsolidate });
     const token = await tokenFor();
     const call = () => fetch(`http://127.0.0.1:${handle!.port}/consolidate`, {
       method: 'POST',
@@ -163,7 +164,8 @@ describe('daemon-server', () => {
       body: '{}',
     });
 
-    await Promise.all([call(), call()]);
+    const answers = await Promise.all([call(), call()]);
+    expect(answers.map(r => r.status)).toEqual([200, 200]);
     expect(calls).toHaveLength(2);
     // Second call's start must be >= first call's end (no overlap), in either order.
     const [a, b] = calls.sort((x, y) => x.start - y.start);
