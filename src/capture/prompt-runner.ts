@@ -15,7 +15,7 @@ import { join } from 'path';
 import { homedir } from 'os';
 import { getNexusConfig } from '../core/config.js';
 import { resolveProjectSlug } from '../core/project-root.js';
-import { shouldSkipRecall } from '../core/recall-gate.js';
+import { isMachineMessage, shouldSkipRecall } from '../core/recall-gate.js';
 import { ensureDaemonReady } from '../daemon-client.js';
 import { lastAssistantTail } from './transcript.js';
 import { pendingCaptureAlert } from './capture-alert.js';
@@ -130,6 +130,7 @@ async function main(): Promise<void> {
 		try { exclude = getNexusConfig().exclude; } catch { /* bad config: still show the alert */ }
 		if (!alertReachesUser(payload, exclude)) alert = null;
 	}
+	if (isMachineMessage(prompt)) return;
 	const cfg = getNexusConfig().recall;
 
 	// Gate 1: skip trivial prompts ("yes", "ok", "do it") — nothing to match on.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { shouldSkipRecall } from './recall-gate.js';
+import { shouldSkipRecall, isMachineMessage } from './recall-gate.js';
 
 describe('shouldSkipRecall', () => {
 	it('skips bare slash commands and slash commands with a token of args', () => {
@@ -59,5 +59,27 @@ describe('shouldSkipRecall', () => {
 		expect(shouldSkipRecall('where to save api keys for claude?')).toBeNull();
 		expect(shouldSkipRecall('commo hago el pago del modelo 130?')).toBeNull();
 		expect(shouldSkipRecall('sfxmissinggameplaysoundsconfig')).toBeNull();
+	});
+});
+
+describe('isMachineMessage', () => {
+	it('matches task notifications and session messages, raw or wrapped', () => {
+		for (const p of [
+			'<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>',
+			'<cross-session-message from="local_1">Please review the parser</cross-session-message>',
+			'<agent-message from="a0a850a0f">Done with the parser</agent-message>',
+			'<side-sessions-event>None of the sessions is running</side-sessions-event>',
+			'Another Claude session sent a message:\n<cross-session-message from="uds:1">Hi</cross-session-message>',
+		]) expect(isMachineMessage(p), p).toBe(true);
+	});
+
+	it('leaves typed prompts alone, even when they quote a tag or carry a reminder', () => {
+		for (const p of [
+			'why did this <task-notification> fire twice for the same agent?',
+			'Another Claude session sent a message to me, what does it want?',
+			'<system-reminder> Linked sessions now </system-reminder> fix the parser',
+			'<!-- Usage: /flow-smart-development <feature> --> add blood particles',
+			'<scheduled-task name="nexus-archivist">decide the inbox</scheduled-task>',
+		]) expect(isMachineMessage(p), p).toBe(false);
 	});
 });

@@ -86,3 +86,13 @@ export function shouldSkipRecall(prompt: string): RecallGateReason | null {
 	for (const [reason, test] of RECALL_GATE_RULES) if (test(p)) return reason;
 	return null;
 }
+
+/**
+ * A prompt no person typed: a background-task notification or a message from another session.
+ * Always skipped, whatever recall.gate says: measured 2026-12-25 on 5056 injected memories, these
+ * caused half of all injections and Claude used 0.5% / 1.6% of them, against 6.5% for typed prompts.
+ * Anchored at the start, so a typed prompt that quotes one of these tags still recalls.
+ */
+export function isMachineMessage(prompt: string): boolean {
+	return /^\s*(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message|side-sessions-event)\b/.test(prompt);
+}
