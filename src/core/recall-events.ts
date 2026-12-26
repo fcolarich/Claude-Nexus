@@ -148,6 +148,7 @@ export function repointRecallEvents(db: Database.Database, fromId: string, toId:
 export interface RecallLedgerStats {
   injections7d: number;
   injections30d: number;
+  followUps30d: number; // part of injections30d, left out of judged, helped and byRank
   judged: number;
   helped: number;
   distinctMemories30d: number;
@@ -156,21 +157,29 @@ export interface RecallLedgerStats {
   byGroup: { dim: 'source' | 'type' | 'scope'; key: string; judged: number; helped: number }[]; // last 30d
 }
 
+// Follow-up recall (prompts under recall.min_words) is less precise than normal prompt recall, so
+// mixing it in skews the helped rate that recall.min_score is judged by. redactPrompt leaves
+// single spaces between words; a prompt cut at the maximum length is never a short follow-up.
+const followUpSql = (minWords: number) => `(source = 'prompt' AND prompt IS NOT NULL AND length(prompt) < ${PROMPT_MAX_CHARS}
+  AND length(prompt) - length(replace(prompt, ' ', '')) + 1 < ${Number(minWords)})`;
+
 export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {
-  const zero: RecallLedgerStats = { injections7d: 0, injections30d: 0, judged: 0, helped: 0, distinctMemories30d: 0, byRank: [], pendingOldestDays: null, byGroup: [] };
+  const zero: RecallLedgerStats = { injections7d: 0, injections30d: 0, followUps30d: 0, judged: 0, helped: 0, distinctMemories30d: 0, byRank: [], pendingOldestDays: null, byGroup: [] };
   try {
+    const followUp = followUpSql(getNexusConfig().recall.min_words);
     const row = db.prepare(`
       SELECT
         SUM(CASE WHEN ts >= datetime('now','-7 days') THEN 1 ELSE 0 END) AS i7,
         SUM(CASE WHEN ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS i30,
-        SUM(CASE WHEN helped IS NOT NULL AND ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS judged,
-        SUM(CASE WHEN helped = 1 AND ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS helped,
+        SUM(CASE WHEN ${followUp} AND ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS follow,
+        SUM(CASE WHEN helped IS NOT NULL AND NOT ${followUp} AND ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS judged,
+        SUM(CASE WHEN helped = 1 AND NOT ${followUp} AND ts >= datetime('now','-30 days') THEN 1 ELSE 0 END) AS helped,
         COUNT(DISTINCT CASE WHEN ts >= datetime('now','-30 days') THEN memory_id END) AS d30
       FROM recall_events WHERE source != 'archive'
-    `).get() as { i7: number | null; i30: number | null; judged: number | null; helped: number | null; d30: number | null };
+    `).get() as { i7: number | null; i30: number | null; follow: number | null; judged: number | null; helped: number | null; d30: number | null };
     const byRank = db.prepare(`
       SELECT rank, COUNT(helped) AS judged, SUM(helped = 1) AS helped FROM recall_events
-      WHERE source = 'prompt' AND ts >= datetime('now','-30 days') AND rank < 5
+      WHERE source = 'prompt' AND NOT ${followUp} AND ts >= datetime('now','-30 days') AND rank < 5
       GROUP BY rank ORDER BY rank
     `).all() as { rank: number; judged: number; helped: number | null }[];
     const pending = db.prepare(
@@ -180,7 +189,7 @@ export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {
       byRank: byRank.map(r => ({ rank: r.rank, judged: r.judged, helped: r.helped ?? 0 })),
       pendingOldestDays: pending?.d ?? null,
       byGroup: (['source', 'type', 'scope'] as const).flatMap(dim => {
-        const col = dim === 'source' ? 'e.source' : dim === 'type' ? 'm.memory_type' : 'm.scope';
+        const col = dim === 'source' ? `CASE WHEN ${followUp} THEN 'follow-up' ELSE e.source END` : dim === 'type' ? 'm.memory_type' : 'm.scope';
         return (db.prepare(`
           SELECT ${col} AS key, COUNT(e.helped) AS judged, COALESCE(SUM(e.helped = 1), 0) AS helped
           FROM recall_events e JOIN memories m ON m.id = e.memory_id
@@ -189,6 +198,7 @@ export function getRecallLedgerStats(db: Database.Database): RecallLedgerStats {
       }),
       injections7d: row?.i7 ?? 0,
       injections30d: row?.i30 ?? 0,
+      followUps30d: row?.follow ?? 0,
       judged: row?.judged ?? 0,
       helped: row?.helped ?? 0,
       distinctMemories30d: row?.d30 ?? 0,

@@ -31,7 +31,9 @@ export function formatCaptureStatus(stats: ReturnType<typeof getStats>): string 
 /** Recall hit rate, from the ledger. The number the whole feedback loop exists to move. */
 export function formatRecallLedger(l: RecallLedgerStats): string {
   const hitRate = l.judged > 0 ? `${Math.round((l.helped / l.judged) * 100)}%` : 'n/a';
-  const judgedPct = l.injections30d > 0 ? `${Math.round((l.judged / l.injections30d) * 100)}%` : 'n/a';
+  const rated = l.injections30d - l.followUps30d;
+  const judgedPct = rated > 0 ? `${Math.round((l.judged / rated) * 100)}%` : 'n/a';
+  const followUps = l.followUps30d > 0 ? ` (${l.followUps30d} follow-ups, left out of the rates)` : '';
   const ranks = l.byRank.filter(r => r.judged > 0)
     .map(r => `#${r.rank + 1} ${Math.round((r.helped / r.judged) * 100)}% (${r.judged})`).join(', ');
   const rankLine = ranks ? `
@@ -44,7 +46,7 @@ export function formatRecallLedger(l: RecallLedgerStats): string {
   }).join('');
   const pendingLine = l.pendingOldestDays !== null ? `
 **Pending review:** oldest ${l.pendingOldestDays}d` : '';
-  return `**Recall:** ${l.injections7d} injections (7d), ${l.injections30d} (30d) across ${l.distinctMemories30d} memories — judged ${judgedPct}, helped ${hitRate}${rankLine}${groups}${pendingLine}`;
+  return `**Recall:** ${l.injections7d} injections (7d), ${l.injections30d} (30d)${followUps} across ${l.distinctMemories30d} memories — judged ${judgedPct}, helped ${hitRate}${rankLine}${groups}${pendingLine}`;
 }
 
 export function formatSearchResults(atomResults: AtomResult[], memResults: MemoryResult[]): string {

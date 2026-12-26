@@ -6,6 +6,7 @@ import {
   recordRecallEvents, recordRecallVerdict, loadHelpRates, helpMultiplier,
   repointRecallEvents, getRecallLedgerStats, supersedeChain, redactPrompt,
 } from './recall-events.js';
+import { formatRecallLedger } from '../mcp/format.js';
 
 // These suites cover judge-on behaviour; the shipped default is off.
 beforeAll(() => { getNexusConfig().feedback.judge = 'on'; });
@@ -165,6 +166,35 @@ describe('recall ledger', () => {
     expect(stats.injections30d).toBe(2);
     expect(stats.judged).toBe(2);
     expect(stats.helped).toBe(1);
+    db.close();
+  });
+});
+
+describe('follow-up injections in the ledger stats', () => {
+  it('are counted apart and left out of the helped rate', () => {
+    const db = freshDb();
+    const id = (title: string) => insertMemory(db, { ...base, title, body: `${title} body` }).id;
+    const ids = { normal: id('normal'), long: id('long'), follow: id('follow'), mcp: id('mcp') };
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: [ids.normal], prompt: 'why does the nightly build fail' });
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: [ids.long], prompt: 'explain ' + 'x'.repeat(400) });
+    recordRecallEvents(db, { sessionId: 's1', source: 'prompt', memoryIds: [ids.follow], prompt: 'commit  and\npush' });
+    recordRecallEvents(db, { sessionId: 's1', source: 'mcp', memoryIds: [ids.mcp] });
+    recordRecallVerdict(db, 's1', ids.normal, true);
+    recordRecallVerdict(db, 's1', ids.long, true);
+    recordRecallVerdict(db, 's1', ids.follow, false);
+    recordRecallVerdict(db, 's1', ids.mcp, true);
+
+    const stats = getRecallLedgerStats(db);
+    expect(stats).toMatchObject({ injections30d: 4, followUps30d: 1, judged: 3, helped: 3 });
+    expect(stats.byRank).toEqual([{ rank: 0, judged: 2, helped: 2 }]);
+    expect(stats.byGroup.filter(g => g.dim === 'source').sort((a, b) => a.key.localeCompare(b.key))).toEqual([
+      { dim: 'source', key: 'follow-up', judged: 1, helped: 0 },
+      { dim: 'source', key: 'mcp', judged: 1, helped: 1 },
+      { dim: 'source', key: 'prompt', judged: 2, helped: 2 },
+    ]);
+    const line = formatRecallLedger(stats);
+    expect(line).toContain('4 (30d) (1 follow-ups, left out of the rates) across 4 memories');
+    expect(line).toContain('judged 100%, helped 100%');
     db.close();
   });
 });
