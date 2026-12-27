@@ -12,9 +12,10 @@
  * retroactive pass, so historical and going-forward rules cannot drift apart.
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { existsSync } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { transcriptLines } from './transcript.js';
 
 export interface OriginVerdict {
   excluded: boolean;
@@ -115,10 +116,11 @@ export function classifyOrigin(
   let head: string;
   try {
     if (!existsSync(transcriptPath)) return NOT_EXCLUDED;
-    head = readFileSync(transcriptPath, 'utf-8')
-      .split('\n', SCAN_LINES)
-      .join('\n')
-      .slice(0, SCAN_CHARS_MAX);
+    const lines: string[] = [];
+    for (const line of transcriptLines(transcriptPath)) {
+      if (lines.push(line) >= SCAN_LINES) break;
+    }
+    head = lines.join('\n').slice(0, SCAN_CHARS_MAX);
   } catch {
     // Fail OPEN. A classifier that cannot read the transcript must never be
     // the reason a real memory is silently lost.

@@ -1,7 +1,8 @@
 import Database from 'better-sqlite3';
-import { readFileSync, existsSync, readdirSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
 import { dirname, join } from 'path';
 import { generateTitle } from '../indexer/session-titles.js';
+import { transcriptLines } from '../capture/transcript.js';
 
 export interface SessionMeta {
 	sessionId: string | null;
@@ -18,21 +19,27 @@ export interface SessionMeta {
 
 /** Metadata of one Claude Code transcript. Null when the file is missing, unreadable or empty. */
 export function readSessionMeta(jsonlPath: string): SessionMeta | null {
-	let lines: string[];
+	const head: string[] = [];
+	let last = '';
+	let messageCount = 0;
 	try {
-		lines = readFileSync(jsonlPath, 'utf-8').split('\n').filter((l) => l.trim());
+		for (const line of transcriptLines(jsonlPath)) {
+			if (!line.trim()) continue;
+			if (messageCount++ < 20) head.push(line);
+			last = line;
+		}
 	} catch {
 		return null;
 	}
-	if (lines.length === 0) return null;
+	if (messageCount === 0) return null;
 
 	const meta: SessionMeta = {
 		sessionId: null, gitBranch: null, slug: null, startedAt: null, lastActive: null,
-		summary: null, title: null, messageCount: lines.length, subagentCount: 0,
+		summary: null, title: null, messageCount, subagentCount: 0,
 	};
-	for (let i = 0; i < Math.min(lines.length, 20); i++) {
+	for (const line of head) {
 		try {
-			const entry = JSON.parse(lines[i]);
+			const entry = JSON.parse(line);
 			if (entry.sessionId && !meta.sessionId) meta.sessionId = entry.sessionId;
 			if (entry.timestamp && !meta.startedAt) meta.startedAt = entry.timestamp;
 			if (entry.gitBranch && !meta.gitBranch) meta.gitBranch = entry.gitBranch;
@@ -44,7 +51,7 @@ export function readSessionMeta(jsonlPath: string): SessionMeta | null {
 			}
 		} catch { /* skip a malformed line */ }
 	}
-	try { meta.lastActive = JSON.parse(lines[lines.length - 1]).timestamp || null; } catch { /* partial last line */ }
+	try { meta.lastActive = JSON.parse(last).timestamp || null; } catch { /* partial last line */ }
 	meta.title = meta.summary ? generateTitle(meta.summary) : null;
 
 	const subagentDir = join(dirname(jsonlPath), 'subagents');

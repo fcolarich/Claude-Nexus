@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { writeFileSync, mkdtempSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { readTranscriptWindow, extractUserPrompts, worthinessSkip } from './transcript.js';
+import { readTranscriptWindow, extractUserPrompts, transcriptLines, worthinessSkip } from './transcript.js';
 
 function makeTranscript(entries: object[]): string {
   const dir = mkdtempSync(join(tmpdir(), 'nexus-tx-'));
@@ -13,6 +13,18 @@ function makeTranscript(entries: object[]): string {
 
 const userMsg = (content: unknown) => ({ type: 'user', message: { role: 'user', content } });
 const asstMsg = (content: unknown) => ({ type: 'assistant', message: { role: 'assistant', content } });
+
+describe('transcriptLines', () => {
+  it('yields the same lines as splitting the whole file, whatever the read size', () => {
+    const p = join(mkdtempSync(join(tmpdir(), 'nexus-tx-')), 't.jsonl');
+    for (const body of ['{"a":"é — 😀"}\n\n{"b":2}\r\n{"c":"' + 'x'.repeat(50) + '"}', 'one\n', '']) {
+      writeFileSync(p, body);
+      const expected = body.split('\n');
+      if (expected.at(-1) === '') expected.pop();
+      for (const size of [1, 3, 7, 4096]) expect([...transcriptLines(p, size)]).toEqual(expected);
+    }
+  });
+});
 
 describe('readTranscriptWindow', () => {
   it('condenses user and assistant text', () => {

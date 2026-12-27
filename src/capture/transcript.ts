@@ -7,12 +7,36 @@
  * so the Reflector can skip the LLM call on trivial windows.
  */
 
-import { readFileSync, existsSync, openSync, fstatSync, readSync, closeSync } from 'fs';
+import { existsSync, openSync, fstatSync, readSync, closeSync } from 'fs';
 
 /** Hard cap on condensed text handed to the extractor (~15-20k tokens). */
 const MAX_CHARS = 60_000;
 const TOOL_RESULT_CAP = 200;
 const TOOL_INPUT_CAP = 160;
+
+const READ_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Lines of a transcript, read piecewise: Node cannot hold a file over 512 MB in one string, so
+ * readFileSync threw on every turn of a long session and its capture stopped for good.
+ */
+export function* transcriptLines(jsonlPath: string, readBytes = READ_BYTES): Generator<string> {
+  const fd = openSync(jsonlPath, 'r');
+  try {
+    const buf = Buffer.alloc(readBytes);
+    let rest = Buffer.alloc(0);
+    for (let n = readSync(fd, buf, 0, readBytes, null); n > 0; n = readSync(fd, buf, 0, readBytes, null)) {
+      const data = Buffer.concat([rest, buf.subarray(0, n)]);
+      let start = 0;
+      for (let end = data.indexOf(10); end !== -1; end = data.indexOf(10, start)) {
+        yield data.toString('utf-8', start, end);
+        start = end + 1;
+      }
+      rest = data.subarray(start);
+    }
+    if (rest.length > 0) yield rest.toString('utf-8');
+  } finally { closeSync(fd); }
+}
 
 export interface TranscriptWindow {
   text: string;          // condensed, LLM-ready — the WHOLE window, uncropped
@@ -206,9 +230,11 @@ export function readTranscriptWindow(jsonlPath: string, fromIndex: number): Tran
     return { text: '', chunks: [], rawLines: [], totalLines: 0, newLines: 0, hasSignal: false, truncated: false };
   }
 
-  const lines = readFileSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim());
-  const totalLines = lines.length;
-  const fresh = lines.slice(Math.max(0, fromIndex));
+  const fresh: string[] = [];
+  let totalLines = 0;
+  for (const line of transcriptLines(jsonlPath)) {
+    if (line.trim() && totalLines++ >= fromIndex) fresh.push(line);
+  }
 
   // Scrub before anything consumes the window. Order matters: tool_use always
   // precedes its tool_result, so a single forward pass resolves every id it can.
@@ -292,7 +318,7 @@ export interface UserPrompt { ts: number; text: string }
 export function extractUserPrompts(jsonlPath: string): UserPrompt[] {
   if (!existsSync(jsonlPath)) return [];
   const out: UserPrompt[] = [];
-  for (const line of readFileSync(jsonlPath, 'utf-8').split('\n')) {
+  for (const line of transcriptLines(jsonlPath)) {
     if (!line.includes('"user"') && !line.includes('queued_command')) continue;
     let e: { type?: string; isMeta?: boolean; isSidechain?: boolean; timestamp?: string; message?: { role?: string; content?: unknown }; attachment?: { type?: string; prompt?: unknown } };
     try { e = JSON.parse(line); } catch { continue; }
