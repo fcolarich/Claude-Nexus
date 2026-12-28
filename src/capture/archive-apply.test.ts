@@ -453,3 +453,62 @@ describe('decision parsing and payload checks', () => {
 		expect(payloadProblem('project-rule', { rule: 'a\nb' })).toContain('one line');
 	});
 });
+
+describe('applyDecisions: repo with its own writer lock', () => {
+	/** Stub of atlas.py: exit 3 while `held` exists, else logs the call. */
+	function addWriterLock() {
+		mkdirSync(join(repo, 'scripts'), { recursive: true });
+		writeFileSync(join(repo, 'scripts', 'atlas.py'), [
+			'import os, subprocess, sys',
+			'root = sys.argv[sys.argv.index("--atlas") + 1]',
+			'if os.path.exists(os.path.join(root, ".git", "held")): print("atlas locked by someone", file=sys.stderr); sys.exit(3)',
+			'head = subprocess.run(["git", "-C", root, "log", "-1", "--format=%s"], capture_output=True, text=True).stdout.strip()',
+			'open(os.path.join(root, ".git", "calls"), "a").write(sys.argv[3] + " " + sys.argv[4] + " | " + head + "\\n")',
+		].join('\n') + '\n');
+		git(repo, 'add', '.');
+		git(repo, 'commit', '-q', '-m', 'atlas');
+	}
+	const lockCalls = () => (existsSync(join(repo, '.git', 'calls')) ? readFileSync(join(repo, '.git', 'calls'), 'utf8').trim().split(/\r?\n/) : []);
+
+	it('writes and commits between lock and unlock, once for all entries of the repo', async () => {
+		addWriterLock();
+		const a = entry({ title: 'First bug' });
+		const b = entry({ title: 'Second bug' });
+		const report = await apply([fileBug(a.rel), fileBug(b.rel), { action: 'update-bug', repo_path: repo, bug_id: 'BUG-1', status: 'fixed' }]);
+		expect(report.filed).toEqual([a.rel, b.rel]);
+		expect(report.bugUpdates).toEqual(['BUG-1 -> fixed']);
+		expect(lockCalls()).toEqual(['lock nexus-archivist | atlas', 'unlock nexus-archivist | nexus-archivist: 3 entries']);
+		expect(git(repo, 'status', '--porcelain').stdout.trim()).toBe('');
+	});
+
+	it('defers the entries and leaves the repo alone while another writer holds the lock', async () => {
+		addWriterLock();
+		writeFileSync(join(repo, '.git', 'held'), '');
+		mkdirSync(join(repo, '_documents'), { recursive: true });
+		writeFileSync(join(repo, '_documents', 'notes.md'), 'n');
+		const { rel } = entry();
+		const report = await apply([fileBug(rel)], { writerLockWaitS: 0 });
+		expect(report.deferred).toEqual([rel]);
+		expect(calls).toEqual([]);
+		expect(existsSync(join(root, rel))).toBe(true);
+		expect(commits(repo)[0]).toBe('atlas');
+	});
+
+	it('commits pending documents under the lock and does not take it when there is nothing to write', async () => {
+		addWriterLock();
+		await apply([]);
+		expect(lockCalls()).toEqual([]);
+		mkdirSync(join(repo, '_documents'), { recursive: true });
+		writeFileSync(join(repo, '_documents', 'notes.md'), 'n');
+		await apply([]);
+		expect(lockCalls()).toEqual(['lock nexus-archivist | atlas', 'unlock nexus-archivist | nexus-archivist: commit 1 pending document(s)']);
+	});
+
+	it('releases the lock when a writer fails', async () => {
+		addWriterLock();
+		const { rel } = entry();
+		const report = await apply([fileBug(rel)], { writers: writers(() => { throw new Error('boom'); }) });
+		expect(report.needsHuman).toEqual([rel]);
+		expect(lockCalls().at(-1)).toContain('unlock nexus-archivist');
+	});
+});

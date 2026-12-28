@@ -8,7 +8,7 @@ import { purgeRetired, retireMemory } from '../core/retire.js';
 /**
  * The write side of the archivist. The scheduled agent only DECIDES (a decision file);
  * everything that touches a repo happens here, behind the same gates every time:
- * allowed roots, default branch, clean target files, no merge/rebase,
+ * allowed roots, default branch, clean target files, no merge/rebase, the repo's own writer lock,
  * hash-based idempotency, commits scoped to the files the writer is expected to change,
  * never a push.
  */
@@ -43,6 +43,8 @@ export interface ApplyOptions {
 	db?: Database.Database;
 	now?: Date;
 	spool?: string;
+	/** Seconds to wait for a repo's own writer lock before its entries are deferred. */
+	writerLockWaitS?: number;
 }
 
 export interface ApplyReport {
@@ -64,6 +66,8 @@ const LANES = ['_done', '_rejected', '_needs-human', '_filing', '_proposed', '_l
 const BUG_STATUSES = new Set(['open', 'in-progress', 'fixed', 'wontfix']);
 const LOCK_STALE_MS = 3 * 3600_000;
 const RETENTION_DAYS = 30;
+// The archivist's shell call ends after 10 minutes, and a killed run would leave the lock behind.
+const WRITER_LOCK_WAIT_S = 240;
 
 /** Paths a writer for each kind is expected to change, relative to the destination repo. */
 export const EXPECTED_PATHS: Record<string, string[]> = {
@@ -152,7 +156,7 @@ export function parseDecisions(raw: unknown): { decisions: Decision[]; errors: s
 // ───────────────────────────── git ─────────────────────────────
 
 function git(repo: string, args: string[]): { ok: boolean; out: string } {
-	const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+	const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
 	return { ok: r.status === 0, out: (r.stdout ?? '').toString() };
 }
 
@@ -405,9 +409,22 @@ export function acquireLock(root: string, now = new Date()): () => void {
 
 // ───────────────────────────── apply ─────────────────────────────
 
+const normRepo = (p: string) => resolve(p).replace(/[\\/]+$/, '').toLowerCase();
+
 function insideAllowed(repo: string, allowed: string[]): boolean {
-	const norm = (p: string) => resolve(p).replace(/[\\/]+$/, '').toLowerCase();
-	return allowed.some((a) => norm(a) === norm(repo));
+	return allowed.some((a) => normRepo(a) === normRepo(repo));
+}
+
+// GameFeatureAtlas: a cataloguing run needs a clean tree and an unmoved HEAD while it holds this lock.
+const writerLockScript = (repo: string) => join(repo, 'scripts', 'atlas.py');
+const hasWriterLock = (repo: string) => existsSync(writerLockScript(repo));
+
+/** Fixed owner: atlas.py lets the same owner back in, so the next run takes over the lock of a killed one. */
+function takeWriterLock(repo: string, waitS: number): () => void {
+	const python = process.env.NEXUS_PYTHON || 'python';
+	const atlas = (...args: string[]) => run(python, [writerLockScript(repo), '--atlas', repo, ...args]);
+	atlas('lock', 'nexus-archivist', '--wait-lock', String(waitS));
+	return () => { atlas('unlock', 'nexus-archivist'); };
 }
 
 function orchestratorBusy(kbRepo: string): boolean {
@@ -447,6 +464,52 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 				say(`ERROR committing in ${repo}: ${(err as Error).message}`);
 			}
 		}
+		batches.clear();
+	}
+	// Decisions for a repo with its own writer lock run last, so the lock is held only for that repo's writes.
+	const locked = new Map<string, { repo: string; decisions: Decision[] }>();
+	let holding: string | null = null;
+	function waitsForLock(repo: string, d: Decision): boolean {
+		if (!hasWriterLock(repo) || holding === normRepo(repo)) return false;
+		const group = locked.get(normRepo(repo)) ?? { repo, decisions: [] };
+		group.decisions.push(d);
+		locked.set(normRepo(repo), group);
+		return true;
+	}
+	async function applyAll(decisions: Decision[]) {
+		for (const d of decisions) {
+			try {
+				if ('action' in d) await applyBugUpdate(d);
+				else await applyEntry(d);
+			} catch (err) {
+				say(`ERROR ${'action' in d ? d.bug_id : d.entry}: ${(err as Error).message}`);
+			}
+		}
+		commitBatches();
+	}
+	async function applyLocked(repo: string, decisions: Decision[]) {
+		let unlock: () => void;
+		try {
+			unlock = takeWriterLock(repo, opts.writerLockWaitS ?? WRITER_LOCK_WAIT_S);
+		} catch (err) {
+			for (const d of decisions) {
+				const what = 'action' in d ? `update-bug ${d.bug_id}` : d.entry;
+				say(`deferred ${what}: writer lock of ${repo} not available: ${(err as Error).message}`);
+				report.deferred.push(what);
+			}
+			if (!decisions.length) say(`pending documents in ${repo} not committed: writer lock not available`);
+			return;
+		}
+		holding = normRepo(repo);
+		try {
+			if (!noCommit(repo)) {
+				try { commitDocuments(repo, report.log); } catch (err) { say(`ERROR committing in ${repo}: ${(err as Error).message}`); }
+			}
+			await applyAll(decisions);
+		} finally {
+			holding = null;
+			try { unlock(); } catch (err) { say(`ERROR releasing the writer lock of ${repo}: ${(err as Error).message}`); }
+		}
 	}
 	const release = acquireLock(root, now);
 	try {
@@ -457,19 +520,16 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 			// Before any filing, so pending records are not mixed into this run's own commits.
 			for (const repo of new Set([...opts.allowedRepos, ...(opts.kbRepo ? [opts.kbRepo] : [])])) {
 				if (noCommit(repo)) continue;
+				if (hasWriterLock(repo)) {
+					if ([...porcelain(repo)].some(isDocument)) locked.set(normRepo(repo), { repo, decisions: [] });
+					continue;
+				}
 				try { commitDocuments(repo, report.log); } catch (err) { say(`ERROR committing in ${repo}: ${(err as Error).message}`); }
 			}
 		}
 
-		for (const d of opts.decisions) {
-			try {
-				if ('action' in d) await applyBugUpdate(d);
-				else await applyEntry(d);
-			} catch (err) {
-				say(`ERROR ${'action' in d ? d.bug_id : d.entry}: ${(err as Error).message}`);
-			}
-		}
-		commitBatches();
+		await applyAll(opts.decisions);
+		for (const { repo, decisions } of locked.values()) await applyLocked(repo, decisions);
 		if (!opts.proposeOnly) pruneLanes();
 		if (opts.db && !opts.proposeOnly) {
 			const purged = purgeRetired(opts.db, RETENTION_DAYS);
@@ -531,6 +591,8 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		const unavailable = opts.writers.unavailable(kind);
 		if (unavailable) { park(abs, '_needs-human', rel, `writer unavailable: ${unavailable}`, false); report.needsHuman.push(rel); return; }
 
+		if (waitsForLock(repo, d)) return;
+
 		const expected = EXPECTED_PATHS[kind];
 		const kb = kind === 'unity-knowledge';
 		// The KB is shared with extract-knowledge and harvest, which leave entries uncommitted for days.
@@ -591,6 +653,7 @@ export async function applyDecisions(opts: ApplyOptions): Promise<ApplyReport> {
 		}
 		const expected = EXPECTED_PATHS.bug;
 		if (!existsSync(d.repo_path)) { say(`deferred update-bug ${d.bug_id}: repo path does not exist`); report.deferred.push(`update-bug ${d.bug_id}`); return; }
+		if (waitsForLock(d.repo_path, d)) return;
 		const skipCommit = noCommit(d.repo_path);
 		const batch = skipCommit ? undefined : batchOf(d.repo_path);
 		await opts.writers.updateBug(d.repo_path, d.bug_id, d.status);
