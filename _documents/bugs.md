@@ -8,6 +8,8 @@
 |----|-------|--------|-------|
 | [BUG-025](bugs/bug-20261224035617-eb-daemonlog-repeats-llama-swap-http-500-without-time.md) | daemon.log repeats llama-swap HTTP 500 without timestamps | in-progress | - |
 | [BUG-026](bugs/bug-20261224035618-7b-flaky-test-in-digesttestts-rejected-digests.md) | Flaky test in digest.test.ts: rejected digests | open | - |
+| [BUG-027](bugs/bug-20261228040420-3f-the-nightly-memory-merge-aborts-almost-every-night.md) | The nightly memory merge aborts almost every night | open | - |
+| [BUG-028](bugs/bug-20261228040422-c3-capture-sometimes-cannot-find-anthropic-aiclaude-a.md) | Capture sometimes cannot find @anthropic-ai/claude-agent-sdk | open | - |
 | [BUG-001](bugs/bug-20261104001441-ae-global-scope-memories-bypass-the-reflector-scope-c.md) | Global-scope memories bypass the reflector scope clamp | fixed | - |
 | [BUG-002](bugs/bug-20261104002759-96-nexus-archivist-command-sets-wrong-unity-knowledge.md) | nexus-archivist command sets wrong UNITY_KNOWLEDGE_ROOT | fixed | - |
 | [BUG-003](bugs/bug-20261104034651-dd-initializeschema-callers-bypass-withschemalock.md) | initializeSchema callers bypass withSchemaLock | fixed | - |
